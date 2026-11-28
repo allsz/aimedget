@@ -621,6 +621,11 @@ class TestCityList(unittest.TestCase):
         cl.close()
 
     def test_drag_lifts_slides_and_settles(self):
+        from unittest import mock
+        from app.hub.components import city_list as mod
+        held = mock.patch.object(mod, "_left_button_down", return_value=True)   # botão "apertado" durante o teste
+        held.start()
+        self.addCleanup(held.stop)
         cl = self._list()
         a, b, c = cl._rows
         self.assertTrue(cl._begin_drag(a, a.mapToGlobal(a.rect().center())))
@@ -639,6 +644,61 @@ class TestCityList(unittest.TestCase):
         self.assertFalse(cl.is_reordering())                      # assentou e limpou a camada
         for row in (a, b, c):
             self.assertIsNone(row.card.graphicsEffect())
+        cl.close()
+
+    def test_lost_release_ends_the_drag(self):
+        """O soltar foi para outra janela (captura de tela): o relógio vê o botão solto e o arrastar termina sozinho."""
+        from unittest import mock
+        from app.hub.components import city_list as mod
+        cl = self._list()
+        a, b, c = cl._rows
+        with mock.patch.object(mod, "_left_button_down", return_value=True):
+            self.assertTrue(cl._begin_drag(a, a.mapToGlobal(a.rect().center())))
+            self._pump(0.05)
+            self.assertIs(cl._drag_row, a)
+        with mock.patch.object(mod, "_left_button_down", return_value=False):
+            self._pump(0.8)
+        self.assertIsNone(cl._drag_row)
+        self.assertFalse(cl.is_reordering())                      # assentou e limpou a camada
+        for row in (a, b, c):
+            self.assertIsNone(row.card.graphicsEffect())
+        with mock.patch.object(mod, "_left_button_down", return_value=True):
+            self.assertTrue(cl._begin_drag(b))                    # e um novo arrastar funciona
+            cl._end_drag()
+        cl.close()
+
+    def test_window_deactivation_ends_the_drag(self):
+        """Sem animações não há relógio: perder o foco da janela no meio do arrastar já termina."""
+        from app.hub.components import city_list as mod
+        orig = mod.animations_enabled
+        mod.animations_enabled = lambda: False
+        try:
+            cl = self._list()
+            moved = []
+            cl.moved.connect(lambda a, b: moved.append((a, b)))
+            a = cl._rows[0]
+            self.assertTrue(cl._begin_drag(a))
+            cl._drag_to(cl.mapToGlobal(cl.rect().bottomLeft()))
+            QCoreApplication.sendEvent(cl.window(), QEvent(QEvent.Type.WindowDeactivate))
+            self.assertIsNone(cl._drag_row)
+            self.assertEqual(moved, [(0, 1)])                     # vale onde estava, como um soltar
+            self.assertIsNone(cl._drag_window)                    # parou de vigiar a janela
+            cl.close()
+        finally:
+            mod.animations_enabled = orig
+
+    def test_row_photos_have_transparent_corners(self):
+        """A foto da linha (arrastar e sair) não pode trazer os cantos opacos do grab(): era o retângulo cinza."""
+        from app.hub.components.city_list import _card_photo
+        cl = self._list()
+        card = cl._rows[0].card
+        image = _card_photo(card).toImage()
+        dpr = image.devicePixelRatio()
+        w, h = int(card.width() * dpr), int(card.height() * dpr)
+        self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+        self.assertEqual(image.pixelColor(w - 1, h - 1).alpha(), 0)
+        self.assertEqual(image.pixelColor(w // 2, h // 2).alpha(), 255)
+        self.assertEqual(image.pixelColor(w // 2, 0).alpha(), 255)   # a borda reta continua inteira
         cl.close()
 
     def test_drag_without_animations_is_instant(self):

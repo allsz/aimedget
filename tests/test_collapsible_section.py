@@ -116,6 +116,42 @@ class CollapsibleSectionTests(unittest.TestCase):
         self.assertTrue(section.isVisible())
         self.assertTrue(section.is_open())
 
+    def test_card_keeps_rounded_corners_and_border_while_collapsing(self):
+        """A foto não é cortada reto: na altura visível o cartão tem cantos arredondados e a borda de baixo."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QFrame
+
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        card = QFrame()
+        card.setObjectName("Card")
+        card.setStyleSheet("QFrame#Card { background: #ffffff; border: 1px solid #d02020; border-radius: 12px; }")
+        filler = QWidget()
+        filler.setFixedHeight(180)
+        QVBoxLayout(card).addWidget(filler)   # a seção mede o conteúdo pelo layout (como o cartão de temas)
+        section = CollapsibleSection(card, gap=16, opened=True)
+        lay.addWidget(section)
+        host.resize(400, 320)
+        host.show()
+        QTest.qWait(20)
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            section.set_open(False)
+            section._anim.pause()
+            section._on_progress(0.6)   # parado no meio: a foto ainda bem visível
+            image = QImage(section.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            section.render(image, QPoint(0, 0), section.rect(), QWidget.RenderFlag.DrawChildren)
+            bottom = section.height() - 1
+            self.assertLess(section.height() - 16, 200)                     # cortada: menor que o cartão
+            self.assertEqual(image.pixelColor(0, bottom).alpha(), 0)        # canto de baixo arredondado (vazio)
+            edge = image.pixelColor(section.width() // 2, bottom)          # a borda de baixo foi desenhada
+            self.assertGreater(edge.alpha(), 0)
+            self.assertGreater(edge.red(), edge.green() + 40)               # na cor da borda do cartão
+            self.assertEqual(image.pixelColor(0, 16).alpha(), 0)            # canto de cima também
+            section._anim.resume()
+            _finish(section)
+
 
 class TimerPageThemeGalleryTests(unittest.TestCase):
     """Roda com um pacote de skin sintético (uma skin com arte própria, que não aceita temas) em vez de uma arte real."""

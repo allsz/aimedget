@@ -436,6 +436,9 @@ def get_hub_stylesheet(t: HubTheme) -> str:
     QScrollBar::handle:vertical:hover {{
         background: {t.mute};
     }}
+    QScrollBar::handle:vertical:disabled {{
+        background: transparent;   /* faixa sempre reservada (HubScrollArea): sem nada para rolar, some o puxador */
+    }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
         height: 0px;
     }}
