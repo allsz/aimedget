@@ -41,8 +41,11 @@ from app.widgets.timer.skins.skin import (
     SHADOW_PAD,
     TimerState,
     _paint_art,
+    _paint_select_sweep,
     mode_label,
 )
+from app.widgets.timer.skins.windows_skin import WindowsTimerSkin
+from app.widgets.timer.time_layout import COLON_KEYS, SLOT_KEYS, layout_slots, morph_target, slot_texts, slot_visibility
 
 ORBIT_DURATION_S = 0.320   # duração do pulo 360° ponto-a-ponto ao reiniciar
 
@@ -160,26 +163,6 @@ def _resolve_nothing_colors(theme: HubTheme, art: Optional[timer_theme.TimerThem
     }
 
 
-def _display_parts(state: TimerState) -> tuple[list[tuple[str, str]], bool]:
-    """
-    Devolve ([(segmento, texto), ...], tem_horas) para a tela de matriz de pontos.
-    Segmentos: 'h', 'm', 's', ':' — permite destacar o segmento sob o mouse no scroll inteligente.
-    """
-    if state.mode == "alarm":
-        tot = int(state.alarm_time) % 86400
-        hh = tot // 3600
-        mm = (tot % 3600) // 60
-        return [("h", f"{hh:02d}"), (":", ":"), ("m", f"{mm:02d}")], False
-
-    tot = max(0, int(round(state.current_seconds)))
-    hh = tot // 3600
-    mm = (tot % 3600) // 60
-    ss = tot % 60
-    if hh > 0:
-        return [("h", f"{hh:02d}"), (":", ":"), ("m", f"{mm:02d}"), (":", ":"), ("s", f"{ss:02d}")], True
-    return [("m", f"{mm:02d}"), (":", ":"), ("s", f"{ss:02d}")], False
-
-
 def _card_layout(card: QRectF) -> tuple[QRectF, QRectF, QRectF]:
     """Calcula (screen_rect, play_rect, grille_rect) proporcionais ao cartão quadrado."""
     pad = card.width() * 0.068
@@ -199,62 +182,90 @@ def _card_layout(card: QRectF) -> tuple[QRectF, QRectF, QRectF]:
     return screen, play_rect, grille_rect
 
 
+CHAR_GAP = 1.1   # vão entre caracteres, em passos de ponto
+DIGIT_COLS = 5   # largura de um dígito 5x7 (GLYPHS)
+COLON_COLS = 3   # largura do ':' (GLYPHS)
+
+
+def digit_layout(screen: QRectF, state: TimerState):
+    """
+    Campos do tempo na tela de pontos, pelo MESMO formato da skin Padrão (`time_layout`): HH:MM:SS no Temporizador e
+    no Alarme (o tempo que falta quando armado, o horário quando parado), MM:SS:cc no Cronômetro abaixo de 1 h, e a
+    troca entre os dois animada pelo `time_morph`. Cada caractere ocupa uma célula (glifo + vão), então os
+    centésimos não fazem o texto balançar. Devolve (retângulos, textos, visibilidade, passo dos pontos).
+    """
+    morph = state.time_morph if state.time_morph is not None else morph_target(state.mode, state.current_seconds)
+    texts = slot_texts(state.mode, state.current_seconds)
+    vis = slot_visibility(morph)
+    digit_cell = DIGIT_COLS + CHAR_GAP
+    colon_cell = COLON_COLS + CHAR_GAP
+    full = 6 * digit_cell + 2 * colon_cell   # os dois formatos têm 6 dígitos e 2 dois-pontos à mostra
+    step = min(screen.width() * 0.86 / full, screen.height() * 0.52 / 7.0)
+    top = screen.top() + screen.height() * 0.34 + (screen.height() * 0.52 - 7.0 * step) * 0.5
+    rects = layout_slots(screen.center().x(), top, 7.0 * step, lambda text: len(text) * digit_cell * step,
+                         colon_cell * step, texts, vis)
+    return rects, texts, vis, step
+
+
 def _paint_screen_digits(
     p: QPainter,
     screen: QRectF,
     state: TimerState,
+    theme: HubTheme,
     colors: dict[str, QColor],
-    hovered_segment: Optional[str],
     blink_off: bool,
     alarm_pulse: bool,
+    scale: float = 1.0,
 ):
-    parts, has_hours = _display_parts(state)
-    chars: list[tuple[str, str]] = []
-    for seg, txt in parts:
-        for ch in txt:
-            chars.append((seg, ch))
-
-    # Calcula passo dos pontos para caber com folga dentro da tela rebaixada
-    total_cols = 0.0
-    for idx, (_seg, ch) in enumerate(chars):
-        bmp = GLYPHS.get(ch, GLYPHS["0"])
-        total_cols += len(bmp[0])
-        if idx < len(chars) - 1:
-            total_cols += 1.1
-
-    avail_w = screen.width() * 0.86
-    avail_h = screen.height() * 0.52
-    step = min(avail_w / max(1.0, total_cols), avail_h / 7.0)
+    rects, texts, vis, step = digit_layout(screen, state)
     dot_r = step * 0.37
-    char_gap = step * 1.1
-    total_w = total_cols * step
-    x = screen.center().x() - total_w * 0.5
-    y0 = screen.top() + screen.height() * 0.34 + (avail_h - 7.0 * step) * 0.5
-
     dot_off = colors["dot_off"]
     colon_dim = colors["colon_dim"]
-    p.setPen(Qt.PenStyle.NoPen)
+    hovered = (state.hovered_time_segment if state.is_smart_hover_enabled and not state.is_running
+               and state.mode != "stopwatch" else None)
 
-    for seg, ch in chars:
-        bmp = GLYPHS.get(ch, GLYPHS["0"])
-        cols = len(bmp[0])
-        for row_i, row_bits in enumerate(bmp):
-            for col_i, bit in enumerate(row_bits):
-                cx = x + col_i * step + step * 0.5
-                cy = y0 + row_i * step + step * 0.5
-                if bit == "1":
-                    if ch == ":" and blink_off:
-                        col = colon_dim
-                    elif ch == ":" or alarm_pulse or (hovered_segment is not None and seg == hovered_segment):
-                        col = colors["accent"]
-                    else:
-                        col = colors["digit_on"]
-                    p.setBrush(col)
-                    p.drawEllipse(QPointF(cx, cy), dot_r, dot_r)
-                elif ch != ":":
-                    p.setBrush(dot_off)
-                    p.drawEllipse(QPointF(cx, cy), dot_r * 0.82, dot_r * 0.82)
-        x += cols * step + char_gap
+    for key in SLOT_KEYS:
+        seg_vis = vis[key]
+        if seg_vis <= 0.004:
+            continue   # campo recolhido (horas ou centésimos fora do formato de agora)
+        r = rects[key]
+        p.save()
+        if seg_vis < 0.999:   # entrando/saindo: aparece junto com a largura, sem vazar para o vizinho
+            p.setClipRect(r.adjusted(0.0, -r.height(), 0.0, r.height()))
+            p.setOpacity(p.opacity() * seg_vis)
+        p.setPen(Qt.PenStyle.NoPen)
+        x = r.left() + CHAR_GAP * step * 0.5
+        for i, ch in enumerate(texts[key]):
+            bmp = GLYPHS.get(ch, GLYPHS["0"])
+            # troca de modo: o número sobe e aparece (pop-in do Clima); os pontos apagados ficam no lugar
+            dy, op = (state.digit_fx(key, i) if state.digit_fx is not None and key not in COLON_KEYS
+                      else (0.0, 1.0))
+            dy *= scale
+            for row_i, row_bits in enumerate(bmp):
+                for col_i, bit in enumerate(row_bits):
+                    cx = x + col_i * step + step * 0.5
+                    cy = r.top() + row_i * step + step * 0.5
+                    if bit == "1":
+                        if ch == ":" and blink_off:
+                            col = colon_dim
+                        elif ch == ":" or alarm_pulse or key == hovered:
+                            col = colors["accent"]
+                        else:
+                            col = colors["digit_on"]
+                        if op < 0.999:
+                            col = QColor(col)
+                            col.setAlphaF(col.alphaF() * op)
+                        p.setBrush(col)
+                        p.drawEllipse(QPointF(cx, cy + dy), dot_r, dot_r)
+                    elif ch != ":":
+                        p.setBrush(dot_off)
+                        p.drawEllipse(QPointF(cx, cy), dot_r * 0.82, dot_r * 0.82)
+            x += (len(bmp[0]) + CHAR_GAP) * step
+        if state.select_segment == key and 0.0 < state.select_progress < 1.0:   # clique no número: volta de luz
+            pad = step * 0.9
+            _paint_select_sweep(p, r.adjusted(-pad * 0.4, -pad, pad * 0.4, pad), step * 1.6, step / 2.6, state,
+                                theme)
+        p.restore()
 
 
 def paint_nothing_dot_timer(
@@ -265,16 +276,19 @@ def paint_nothing_dot_timer(
     art: Optional[timer_theme.TimerTheme] = None,
     orbit_progress: float = -1.0,
     alarm_phase: float = 0.0,
-    grille_hovered: bool = False,
-    play_hovered: bool = False,
-    play_pressed: bool = False,
-    close_opacity: float = 0.0,
     close_hovered: bool = False,
-    resize_hovered: bool = False,
-    hovered_segment: Optional[str] = None,
+    grip_alpha: int = 0,
     blink_off: bool = False,
 ):
-    """Renderiza a skin Nothing Dot do Timer em `rect` (compartilhada entre o widget vivo e as miniaturas do Hub)."""
+    """
+    Renderiza a skin Nothing Dot do Timer em `rect` (compartilhada entre o widget vivo e as miniaturas do Hub).
+    Lê o mesmo `TimerState` da skin Padrão: hover/clique dos botões (`hovered_btn`/`pressed_btn`, com "reset" sendo
+    a grade), segmento sob o mouse, número clicado e Play apagado. Só o desenho muda.
+    """
+    grille_hovered = state.hovered_btn == "reset"
+    play_hovered = state.hovered_btn == "play_pause"
+    play_pressed = state.pressed_btn == "play_pause" and state.is_play_enabled
+    close_opacity = state.close_opacity
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -322,11 +336,16 @@ def paint_nothing_dot_timer(
     p.setPen(colors["muted"])
     top_pad_x = screen.width() * 0.075
     top_pad_y = screen.height() * 0.11
+    label, label_dy, label_op = state.label_fx if state.label_fx is not None else (mode_label(state), 0.0, 1.0)
+    p.save()
+    p.setOpacity(p.opacity() * label_op)   # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
     p.drawText(
-        QRectF(screen.left() + top_pad_x, screen.top() + top_pad_y, screen.width() * 0.72, 12.0 * scale),
+        QRectF(screen.left() + top_pad_x, screen.top() + top_pad_y + label_dy * scale, screen.width() * 0.72,
+               12.0 * scale),
         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        mode_label(state),
+        label,
     )
+    p.restore()
 
     led_r = max(1.8, 2.2 * scale)
     led_c = QPointF(screen.right() - top_pad_x - led_r, screen.top() + top_pad_y + 5.5 * scale)
@@ -343,7 +362,7 @@ def paint_nothing_dot_timer(
 
     # Dígitos em matriz de pontos 5x7
     alarm_pulse = state.is_alarm_pulsing and (int(alarm_phase * 2.5) % 2 == 0)
-    _paint_screen_digits(p, screen, state, colors, hovered_segment, state.is_running and blink_off, alarm_pulse)
+    _paint_screen_digits(p, screen, state, theme, colors, state.is_running and blink_off, alarm_pulse, scale)
 
     # 4. Botão grande Play / Pause à esquerda (cor de destaque)
     p.save()
@@ -353,8 +372,10 @@ def paint_nothing_dot_timer(
         p.scale(0.93, 0.93)
     btn_r = play_rect.width() * 0.5
     btn_col = QColor(colors["accent"])
-    if play_hovered:
+    if play_hovered and state.is_play_enabled:
         btn_col = btn_col.lighter(108)
+    if not state.is_play_enabled:
+        btn_col.setAlphaF(0.32)   # apagado, como na Padrão: com menos de 10 s não há o que contar
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(btn_col)
     p.drawEllipse(QPointF(0.0, 0.0), btn_r, btn_r)
@@ -366,7 +387,10 @@ def paint_nothing_dot_timer(
 
     # Ícone Play / Pause centralizado (0.32x radius ~ 9px em escala 100%)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(colors["on_accent"])
+    icon = QColor(colors["on_accent"])
+    if not state.is_play_enabled:
+        icon.setAlphaF(0.6)
+    p.setBrush(icon)
     if state.is_running:
         bh = btn_r * 0.32
         bw = bh * 0.32
@@ -445,42 +469,39 @@ def paint_nothing_dot_timer(
         p.drawLine(QPointF(cc.x() - arm, cc.y() - arm), QPointF(cc.x() + arm, cc.y() + arm))
         p.drawLine(QPointF(cc.x() + arm, cc.y() - arm), QPointF(cc.x() - arm, cc.y() + arm))
 
-    # 8. Indicador sutil de redimensionamento no canto inferior direito (3 pontos)
-    if resize_hovered:
+    # 8. Indicador de redimensionamento no canto inferior direito (3 pontos), quando e como na Padrão
+    if grip_alpha > 0:
         from app.ui_components.resize_grip import paint_resize_dots
         paint_resize_dots(
             p, card.right() - 8.0 * scale, card.bottom() - 8.0 * scale,
-            QColor(colors["chassis_fg"]), alpha=180, scale=scale, radius=1.2, spacing=3.6,
+            QColor(colors["chassis_fg"]), alpha=grip_alpha, scale=scale, radius=1.2, spacing=3.6,
         )
 
     p.restore()
 
 
-class NothingDotTimerSkin(BaseTimerSkin):
-    """Janela interativa da skin Nothing Dot do Timer Widget."""
+class NothingDotTimerSkin(WindowsTimerSkin):
+    """
+    Janela da skin Nothing Dot: o MESMO comportamento da skin Padrão (herda dela: formato do tempo por modo, Alarme
+    mostrando o que falta, Cronômetro com centésimos, Play apagado abaixo de 10 s, digitar/rolar/Tab nos números,
+    volta de luz no clique, fechar e redimensionar). Aqui só mudam o desenho e onde ficam as coisas: a tela de
+    pontos, o botão grande e a grade (que é o Reiniciar).
+    """
 
     SHADOW_PAD = SHADOW_PAD
 
     def __init__(self, width: int = BaseTimerSkin.DEFAULT_SIZE, height: int = BaseTimerSkin.DEFAULT_SIZE):
+        # Antes do super(): a Padrão já define `is_alarm_pulsing` no __init__ dela (passa pelo setter daqui)
+        self._alarm_pulsing = False
+        self._orbit_t0: float = -1e9
+        self._alarm_t0: float = time.perf_counter()
+        self._anim_clock = None
         super().__init__(width=width, height=height)
         # Nothing Dot usa exclusivamente seu próprio loader (Nothing Red ou destaque Aimedget),
         # sem herdar temas exclusivos/figurinhas da skin Windows Timer.
         self.skin_theme = timer_theme.nothing_loader.load()
         self.theme = self.skin_theme.apply_to(self._hub_theme)
         self.set_square_side(max(self.MIN_WIDTH, width))
-
-        self._alarm_pulsing = False
-        self._play_hovered = False
-        self._play_pressed = False
-        self._grille_hovered = False
-        self._hovered_segment: Optional[str] = None
-        self._orbit_t0: float = -1e9
-        self._alarm_t0: float = time.perf_counter()
-        self._is_dragging = False
-        self._is_resizing = False
-        self._drag_start_pos = QPoint()
-        self._resize_start_pos = QPoint()
-        self._resize_start_side = self.DEFAULT_SIZE
 
         self._anim_clock = FrameTimer(self)
         self._anim_clock.setInterval(16)
@@ -508,22 +529,43 @@ class NothingDotTimerSkin(BaseTimerSkin):
         self._alarm_pulsing = val
         self.update()
 
-    def get_card_rect(self) -> QRectF:
-        p = self.SHADOW_PAD + self.art_margin
-        return QRectF(p, p, self.width() - 2 * p, self.height() - 2 * p)
+    # --- Geometria (o resto da interação vem da Padrão) ---
+
+    def get_scale(self) -> float:
+        card = self.get_card_rect()
+        return max(0.75, min(card.width(), card.height()) / (self.DEFAULT_SIZE - 2.0 * self.SHADOW_PAD))
 
     def get_close_btn_rect(self) -> QRectF:
         card = self.get_card_rect()
-        scale = max(0.75, min(card.width(), card.height()) / (self.DEFAULT_SIZE - 2.0 * self.SHADOW_PAD))
-        csz = 19.0 * scale
-        cpad = 8.0 * scale
-        return QRectF(card.left() + cpad, card.top() + cpad, csz, csz)
+        scale = self.get_scale()
+        return QRectF(card.left() + 8.0 * scale, card.top() + 8.0 * scale, 19.0 * scale, 19.0 * scale)
 
-    def get_resize_grip_rect(self) -> QRectF:
-        card = self.get_card_rect()
-        scale = max(0.75, min(card.width(), card.height()) / (self.DEFAULT_SIZE - 2.0 * self.SHADOW_PAD))
-        gs = 22.0 * scale
-        return QRectF(card.right() - gs, card.bottom() - gs, gs, gs)
+    def get_buttons_geometry(self) -> tuple[QRectF, QRectF]:
+        """(Play, Reiniciar): o botão grande e a grade de pontos inteira."""
+        _screen, play_rect, grille_rect = _card_layout(self.get_card_rect())
+        return play_rect, grille_rect
+
+    def _screen_state(self) -> TimerState:
+        return TimerState(current_seconds=self.current_seconds, mode=self.mode, time_morph=self.time_morph)
+
+    def get_time_segment_at(self, pos: QPointF) -> str | None:
+        if self.mode == "stopwatch":
+            return None   # o Cronômetro não tem número para editar
+        screen, _play, _grille = _card_layout(self.get_card_rect())
+        if not screen.contains(pos):
+            return None
+        rects, _texts, _vis, step = digit_layout(screen, self._screen_state())
+        px = pos.x()
+        c1, c2 = rects["colon1"].center().x(), rects["colon2"].center().x()
+        if rects["hours"].left() - 2 * step <= px <= c1:
+            return "hours"
+        if c1 < px <= c2:
+            return "minutes"
+        if c2 < px <= rects["seconds"].right() + 2 * step:
+            return "seconds"
+        return None
+
+    # --- Animações próprias (pulo do ponto ao reiniciar, pulso do alarme, piscar dos dois-pontos) ---
 
     def _start_reset_orbit(self):
         if animations_enabled():
@@ -532,7 +574,7 @@ class NothingDotTimerSkin(BaseTimerSkin):
         self.update()
 
     def _ensure_anim_clock(self):
-        if not self._anim_clock.isActive():
+        if self._anim_clock is not None and not self._anim_clock.isActive():
             self._anim_clock.start()
 
     def _orbit_progress(self, now: float) -> float:
@@ -548,37 +590,44 @@ class NothingDotTimerSkin(BaseTimerSkin):
             self._anim_clock.stop()
         self.update()
 
-    def _screen_segment_at(self, pos: QPointF, screen: QRectF) -> Optional[str]:
-        if not screen.contains(pos) or not config_manager.is_timer_smart_hover_enabled():
-            return None
-        if self.mode == "stopwatch" or self.is_running:
-            return None
-        frac = (pos.x() - screen.left()) / max(1.0, screen.width())
-        if self.mode == "alarm":
-            return "h" if frac < 0.5 else "m"
-        if self.current_seconds >= 3600:
-            if frac < 0.36:
-                return "h"
-            return "m" if frac < 0.68 else "s"
-        return "m" if frac < 0.52 else "s"
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        if self.pressed_btn == "reset":   # o ponto dá a volta já no clique; o Reiniciar vale ao soltar, como na Padrão
+            self._start_reset_orbit()
 
     # --- Pintura ---
 
     def paintEvent(self, event):
         p = QPainter(self)
         now = time.perf_counter()
+        digit_fx, label_fx = self.mode_change_fx()
         state = TimerState(
             current_seconds=self.current_seconds,
-            is_running=self.is_running,
+            target_duration=self.target_duration,
             mode=self.mode,
+            is_running=self.is_running,
             is_alarm_pulsing=self.is_alarm_pulsing,
+            pressed_btn=self.pressed_btn,
+            hovered_btn=self.hovered_btn,
+            hovered_time_segment=self.hovered_time_segment,
+            close_opacity=self._close_opacity,
+            is_hovered=self._hovered,
+            is_smart_hover_enabled=config_manager.is_timer_smart_hover_enabled(),
+            is_play_enabled=self.is_play_enabled(),
+            select_segment=self._sweep_segment,
+            select_progress=self._sweep_progress,
+            select_color=self.skin_theme.select_border,
             alarm_time=self.alarm_time,
             alarm_finished=self.alarm_finished,
             time_morph=self.time_morph,
+            digit_fx=digit_fx,
+            label_fx=label_fx,
         )
         m = float(self.art_margin)
         rect = QRectF(m, m, self.width() - 2.0 * m, self.height() - 2.0 * m)
-        blink_off = (int(now * 2.0) % 2) == 1
+        grip = 0
+        if self._hovered or self._is_resizing:   # a mesma regra da Padrão
+            grip = 240 if self.hovered_btn == "resize_grip" else 160
         paint_nothing_dot_timer(
             p,
             rect,
@@ -587,130 +636,8 @@ class NothingDotTimerSkin(BaseTimerSkin):
             art=self.skin_theme,
             orbit_progress=self._orbit_progress(now),
             alarm_phase=max(0.0, now - self._alarm_t0),
-            grille_hovered=self._grille_hovered,
-            play_hovered=self._play_hovered,
-            play_pressed=self._play_pressed,
-            close_opacity=self._close_opacity,
             close_hovered=self._close_hovered,
-            resize_hovered=self._resize_hovered,
-            hovered_segment=self._hovered_segment,
-            blink_off=blink_off,
+            grip_alpha=grip,
+            blink_off=(int(now * 2.0) % 2) == 1,
         )
         p.end()
-
-    # --- Interação ---
-
-    def _in_circle(self, pos: QPointF, rect: QRectF) -> bool:
-        c = rect.center()
-        r = rect.width() * 0.5
-        return math.hypot(pos.x() - c.x(), pos.y() - c.y()) <= r
-
-    def mousePressEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton:
-            return
-        pos = event.position()
-        card = self.get_card_rect()
-        _screen, play_rect, grille_rect = _card_layout(card)
-
-        if self._close_opacity > 0.2 and self.get_close_btn_rect().contains(pos):
-            self.close_requested.emit()
-            return
-        if self.get_resize_grip_rect().contains(pos):
-            self._is_resizing = True
-            self._resize_start_pos = event.globalPosition().toPoint()
-            self._resize_start_side = self.square_side()
-            return
-        if self._in_circle(pos, play_rect):
-            self._play_pressed = True
-            self.update()
-            return
-        if self._in_circle(pos, grille_rect):
-            self._start_reset_orbit()
-            self.reset_clicked.emit()
-            return
-
-        self._is_dragging = True
-        self._drag_start_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-
-    def mouseMoveEvent(self, event):
-        if self._is_resizing:
-            delta = event.globalPosition().toPoint() - self._resize_start_pos
-            side = max(self.MIN_WIDTH, min(self.MAX_WIDTH, self._resize_start_side + max(delta.x(), delta.y())))
-            self.set_square_side(side)
-            return
-        if self._is_dragging:
-            self._drag_window_to(event.globalPosition().toPoint() - self._drag_start_pos)
-            return
-
-        pos = event.position()
-        card = self.get_card_rect()
-        screen, play_rect, grille_rect = _card_layout(card)
-
-        prev = (self._close_hovered, self._resize_hovered, self._play_hovered, self._grille_hovered, self._hovered_segment)
-        self._close_hovered = self._close_opacity > 0.2 and self.get_close_btn_rect().contains(pos)
-        self._resize_hovered = self.get_resize_grip_rect().contains(pos)
-        self._play_hovered = self._in_circle(pos, play_rect)
-        self._grille_hovered = self._in_circle(pos, grille_rect)
-        self._hovered_segment = self._screen_segment_at(pos, screen)
-
-        if self._resize_hovered:
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        elif self._close_hovered or self._play_hovered or self._grille_hovered:
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
-        elif self._hovered_segment is not None:
-            self.setCursor(Qt.CursorShape.SizeVerCursor)
-        else:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-
-        if (self._close_hovered, self._resize_hovered, self._play_hovered, self._grille_hovered, self._hovered_segment) != prev:
-            self.update()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton:
-            return
-        pos = event.position()
-        card = self.get_card_rect()
-        _screen, play_rect, _grille_rect = _card_layout(card)
-
-        if self._play_pressed:
-            self._play_pressed = False
-            self.update()
-            if self._in_circle(pos, play_rect):
-                self.play_pause_clicked.emit()
-            return
-        if self._is_resizing:
-            self._is_resizing = False
-            self.size_committed.emit(self.square_side())
-            return
-        if self._is_dragging:
-            self._is_dragging = False
-            self._drag_window_end()
-            if config_manager.is_timer_position_remembered():
-                origin = self.square_origin()
-                config_manager.save_timer_position(origin.x(), origin.y())
-            self.drag_finished.emit()
-
-    def wheelEvent(self, event):
-        if not config_manager.is_timer_smart_hover_enabled() or self.is_running or self.mode == "stopwatch":
-            return
-        card = self.get_card_rect()
-        screen, _play, _grille = _card_layout(card)
-        seg = self._screen_segment_at(event.position(), screen)
-        if seg is None:
-            return
-        step = 1 if event.angleDelta().y() > 0 else -1
-        if self.mode == "alarm":
-            delta = step * (3600 if seg == "h" else 60)
-            self.alarm_time_changed.emit((self.alarm_time + delta) % 86400)
-        else:
-            mult = 3600 if seg == "h" else (60 if seg == "m" else 1)
-            new_dur = max(0, min(99 * 3600 + 3599, int(round(self.current_seconds)) + step * mult))
-            self.duration_changed.emit(new_dur)
-        event.accept()
-
-    def leaveEvent(self, event):
-        self._play_hovered = False
-        self._play_pressed = False
-        self._grille_hovered = False
-        self._hovered_segment = None
-        super().leaveEvent(event)
