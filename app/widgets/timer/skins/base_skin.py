@@ -11,7 +11,7 @@ from app.core.i18n import i18n, t
 from app.core.position_glide import glide_widget_to
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
 from app.core.desktop_pin import DesktopPinMixin
-from app.core.widget_theme import art_margin_px
+from app.core.widget_theme import art_margin_px, reserved_art_margin
 from app.core.typography import get_ui_font, init_app_font
 from app.hub.components.tab_pill import Blend
 from app.hub.theme import HubTheme, resolve_theme
@@ -214,11 +214,20 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         """Como move_square_to, mas com o widget na tela o quadrado desliza do lugar atual até (x, y)."""
         glide_widget_to(self, x - self.art_margin, y - self.art_margin)
 
+    def _theme_loader(self):
+        """O loader dos temas desta skin (a Nothing Dot tem o seu): de onde sai a margem reservada."""
+        return timer_theme.loader
+
     def _wanted_art_margin(self, side: int) -> int:
-        """Margem extra (px) que o tema pede para um quadrado de `side` px: o quanto as figurinhas passam da folga."""
+        """
+        Margem extra (px) da janela para um quadrado de `side` px: a do tema de agora e, no mínimo, a do PIOR tema
+        instalado. Reservar o pior desde o início faz trocar Padrão <-> tema com figurinhas nunca redimensionar a
+        janela (o redimensionamento fazia o cartão pular por um quadro, às vezes: a piscada do tema Exclusivo).
+        """
         scale = max(0.8, (side - 2 * self.ART_FREE_PAD) / (self.DEFAULT_SIZE - 2 * self.ART_FREE_PAD))
         card = self.DEFAULT_SIZE - 2 * self.ART_FREE_PAD   # px lógicos do cartão no tamanho padrão
-        return art_margin_px(self.skin_theme.stickers, card, card, k=scale, free=self.ART_FREE_PAD)
+        own = art_margin_px(self.skin_theme.stickers, card, card, k=scale, free=self.ART_FREE_PAD)
+        return max(own, reserved_art_margin(self._theme_loader(), card, card, k=scale, free=self.ART_FREE_PAD))
 
     def anchor_sticker_info(self):
         """Figurinhas do tema e lado lógico do cartão (para o brilho de ancoragem contornar a silhueta)."""

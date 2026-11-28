@@ -240,14 +240,16 @@ class TimerMarginTests(_Isolated):
         skin.reload_skin_theme()
         self.assertEqual(skin.art_margin, room)
 
-    def test_small_overflow_fits_in_the_existing_shadow_padding(self):
+    def test_small_overflow_is_covered_by_the_reserved_room(self):
         skin = self.make()
         self.install(timer_theme.loader, "s", {"stickers": [{"image": "s.png", "anchor": "top-left", "x": 6, "y": 6,
                                                               "width": 20}]})
         skin.reload_skin_theme()
-        self.assertEqual(skin.art_margin, self._room(skin))   # passa ~4 px: cabe na folga que já existe
+        # a janela reserva a folga do pior tema instalado (widget_theme.reserved_art_margin): nunca menos que a do brilho
+        self.assertGreaterEqual(skin.art_margin, self._room(skin))
+        self.assertEqual(skin.square_side(), 164)
 
-    def test_peeking_art_grows_the_window_but_not_the_square(self):
+    def test_peeking_art_grows_the_window_once_but_not_the_square(self):
         skin = self.make()
         skin.move(300, 200)
         origin = skin.square_origin()
@@ -261,8 +263,9 @@ class TimerMarginTests(_Isolated):
         self.assertEqual(skin.get_card_rect().left(), skin.SHADOW_PAD + m)
         timer_theme.loader.set_active("default")
         skin.reload_skin_theme()
-        room = self._room(skin)
-        self.assertEqual((skin.art_margin, skin.width(), skin.square_origin()), (room, 164 + 2 * room, origin))
+        # voltar ao Padrão NÃO encolhe a janela: ela guarda a folga do pior tema instalado, então trocar de tema nunca
+        # redimensiona (o redimensionamento fazia o cartão pular por um quadro, às vezes)
+        self.assertEqual((skin.art_margin, skin.width(), skin.square_origin()), (m, 164 + 2 * m, origin))
 
     def test_initial_size_from_settings_is_the_square(self):
         self.install(timer_theme.loader, "p", PEEK)

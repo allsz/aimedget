@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+import math
 from dataclasses import dataclass, field
 from typing import Callable, Generic, TypeVar
 
@@ -182,6 +183,7 @@ class ThemeLoader(Generic[T]):
         self._label = label
         self._cache: tuple[tuple, T] | None = None
         self._preview_cache: dict[str, tuple[tuple, T]] = {}   # só para miniaturas (ver `theme_for`)
+        self._overflow_cache: tuple | None = None
 
     @property
     def default(self) -> T:
@@ -206,6 +208,67 @@ class ThemeLoader(Generic[T]):
 
     def reset(self):
         self._cache = None
+        self._overflow_cache = None
+
+    def max_sticker_overflow(self, card_w: float, card_h: float) -> float:
+        """
+        Maior folga (px lógicos do cartão `card_w` x `card_h`) pedida pelas figurinhas de TODOS os temas instalados
+        deste container. Lê só os JSON (sem decodificar PNG/SVG) e guarda o resultado enquanto os arquivos não mudam.
+        Serve para a janela translúcida do widget já nascer com margem para o pior tema: trocar Padrão <-> tema com
+        figurinhas então nunca redimensiona a janela (o redimensionamento faz o DWM mostrar o cartão deslocado por um
+        quadro: a "piscada"). Vale para QUALQUER widget com temas de figurinhas; use `widget_theme.reserved_art_margin`.
+        """
+        from app.core.theme_art import ANCHORS
+
+        files = []
+        for info in self.list_themes():
+            if info.id in (DEFAULT_ID, APP_ID):
+                continue
+            found = self._theme_file_and_dir(info.id)
+            if found:
+                try:
+                    files.append((found[0], os.stat(found[0]).st_mtime_ns))
+                except OSError:
+                    continue
+        key = (round(card_w, 3), round(card_h, 3), tuple(files))
+        cached = getattr(self, "_overflow_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        best = 0.0
+        for theme_file, _mtime in files:
+            try:
+                with open(theme_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                continue
+            stickers = data.get("stickers") if isinstance(data, dict) else None
+            if not isinstance(stickers, list):
+                continue
+            for item in stickers:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    ax, ay = ANCHORS.get(item.get("anchor", "center"), (0.5, 0.5))
+                    x = float(item.get("x", 0.0) or 0.0)
+                    y = float(item.get("y", 0.0) or 0.0)
+                    w = float(item.get("width", 0.0) or 0.0)
+                    h = float(item.get("height", w) or w)
+                    if w <= 0.0 and h > 0.0:
+                        w = h
+                    if w <= 0.0:
+                        continue
+                    pad = 6.0 if item.get("shadow", True) is not False else 0.0   # sombra assada nas figurinhas
+                    tw, th = w + 2.0 * pad, h + 2.0 * pad
+                    a = math.radians(float(item.get("rotation", 0.0) or 0.0))
+                except (TypeError, ValueError):
+                    continue
+                hw = (abs(tw * math.cos(a)) + abs(th * math.sin(a))) * 0.5
+                hh = (abs(tw * math.sin(a)) + abs(th * math.cos(a))) * 0.5
+                cx = card_w * ax + x
+                cy = card_h * ay + y
+                best = max(best, hw - cx, cx + hw - card_w, hh - cy, cy + hh - card_h)
+        self._overflow_cache = (key, best)
+        return best
 
     # --- Descoberta ---
 

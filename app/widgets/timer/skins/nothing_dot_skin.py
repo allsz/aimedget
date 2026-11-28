@@ -507,6 +507,9 @@ class NothingDotTimerSkin(WindowsTimerSkin):
         self._anim_clock.setInterval(16)
         self._anim_clock.timeout.connect(self._on_anim_frame)
 
+    def _theme_loader(self):
+        return timer_theme.nothing_loader
+
     def reload_skin_theme(self):
         """Relê apenas o tema da skin Nothing Dot (Nothing Red ou destaque Aimedget)."""
         theme = timer_theme.nothing_loader.load()
