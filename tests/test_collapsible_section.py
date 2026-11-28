@@ -152,6 +152,30 @@ class CollapsibleSectionTests(unittest.TestCase):
             section._anim.resume()
             _finish(section)
 
+    def test_title_never_crosses_the_top_edge_of_the_frame(self):
+        """A foto desliza `SLIDE_PX` dentro da moldura: o título do cartão (~24 px abaixo da borda) tem de ficar sempre
+        abaixo da aresta de cima, senão aparece cortado ao meio e fora do cartão durante a animação."""
+        from PySide6.QtWidgets import QFrame
+
+        card = QFrame()
+        card.setObjectName("Card")
+        card.setStyleSheet("QFrame#Card { background: #ffffff; border: 1px solid #d02020; border-radius: 12px; }"
+                           "QLabel { color: #000000; font-size: 14px; font-weight: 600; background: transparent; }")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 20, 22, 22)   # as margens do cartão de temas
+        lay.addWidget(QLabel("Tema visual"))
+        filler = QWidget()
+        filler.setFixedHeight(120)
+        lay.addWidget(filler)
+        card.resize(300, 200)
+        card.show()
+        QTest.qWait(20)
+        image = card.grab().toImage()
+        first_text_row = next(y for y in range(2, 80)
+                              if any(image.pixelColor(x, y).lightness() < 120 for x in range(20, 140)))
+        self.assertLess(cs.SLIDE_PX, first_text_row - 2)
+        card.close()
+
 
 class TimerPageThemeGalleryTests(unittest.TestCase):
     """Roda com um pacote de skin sintético (uma skin com arte própria, que não aceita temas) em vez de uma arte real."""

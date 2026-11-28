@@ -25,7 +25,9 @@ from app.core.widget_animator import animations_enabled
 from app.hub.ui_tokens import CARD_RADIUS
 
 DURATION_MS = 420
-SLIDE_PX = 28          # quanto a foto "desce" para o lugar enquanto a seção abre (e sobe ao fechar)
+SLIDE_PX = 12          # quanto a foto "desce" para o lugar enquanto a seção abre (e sobe ao fechar). Tem de caber
+                       # acima do título do cartão (o texto começa ~24 px abaixo da borda): com mais que isso o título
+                       # cruzava a aresta de cima da moldura, cortado ao meio e fora do cartão (visto em gravação)
 FADE_DELAY = 0.2       # o conteúdo só começa a aparecer depois que o espaço já abriu um pouco
 QWIDGETSIZE_MAX = 16777215
 
