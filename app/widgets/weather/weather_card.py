@@ -36,9 +36,8 @@ from app.widgets.weather.sky_painter import CARD_H, CARD_W
 __all__ = ["WeatherCard", "SCALES", "MIN_SCALE", "MAX_SCALE", "GRIP", "SHADOW", "APPEAR_MS", "HIDE_MS"]
 
 
-SCALE_STEP = 0.05            # Ctrl+roda: 5% por entalhe
 WHEEL_THRESHOLD = 0.75       # fração de entalhe que conta como um passo (touchpads de alta resolução)
-CITY_STEP_COOLDOWN_S = 0.25  # pausa mínima entre duas trocas de cidade pela roda
+CITY_STEP_COOLDOWN_S = 0.25  # pausa mínima entre duas trocas de cidade ou de previsão pela roda
 
 
 class WeatherCard(FloatingCard):
@@ -57,6 +56,7 @@ class WeatherCard(FloatingCard):
         self.city_names: list = []         # nomes para o menu "Cidade" (o controller mantém atualizado)
         self._wheel_acc = 0.0              # roda acumulada (touchpads mandam frações de entalhe)
         self._last_city_step = 0.0
+        self._last_forecast_step = 0.0
         super().__init__(scale=scale, desktop_mode=desktop_mode, card_w=CARD_W, card_h=CARD_H)
 
     # --- Relógio e ciclo de vida ---
@@ -129,20 +129,13 @@ class WeatherCard(FloatingCard):
     def wheelEvent(self, event):
         """
         Roda: troca de cidade (para baixo = próxima), um passo por entalhe com uma pausa curta entre passos, para um
-        gesto de touchpad não varrer a lista inteira. Ctrl+roda: tamanho do cartão, como o zoom em todo o Windows.
+        gesto de touchpad não varrer a lista inteira. Ctrl+roda: alterna entre previsão diária e por hora.
         """
         dy = event.angleDelta().y()
         if not dy:
             return super().wheelEvent(event)
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self._wheel_acc += dy / 120.0
-            notches = int(self._wheel_acc)
-            if notches:
-                self._wheel_acc -= notches
-                self.scale_changed.emit(max(MIN_SCALE, min(MAX_SCALE, round(self._scale + notches * SCALE_STEP, 3))))
-            event.accept()
-            return
-        if len(self.city_names) < 2:
+        ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if not ctrl and len(self.city_names) < 2:
             event.ignore()
             return
         self._wheel_acc += dy / 120.0
@@ -152,7 +145,12 @@ class WeatherCard(FloatingCard):
         direction = 1 if self._wheel_acc < 0 else -1
         self._wheel_acc = 0.0
         now = time.monotonic()
-        if now - self._last_city_step >= CITY_STEP_COOLDOWN_S:
+        if ctrl:
+            if now - self._last_forecast_step >= CITY_STEP_COOLDOWN_S:
+                self._last_forecast_step = now
+                cur = "hourly" if config_manager.get_weather("forecast_mode", "daily") == "hourly" else "daily"
+                self.forecast_mode_changed.emit("daily" if cur == "hourly" else "hourly")
+        elif now - self._last_city_step >= CITY_STEP_COOLDOWN_S:
             self._last_city_step = now
             self.city_step.emit(direction)
         event.accept()

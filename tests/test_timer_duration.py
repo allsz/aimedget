@@ -89,10 +89,10 @@ class TestControllerAndSkin(unittest.TestCase):
         self.c.skin.close()
         config_manager.config_path, config_manager._data = self._path, self._data
 
-    def wheel(self, dy):
+    def wheel(self, dy, mods=Qt.KeyboardModifier.NoModifier):
         ev = QWheelEvent(
             QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, dy),
-            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            Qt.MouseButton.NoButton, mods,
             Qt.ScrollPhase.NoScrollPhase, False,
         )
         self.c.skin.wheelEvent(ev)
@@ -158,6 +158,41 @@ class TestControllerAndSkin(unittest.TestCase):
         self.c.play()
         self.assertTrue(self.c.is_running)
         self.c.pause()
+
+    def test_ctrl_scroll_cycles_modes_across_skins(self):
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        config_manager._data.setdefault("timer_widget", {})["smart_hover"] = False
+
+        # WindowsTimerSkin: timer -> stopwatch -> alarm -> timer
+        self.assertEqual(self.c.mode, "timer")
+        self.wheel(-120, ctrl)
+        self.assertEqual(self.c.mode, "stopwatch")
+        self.c.skin._last_mode_step = 0.0
+        self.wheel(-120, ctrl)
+        self.assertEqual(self.c.mode, "alarm")
+        self.c.skin._last_mode_step = 0.0
+        self.wheel(-120, ctrl)
+        self.assertEqual(self.c.mode, "timer")
+        # Scroll up reverses
+        self.c.skin._last_mode_step = 0.0
+        self.wheel(120, ctrl)
+        self.assertEqual(self.c.mode, "alarm")
+
+        # NothingDotTimerSkin: also cycles out of stopwatch even with smart_hover off
+        if "nothing_dot" in self.c.available_skins():
+            self.c.set_skin("nothing_dot")
+            self.c.set_mode("stopwatch")
+            self.wheel(-120, ctrl)
+            self.assertEqual(self.c.mode, "alarm")
+
+        # FocusRingTimerSkin (SUPPORTS_MODES = False): ignores Ctrl+scroll (no mode or duration change)
+        if "focus_ring" in self.c.available_skins():
+            self.c.set_skin("focus_ring")
+            self.c.set_mode("timer")
+            before_dur = self.c.target_duration
+            self.wheel(-120, ctrl)
+            self.assertEqual(self.c.mode, "timer")
+            self.assertEqual(self.c.target_duration, before_dur)
 
 
 class TypedDurationTests(unittest.TestCase):

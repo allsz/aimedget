@@ -691,6 +691,8 @@ class NothingDotTimerSkin(BaseTimerSkin):
             self.drag_finished.emit()
 
     def wheelEvent(self, event):
+        if self._handle_mode_wheel(event):
+            return
         if not config_manager.is_timer_smart_hover_enabled() or self.is_running or self.mode == "stopwatch":
             return
         card = self.get_card_rect()
