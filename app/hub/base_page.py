@@ -16,7 +16,19 @@ from app.hub.ui_tokens import BADGE_GAP, CARD_MARGINS, INFO_GAP, INLINE_GAP, PAG
 
 
 class HubScrollArea(QScrollArea):
-    """QScrollArea com contenção estrita de viewport: nunca rola horizontalmente nem deixa conteúdo vazar."""
+    """QScrollArea com contenção estrita de viewport: nunca rola horizontalmente nem deixa conteúdo vazar.
+
+    A faixa da barra vertical fica sempre reservada: quando a página passava a caber (ex.: a galeria de temas
+    recolhendo), a barra sumia, a área visível crescia 6 px e todos os cartões pulavam de largura num quadro só.
+    Sem nada para rolar, a barra fica desativada e o puxador some (tema: `QScrollBar::handle:vertical:disabled`).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        bar = self.verticalScrollBar()
+        bar.rangeChanged.connect(lambda lo, hi: bar.setEnabled(hi > lo))
+        bar.setEnabled(bar.maximum() > bar.minimum())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

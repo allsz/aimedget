@@ -178,6 +178,7 @@ class WindowsTimerSkin(BaseTimerSkin):
 
     def paintEvent(self, event: QPaintEvent):
         p = QPainter(self)
+        digit_fx, label_fx = self.mode_change_fx()
         state = TimerState(
             current_seconds=self.current_seconds,
             target_duration=self.target_duration,
@@ -197,6 +198,8 @@ class WindowsTimerSkin(BaseTimerSkin):
             alarm_time=self.alarm_time,
             alarm_finished=self.alarm_finished,
             time_morph=self.time_morph,
+            digit_fx=digit_fx,
+            label_fx=label_fx,
         )
         m = float(self.art_margin)
         paint_windows_timer(p, QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m), state, self.theme,

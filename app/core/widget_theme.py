@@ -28,6 +28,19 @@ def art_margin_px(stickers, card_w: float, card_h: float, k: float = 1.0, free: 
     return int(min(MAX_ART_MARGIN, max(0, math.ceil(reach))))
 
 
+def reserved_art_margin(loader, card_w: float, card_h: float, k: float = 1.0, free: float = 0.0) -> int:
+    """
+    Margem (px) que a janela do widget deve RESERVAR desde o início para o pior tema instalado deste `loader`
+    (mesmos parâmetros de `art_margin_px`). Trocar o tema nunca redimensiona a janela: ela já tem a folga. O
+    redimensionamento de uma janela translúcida faz o DWM mostrar o cartão deslocado por um quadro (piscada, às vezes).
+
+    Todo widget com temas de figurinhas que passam da borda deve usar o maior entre `art_margin_px` (o tema de agora) e
+    isto, e testar com `tools/blink_probe.py theme <widget>` (há um teste nativo por widget).
+    """
+    reach = loader.max_sticker_overflow(card_w, card_h) * k - free
+    return int(min(MAX_ART_MARGIN, max(0, math.ceil(reach))))
+
+
 def drop_unsupported(changes: dict, label: str) -> dict:
     """Tira de `changes` o que é comum aos temas mas não existe nos widgets (a sombra do cartão: a janela do widget
     não tem margem para ela), com aviso. Devolve o próprio `changes`."""

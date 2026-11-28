@@ -360,9 +360,8 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         if not self._glow_room:
             return own
         # No desktop, reserva a maior folga dos temas instalados para trocar Padrão <-> Exclusivo sem redimensionar a janela
-        from app.core.widget_theme import MAX_ART_MARGIN
-        reserved = int(min(MAX_ART_MARGIN, max(0, math.ceil(stack_theme.max_installed_sticker_overflow() * k))))
-        return max(own, reserved)
+        from app.core.widget_theme import reserved_art_margin
+        return max(own, reserved_art_margin(stack_theme.loader, card_w, card_h, k))
 
     def _update_hitboxes(self):
         s = self.scale
