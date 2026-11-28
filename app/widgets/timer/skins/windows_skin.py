@@ -530,7 +530,9 @@ class WindowsTimerSkin(BaseTimerSkin):
         self.update()
 
     def wheelEvent(self, event: QWheelEvent):
-        """Scroll do mouse inteligente: ajusta individualmente horas, minutos ou segundos."""
+        """Scroll do mouse inteligente: ajusta individualmente horas, minutos ou segundos; Ctrl+roda alterna o modo."""
+        if self._handle_mode_wheel(event):
+            return
         if self.mode == "stopwatch":   # o Cronômetro só conta: não há tempo para ajustar
             event.accept()
             return

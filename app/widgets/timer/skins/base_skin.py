@@ -122,6 +122,9 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
 
     ANCHOR_KEY = "timer"   # chave na ancoragem (ver anchor_manager)
     SUPPORTS_MODES: bool = True
+    MODES = ("timer", "stopwatch", "alarm")
+    MODE_WHEEL_THRESHOLD = 0.75
+    MODE_WHEEL_COOLDOWN_S = 0.2
     DEFAULT_SIZE = 164
     MIN_SCALE_RATIO = 0.75
     MAX_SCALE_RATIO = 1.55
@@ -186,6 +189,8 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._hovered = False
         self._close_hovered = False
         self._resize_hovered = False
+        self._mode_wheel_acc = 0.0
+        self._last_mode_step = 0.0
 
         # Animação de revelação do botão fechar (Fade-in no hover)
         self._close_opacity = 0.0
@@ -409,6 +414,8 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._hovered = False
         self._close_hovered = False
         self._resize_hovered = False
+        self._mode_wheel_acc = 0.0
+        self._last_mode_step = 0.0
         self._close_target_opacity = 0.0
         if not self._close_anim_timer.isActive():
             self._close_anim_timer.start()
@@ -546,3 +553,32 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     def _reset_default_size(self):
         """Volta ao tamanho automático (proporcional à tela); o controller anima e grava, como o botão do Hub."""
         self.auto_size_requested.emit()
+
+    def _handle_mode_wheel(self, event) -> bool:
+        """Ctrl+roda alterna entre os modos (Temporizador, Cronômetro, Alarme)."""
+        if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            return False
+        if not self.SUPPORTS_MODES:
+            event.ignore()
+            return True
+        dy = event.angleDelta().y()
+        if not dy:
+            return True
+        self._mode_wheel_acc += dy / 120.0
+        if abs(self._mode_wheel_acc) < self.MODE_WHEEL_THRESHOLD:
+            event.accept()
+            return True
+        direction = 1 if self._mode_wheel_acc < 0 else -1
+        self._mode_wheel_acc = 0.0
+        now = time.monotonic()
+        if now - self._last_mode_step >= self.MODE_WHEEL_COOLDOWN_S:
+            self._last_mode_step = now
+            cur = self.MODES.index(self.mode) if self.mode in self.MODES else 0
+            self.mode_changed.emit(self.MODES[(cur + direction) % len(self.MODES)])
+        event.accept()
+        return True
+
+    def wheelEvent(self, event):
+        if self._handle_mode_wheel(event):
+            return
+        super().wheelEvent(event)

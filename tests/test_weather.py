@@ -558,7 +558,7 @@ class TestServiceAndController(unittest.TestCase):
         ctrl.skin.close()
         ctrl.skin.deleteLater()
 
-    def test_wheel_switches_city_once_per_gesture_and_ctrl_resizes(self):
+    def test_wheel_switches_city_once_per_gesture_and_ctrl_toggles_forecast(self):
         from PySide6.QtCore import QPoint, QPointF, Qt
         from PySide6.QtGui import QWheelEvent
         ctrl, reports = self._controller_with(["A", "B", "C"])
@@ -579,9 +579,15 @@ class TestServiceAndController(unittest.TestCase):
         card._last_city_step = 0.0
         wheel(120)    # para cima: anterior
         self.assertEqual(steps, [1, -1])
-        start = card.scale()
+        self.assertEqual(ctrl.forecast_mode(), "daily")
+        wheel(-120, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(ctrl.forecast_mode(), "hourly")
+        wheel(-120, Qt.KeyboardModifier.ControlModifier)   # logo em seguida: ignorado (pausa entre passos)
+        self.assertEqual(ctrl.forecast_mode(), "hourly")
+        card._last_forecast_step = 0.0
         wheel(120, Qt.KeyboardModifier.ControlModifier)
-        self.assertAlmostEqual(scales[-1], round(start + 0.05, 3))
+        self.assertEqual(ctrl.forecast_mode(), "daily")
+        self.assertEqual(scales, [])       # Ctrl+roda não redimensiona mais
         self.assertEqual(steps, [1, -1])   # Ctrl+roda não troca de cidade
         card.close()
         card.deleteLater()

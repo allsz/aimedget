@@ -562,6 +562,8 @@ class FocusRingTimerSkin(BaseTimerSkin):
             self.drag_finished.emit()
 
     def wheelEvent(self, event):
+        if self._handle_mode_wheel(event):
+            return
         if self._in_session or self.is_running:
             return
         if not config_manager.is_timer_smart_hover_enabled():
