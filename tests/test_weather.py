@@ -701,6 +701,61 @@ class TestCityList(unittest.TestCase):
         self.assertEqual(image.pixelColor(w // 2, 0).alpha(), 255)   # a borda reta continua inteira
         cl.close()
 
+    def test_outside_reorder_glides_to_the_new_order(self):
+        """Ordem mudando por fora (ex.: "Padrão" das pastas): as linhas deslizam, não pulam, e terminam limpas."""
+        cl = self._list()
+        a, b, c = cl._rows
+        heights = []
+        cl.frame.connect(lambda: heights.append(cl.height()))
+        cl.set_items([("c", "C", "z"), ("a", "A", "x"), ("b", "B", "")])
+        self.assertEqual(cl._rows, [c, a, b])                         # a ordem real já é a nova
+        self.assertTrue(cl.is_reordering())
+        r = cl._reorder
+        first = {row: r.y[row].x for row in (a, b, c)}
+        self.assertEqual(first[a], 0.0)                               # as fotos partem dos lugares ANTIGOS
+        self.assertGreater(r.y[c].x, r.y[a].x)
+        self._pump(0.06)
+        self.assertLess(r.y[c].x, first[c])                           # c está subindo...
+        self.assertGreater(r.y[c].x, r.y[c].t)                        # ...e ainda não chegou: deslizando
+        self._pump(0.9)
+        self.assertFalse(cl.is_reordering())                          # assentou
+        for row in (a, b, c):
+            self.assertIsNone(row.card.graphicsEffect())              # cartões reais de volta, sem efeito
+        self.assertEqual(len(set(heights)), 1)                        # a altura da lista nunca mexeu
+        cl.close()
+
+    def test_outside_reorder_without_animations_is_instant(self):
+        from app.hub.components import city_list as mod
+        cl = self._list()
+        a, b, c = cl._rows
+        orig = mod.animations_enabled
+        mod.animations_enabled = lambda: False
+        try:
+            cl.set_items([("c", "C", "z"), ("a", "A", "x"), ("b", "B", "")])
+        finally:
+            mod.animations_enabled = orig
+        self.assertEqual(cl._rows, [c, a, b])
+        self.assertFalse(cl.is_reordering())
+        cl.close()
+
+    def test_same_order_does_not_glide(self):
+        cl = self._list()
+        cl.set_items([("a", "A", "x"), ("b", "B", ""), ("c", "C", "z")])
+        self.assertFalse(cl.is_reordering())
+        cl.close()
+
+    def test_reorder_during_a_drag_does_not_glide(self):
+        from unittest import mock
+        from app.hub.components import city_list as mod
+        cl = self._list()
+        with mock.patch.object(mod, "_left_button_down", return_value=True):
+            self.assertTrue(cl._begin_drag(cl._rows[0]))
+            cl.set_items([("c", "C", "z"), ("a", "A", "x"), ("b", "B", "")])   # chega no meio do arrastar
+            self.assertNotIsInstance(cl._reorder, mod._Glide)          # o arrastar manda: nada de deslizar por cima
+            cl._end_drag()
+        self._pump(0.8)
+        cl.close()
+
     def test_drag_without_animations_is_instant(self):
         from app.hub.components import city_list as mod
         orig = mod.animations_enabled

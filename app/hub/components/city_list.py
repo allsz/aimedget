@@ -643,6 +643,55 @@ class _Reorder:
             self.owner._reorder = None
 
 
+class _Glide(_Reorder):
+    """
+    A ordem mudou por fora (ex.: "Padrão" nas pastas monitoradas): as linhas deslizam dos lugares antigos para os
+    novos com a mesma mola das vizinhas no arrastar (SLIDE), em vez de pular. É um `_Reorder` sem linha pega: as fotos
+    das linhas andam numa camada por cima da lista enquanto as reais, já na ordem nova, ficam transparentes.
+    """
+
+    def __init__(self, owner: "CityList", old_rows: list):
+        self.owner, self.row = owner, old_rows[0]
+        self.rows = list(old_rows)
+        self.from_index = 0
+        self.dragging = False
+        self.pm, self.y = {}, {}
+        for r in self.rows:
+            r.lock_height(r.height())
+            self.pm[r] = _card_photo(r.card)
+        self.pm_lifted = self.pm[self.row]
+        slots = self._slots()
+        for r in self.rows:
+            self.y[r] = Spring(slots[r], SLIDE)
+            effect = QGraphicsOpacityEffect(r.card)
+            effect.setOpacity(0.0)
+            r.card.setGraphicsEffect(effect)
+        self.lift = Spring(0.0, LIFT_UP)   # ninguém levanta: parado em 0
+        self.layer = _ReorderLayer(owner.window(), self)
+        self._place_layer()
+        self.layer.show()
+        self.layer.raise_()
+
+    def retarget(self, new_rows: list):
+        """A ordem nova: cada foto passa a perseguir o lugar dela na lista."""
+        self.rows = list(new_rows)
+        slots = self._slots()
+        for r in self.rows:
+            self.y[r].t = slots[r]
+
+    def tick(self, dt: float) -> bool:
+        sub = dt / 4
+        for _ in range(4):
+            for r in self.rows:
+                self.y[r].step(sub)
+        self._place_layer()
+        self.layer.update()
+        if all(s.settled(0.3) for s in self.y.values()):
+            self.finish()
+            return False
+        return True
+
+
 class CityList(QWidget):
     moved = Signal(int, int)    # (de, para)
     removed = Signal(int)       # emitido já no clique do ✕ (a linha some com animação depois)
@@ -703,13 +752,29 @@ class CityList(QWidget):
             new_rows.append(row)
         in_layout = [self._layout.itemAt(i).widget() for i in range(self._layout.count())]
         if [w for w in in_layout if w in new_rows] != new_rows:   # ordem mudou por fora (ex.: menu do cartão)
+            glide = self._begin_glide(new_rows, animate)
             for i, row in enumerate(new_rows):
                 self._layout.removeWidget(row)
                 self._layout.insertWidget(i, row)
+            if glide is not None:
+                self._reorder = glide
+                self._rows = new_rows
+                self._layout.activate()   # os lugares novos valem já: as fotos partem dos antigos e vão até eles
+                glide.retarget(new_rows)
+                self._start(None, None)
         self._rows = new_rows
         for row in self._rows:
             row.handle.setVisible(len(self._rows) > 1)   # uma cidade só não tem o que reordenar
         self._populated = True
+
+    def _begin_glide(self, new_rows: list, animate: bool) -> "_Glide | None":
+        """Fotografa a ordem antiga se a mudança é só de ordem (as mesmas linhas) e dá para animar."""
+        old = list(self._rows)
+        if (not animate or len(old) < 2 or not self.isVisible() or set(old) != set(new_rows)
+                or self._reorder is not None or self._drag_row is not None or self._leaving
+                or any(r.anim is not None for r in old)):
+            return None
+        return _Glide(self, old)
 
     def count(self) -> int:
         return len(self._rows)
