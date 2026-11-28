@@ -386,9 +386,15 @@ def paint_digits(p: QPainter, card: QRectF, scale: float, state: TimerState, loo
         else:
             x0 = r.left() + (r.width() - len(text) * cell) / 2.0
             for i, ch in enumerate(text):
+                dy, op = state.digit_fx(key, i) if state.digit_fx is not None else (0.0, 1.0)   # troca de modo
                 path = QPainterPath()
-                path.addText(x0 + i * cell + (cell - fm.horizontalAdvance(ch)) / 2.0, baseline, font, ch)
+                path.addText(x0 + i * cell + (cell - fm.horizontalAdvance(ch)) / 2.0, baseline + dy * scale, font, ch)
+                if op < 0.999:
+                    p.save()
+                    p.setOpacity(p.opacity() * op)
                 _paint_text_path(p, path, fill, scale, look)
+                if op < 0.999:
+                    p.restore()
         if state.select_segment == key and 0.0 < state.select_progress < 1.0:
             _paint_select_sweep(p, r.adjusted(-3.0 * scale, 2.0 * scale, 3.0 * scale, -2.0 * scale), 4.0 * scale,
                                 scale, state, _SweepTheme)
@@ -495,7 +501,14 @@ def paint_art_timer(p: QPainter, rect: QRectF, state: TimerState | None = None, 
     else:   # arte ausente (pasta incompleta): fundo liso
         p.fillRect(card, look.fallback)
 
-    paint_label(p, card.center().x(), card.top() + look.label_cy * scale, mode_label(state), scale, look)
+    if state.label_fx is not None:   # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
+        label, label_dy, label_op = state.label_fx
+        p.save()
+        p.setOpacity(p.opacity() * label_op)
+        paint_label(p, card.center().x(), card.top() + (look.label_cy + label_dy) * scale, label, scale, look)
+        p.restore()
+    else:
+        paint_label(p, card.center().x(), card.top() + look.label_cy * scale, mode_label(state), scale, look)
     paint_digits(p, card, scale, state, look)
     paint_buttons(p, card, scale, state, look)
 
@@ -581,6 +594,7 @@ class ArtTimerSkin(WindowsTimerSkin):
 
     def paintEvent(self, event: QPaintEvent):
         p = QPainter(self)
+        digit_fx, label_fx = self.mode_change_fx()
         state = TimerState(
             current_seconds=self.current_seconds,
             target_duration=self.target_duration,
@@ -600,6 +614,8 @@ class ArtTimerSkin(WindowsTimerSkin):
             alarm_time=self.alarm_time,
             alarm_finished=self.alarm_finished,
             time_morph=self.time_morph,
+            digit_fx=digit_fx,
+            label_fx=label_fx,
         )
         m = float(self.art_margin)
         paint_art_timer(p, QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m), state, pack=self.pack)

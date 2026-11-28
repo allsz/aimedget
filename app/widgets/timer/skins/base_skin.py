@@ -1,4 +1,5 @@
 import math
+import time
 from typing import Optional
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QPainter, QPainterPath, QPen
@@ -8,7 +9,7 @@ from app.core.anchor_manager import anchor_bar_items, anchor_manager
 from app.core.config_manager import config_manager
 from app.core.i18n import i18n, t
 from app.core.position_glide import glide_widget_to
-from app.core.widget_animator import AnimatedSkinMixin
+from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
 from app.core.desktop_pin import DesktopPinMixin
 from app.core.widget_theme import art_margin_px
 from app.core.typography import get_ui_font, init_app_font
@@ -17,6 +18,7 @@ from app.hub.theme import HubTheme, resolve_theme
 from app.ui_components.fluent_menu import get_fluent_menu_stylesheet
 from app.ui_components.menu_action_bar import ActionBarItem, attach_action_bar
 from app.widgets.timer import theme as timer_theme
+from app.widgets.timer.mode_motion import ModeChange
 from app.widgets.timer.time_layout import MORPH_SPRING, morph_target
 from app.core.frame_clock import FrameTimer
 
@@ -165,6 +167,15 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         # Formato do tempo (HH:MM:SS <-> MM:SS:cc): a mola abre/fecha os campos que entram/saem, sem corte
         self._morph_target = morph_target(self.mode, self.current_seconds)
         self._morph = Blend(self._morph_target, self.update, self, spring=MORPH_SPRING)
+
+        # Troca de modo: os números entram com o pop-in da temperatura do Clima (mode_motion.py). O controller muda
+        # `self.mode` antes de chamar set_time_state, então a skin guarda o que ESTÁ na tela para comparar.
+        self._mode_change = ModeChange()
+        self._shown = (self.mode, self.current_seconds, self._morph_target)
+        self._shown_label: Optional[str] = None
+        self._mode_clock = FrameTimer(self)
+        self._mode_clock.setInterval(16)
+        self._mode_clock.timeout.connect(self._step_mode_change)
 
         # Interações de mouse
         self._drag_pos = QPoint()
@@ -327,7 +338,40 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         if target != self._morph_target:
             self._morph_target = target
             self._morph.set(target, animated=self.isVisible())   # escondido: já fica no formato certo
+        old_mode, old_seconds, old_target = self._shown
+        old_label = self._shown_label if self._shown_label is not None else self.mode_label_text()
+        self._shown = (mode, current_seconds, target)
+        new_label = self.mode_label_text()
+        self._shown_label = new_label
+        if mode != old_mode:
+            if self.isVisible() and animations_enabled():
+                self._mode_change.start(old_mode, old_seconds, old_target, old_label,
+                                        mode, current_seconds, target, new_label, time.perf_counter())
+                self._mode_clock.start()
+            else:   # escondido ou sem animações do Windows: troca na hora
+                self._mode_change.clear()
+                self._mode_clock.stop()
         self.update()
+
+    def mode_label_text(self) -> str:
+        """O rótulo do topo para o estado de agora (o mesmo texto que as skins desenham)."""
+        from app.widgets.timer.skins.skin import TimerState, mode_label
+        return mode_label(TimerState(current_seconds=self.current_seconds, target_duration=self.target_duration,
+                                     mode=self.mode, is_running=self.is_running, alarm_time=self.alarm_time,
+                                     alarm_finished=self.alarm_finished))
+
+    def _step_mode_change(self):
+        if not self._mode_change.busy(time.perf_counter()):
+            self._mode_clock.stop()
+        self.update()
+
+    def mode_change_fx(self) -> tuple:
+        """(digit_fx, label_fx) para o TimerState da pintura: o pop-in em curso, ou (None, None) parado."""
+        now = time.perf_counter()
+        if not self._mode_change.busy(now):
+            return None, None
+        change = self._mode_change
+        return (lambda key, i: change.char_state(key, i, now)), change.label_state(now)
 
     @property
     def time_morph(self) -> float:
