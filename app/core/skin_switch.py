@@ -272,17 +272,36 @@ class SkinSwitchOverlay(QWidget):
         self._on_done = on_done
         self._t0 = time.perf_counter()
         self.t = 0.0
+        # Quem chama pode deixar a skin antiga aberta até o efeito estar NA TELA (`hand_off`): fechando antes, o
+        # primeiro quadro desta janela chega um quadro do DWM depois e o fundo aparece (piscada). Enquanto espera, o
+        # efeito fica parado no primeiro quadro (a foto da antiga, igual a ela).
+        self._hand_off: Callable[[], None] | None = None
+        self._painted = False
         from app.core.frame_clock import FrameTimer
         self._timer = FrameTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
 
-    def start(self):
+    def start(self, hand_off: Callable[[], None] | None = None):
+        """`hand_off` (ex.: fechar a skin antiga) roda quando o primeiro quadro do efeito já foi composto."""
+        self._hand_off = hand_off
         self._t0 = time.perf_counter()
         self.show()
         self._timer.start()
 
+    def _run_hand_off(self):
+        hand_off, self._hand_off = self._hand_off, None
+        if hand_off is not None:
+            hand_off()
+
     def _tick(self):
+        if self._hand_off is not None:
+            if not self._painted:
+                return                       # a janela ainda não desenhou: segura no primeiro quadro
+            from app.core.desktop_layer import dwm_flush
+            dwm_flush()                      # o primeiro quadro do efeito chegou à tela
+            self._run_hand_off()
+            self._t0 = time.perf_counter()   # o movimento começa agora, sem a antiga por baixo
         self.t = clamp((time.perf_counter() - self._t0) / max(0.001, self.duration))
         self.update()
         if self.t >= 1.0:
@@ -292,6 +311,7 @@ class SkinSwitchOverlay(QWidget):
         if self._on_done is None:
             return
         self._timer.stop()
+        self._run_hand_off()   # troca encerrada antes de o efeito aparecer: a antiga fecha mesmo assim
         done, self._on_done = self._on_done, None
         done()          # a skin nova aparece de verdade primeiro (o último quadro daqui é igual a ela)
         self.close()
@@ -304,3 +324,4 @@ class SkinSwitchOverlay(QWidget):
         p.translate(self._card_offset)
         paint_switch(p, self.effect, self.t, self.old, self.new, self.origin)
         p.end()
+        self._painted = True
