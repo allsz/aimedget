@@ -18,10 +18,11 @@ Com os efeitos de animação do Windows desligados, tudo acontece na hora.
 """
 
 import math
+import sys
 import time
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame, QGraphicsBlurEffect, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
@@ -32,7 +33,7 @@ from app.core.widget_animator import animations_enabled
 from app.hub.theme import HubTheme
 from app.widgets.weather.motion import cubic_bezier
 from app.core.frame_clock import FrameTimer
-from app.hub.ui_tokens import LIST_ROW_GAP
+from app.hub.ui_tokens import CITY_ROW_RADIUS, LIST_ROW_GAP
 
 ROW_GAP = LIST_ROW_GAP        # espaço entre linhas (fica DENTRO da linha, para fechar junto com ela ao sair)
 
@@ -204,6 +205,48 @@ class RemoveButton(QPushButton):
         p.end()
 
 
+
+def _left_button_down() -> bool:
+    """
+    O botão principal está apertado AGORA? No Windows lê o estado físico (o Qt só sabe do que recebeu: se o soltar foi
+    parar em outra janela, ex. a ferramenta de captura de tela, ele continua achando que o botão está apertado).
+    """
+    if sys.platform == "win32":
+        import ctypes
+        user32 = ctypes.windll.user32
+        vk = 0x02 if user32.GetSystemMetrics(23) else 0x01   # SM_SWAPBUTTON: o principal é o físico da direita
+        return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+    return bool(QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+
+
+def _card_photo(card: QWidget) -> QPixmap:
+    """
+    Foto da linha com os cantos transparentes. O `grab()` de um QFrame com `border-radius` no estilo devolve os cantos
+    OPACOS, na cor do próprio cartão: desenhada por cima da lista, a foto virava um retângulo cinza atrás da linha
+    arredondada (cantos "quadrados" no arrastar). Recorta pelo mesmo raio do estilo da linha.
+    """
+    pm = card.grab()
+    dpr = pm.devicePixelRatio()
+    image = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    mask = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    mask.setDevicePixelRatio(dpr)
+    mask.fill(Qt.GlobalColor.transparent)
+    p = QPainter(mask)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0.0, 0.0, card.width(), card.height()), CITY_ROW_RADIUS, CITY_ROW_RADIUS)
+    p.fillPath(path, QColor(0, 0, 0))
+    p.end()
+    # DestinationIn com a máscara INTEIRA (um fillPath só mexeria nos pixels dentro do caminho)
+    p = QPainter(image)
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, mask)
+    p.end()
+    out = QPixmap.fromImage(image)
+    out.setDevicePixelRatio(dpr)
+    return out
+
+
 class _Ghost(QWidget):
     """Foto da linha que está saindo: sobe e some por cima de tudo (pode passar do topo da lista)."""
 
@@ -271,7 +314,7 @@ class _CityRow(QWidget):
         bg = theme.hover if dragging else theme.panel2
         border = theme.accent if dragging else theme.line
         self.card.setStyleSheet(
-            f"QFrame#CityRow {{ background: {bg}; border: 1px solid {border}; border-radius: 9px; }}"
+            f"QFrame#CityRow {{ background: {bg}; border: 1px solid {border}; border-radius: {CITY_ROW_RADIUS}px; }}"
         )
         self.lbl_name.setStyleSheet(
             f"font-size: 13px; font-weight: 600; color: {theme.text}; background: transparent; border: none;")
@@ -301,6 +344,9 @@ class _CityRow(QWidget):
                 return True
             if t_ == event.Type.MouseMove and event.buttons() & Qt.MouseButton.LeftButton:
                 self._owner._drag_to(event.globalPosition().toPoint())
+                return True
+            if t_ == event.Type.MouseMove and self._owner._drag_row is self:
+                self._owner._end_drag()   # o soltar não chegou (foi para outra janela): o arrastar termina aqui
                 return True
             if t_ == event.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
                 self.handle.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -376,7 +422,7 @@ class _Removal:
     def _start_leaving(self):
         row = self.row
         host = self.owner.window()
-        pm = row.card.grab()
+        pm = _card_photo(row.card)
         self.ghost = _Ghost(host, pm)
         pos = row.card.mapTo(host, row.card.rect().topLeft())
         self.ghost.setGeometry(pos.x(), pos.y() - int(LIFT_PX), row.card.width() + 2, row.card.height() + int(LIFT_PX) + 2)
@@ -479,7 +525,7 @@ class _ReorderLayer(QWidget):
                 p.setBrush(QColor(0, 0, 0, round(255 * a * min(1.0, lift))))
                 dy = LIFT_SHADOW_Y * lift * (0.6 + 0.2 * i)
                 p.drawRoundedRect(QRectF(-w / 2 - grow / 2, -h / 2 + dy - grow / 2 + 2, w + grow, h + grow - 2),
-                                  9 + grow / 2, 9 + grow / 2)
+                                  CITY_ROW_RADIUS + grow / 2, CITY_ROW_RADIUS + grow / 2)
         p.drawPixmap(QPointF(-w / 2, -h / 2), pm)   # base opaca; a versão com borda de destaque entra por cima
         p.setOpacity(min(1.0, lift))
         p.drawPixmap(QPointF(-w / 2, -h / 2), r.pm_lifted)
@@ -501,9 +547,9 @@ class _Reorder:
         self.pm, self.y = {}, {}
         for r in self.rows:
             r.lock_height(r.height())
-            self.pm[r] = r.card.grab()
+            self.pm[r] = _card_photo(r.card)
         row.apply_style(owner._theme, dragging=True)
-        self.pm_lifted = row.card.grab()
+        self.pm_lifted = _card_photo(row.card)
         slots = self._slots()
         for r in self.rows:
             self.y[r] = Spring(slots[r], SETTLE if r is row else SLIDE)
@@ -597,6 +643,55 @@ class _Reorder:
             self.owner._reorder = None
 
 
+class _Glide(_Reorder):
+    """
+    A ordem mudou por fora (ex.: "Padrão" nas pastas monitoradas): as linhas deslizam dos lugares antigos para os
+    novos com a mesma mola das vizinhas no arrastar (SLIDE), em vez de pular. É um `_Reorder` sem linha pega: as fotos
+    das linhas andam numa camada por cima da lista enquanto as reais, já na ordem nova, ficam transparentes.
+    """
+
+    def __init__(self, owner: "CityList", old_rows: list):
+        self.owner, self.row = owner, old_rows[0]
+        self.rows = list(old_rows)
+        self.from_index = 0
+        self.dragging = False
+        self.pm, self.y = {}, {}
+        for r in self.rows:
+            r.lock_height(r.height())
+            self.pm[r] = _card_photo(r.card)
+        self.pm_lifted = self.pm[self.row]
+        slots = self._slots()
+        for r in self.rows:
+            self.y[r] = Spring(slots[r], SLIDE)
+            effect = QGraphicsOpacityEffect(r.card)
+            effect.setOpacity(0.0)
+            r.card.setGraphicsEffect(effect)
+        self.lift = Spring(0.0, LIFT_UP)   # ninguém levanta: parado em 0
+        self.layer = _ReorderLayer(owner.window(), self)
+        self._place_layer()
+        self.layer.show()
+        self.layer.raise_()
+
+    def retarget(self, new_rows: list):
+        """A ordem nova: cada foto passa a perseguir o lugar dela na lista."""
+        self.rows = list(new_rows)
+        slots = self._slots()
+        for r in self.rows:
+            self.y[r].t = slots[r]
+
+    def tick(self, dt: float) -> bool:
+        sub = dt / 4
+        for _ in range(4):
+            for r in self.rows:
+                self.y[r].step(sub)
+        self._place_layer()
+        self.layer.update()
+        if all(s.settled(0.3) for s in self.y.values()):
+            self.finish()
+            return False
+        return True
+
+
 class CityList(QWidget):
     moved = Signal(int, int)    # (de, para)
     removed = Signal(int)       # emitido já no clique do ✕ (a linha some com animação depois)
@@ -613,6 +708,7 @@ class CityList(QWidget):
         self._drag_row: _CityRow | None = None
         self._drag_from = -1
         self._reorder: _Reorder | None = None
+        self._drag_window: QWidget | None = None   # janela vigiada durante o arrastar (perdeu o foco = soltou)
         self._last_change = None       # última entrada/saída iniciada (os vizinhos acompanham o progresso dela)
         self._populated = False
         self._clock = FrameTimer(self)
@@ -656,13 +752,29 @@ class CityList(QWidget):
             new_rows.append(row)
         in_layout = [self._layout.itemAt(i).widget() for i in range(self._layout.count())]
         if [w for w in in_layout if w in new_rows] != new_rows:   # ordem mudou por fora (ex.: menu do cartão)
+            glide = self._begin_glide(new_rows, animate)
             for i, row in enumerate(new_rows):
                 self._layout.removeWidget(row)
                 self._layout.insertWidget(i, row)
+            if glide is not None:
+                self._reorder = glide
+                self._rows = new_rows
+                self._layout.activate()   # os lugares novos valem já: as fotos partem dos antigos e vão até eles
+                glide.retarget(new_rows)
+                self._start(None, None)
         self._rows = new_rows
         for row in self._rows:
             row.handle.setVisible(len(self._rows) > 1)   # uma cidade só não tem o que reordenar
         self._populated = True
+
+    def _begin_glide(self, new_rows: list, animate: bool) -> "_Glide | None":
+        """Fotografa a ordem antiga se a mudança é só de ordem (as mesmas linhas) e dá para animar."""
+        old = list(self._rows)
+        if (not animate or len(old) < 2 or not self.isVisible() or set(old) != set(new_rows)
+                or self._reorder is not None or self._drag_row is not None or self._leaving
+                or any(r.anim is not None for r in old)):
+            return None
+        return _Glide(self, old)
 
     def count(self) -> int:
         return len(self._rows)
@@ -741,6 +853,10 @@ class CityList(QWidget):
         dt = min(now - self._last, 1 / 30)
         self._last = now
         alive = False
+        # O soltar pode nunca chegar (ex.: uma captura de tela aberta no meio do arrastar fica com ele): sem isto, a
+        # lista ficava presa em "arrastando" e nenhuma alça respondia até a lista mudar por fora.
+        if self._drag_row is not None and not _left_button_down():
+            self._end_drag()
         if self._reorder is not None and self._reorder.tick(dt):
             alive = True
         for row in list(self._rows) + list(self._leaving):
@@ -781,6 +897,7 @@ class CityList(QWidget):
             self._reorder.finish()
         self._drag_row = row
         self._drag_from = self.index_of(row)
+        self._watch_window(self.window())
         if animations_enabled():
             if global_pos is None:
                 global_pos = row.mapToGlobal(row.rect().center())
@@ -821,6 +938,8 @@ class CityList(QWidget):
         if row is None:
             return
         self._drag_row = None
+        self._watch_window(None)
+        row.handle.setCursor(Qt.CursorShape.OpenHandCursor)
         if self._reorder is not None:
             self._reorder.drop()   # assenta com mola; o estilo volta ao normal quando terminar
             self._start(None, None)
@@ -829,3 +948,17 @@ class CityList(QWidget):
         final = self.index_of(row)
         if final != self._drag_from and final >= 0:
             self.moved.emit(self._drag_from, final)
+
+    def _watch_window(self, window: QWidget | None):
+        if self._drag_window is not None:
+            self._drag_window.removeEventFilter(self)
+        self._drag_window = window
+        if window is not None:
+            window.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        # A janela perdeu o foco no meio do arrastar (Win+Shift+S, Alt+Tab): o soltar vai para outro lugar. Termina
+        # já, como se tivesse soltado onde está (sem animações não há relógio para notar o botão solto).
+        if obj is self._drag_window and event.type() == QEvent.Type.WindowDeactivate:
+            self._end_drag()
+        return super().eventFilter(obj, event)

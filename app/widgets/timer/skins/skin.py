@@ -48,6 +48,10 @@ class TimerState:
     alarm_time: int = 0                 # Alarme: horário (segundos desde a meia-noite)
     alarm_finished: bool = False        # Alarme: tocou (rótulo "CONCLUÍDO")
     time_morph: float | None = None     # 0 = MM:SS:cc, 1 = HH:MM:SS (animado pela skin); None: o formato do modo, direto
+    # Troca de modo em curso (mode_motion.py): (campo, índice) -> (deslocamento y em px do tamanho padrão, opacidade)
+    # de cada número que está entrando, e (texto, y, opacidade) do rótulo trocando. None: nada animando.
+    digit_fx: object = None
+    label_fx: tuple | None = None
 
 
 SHADOW_PAD = 8.0
@@ -171,11 +175,18 @@ def paint_windows_timer(
     lbl_font = get_ui_font(max(8, int(9.5 * scale)), QFont.Weight.DemiBold)
     p.setFont(lbl_font)
     p.setPen(QColor(theme.accent if state.is_alarm_pulsing else theme.mute))
+    label_dy = 0.0
+    if state.label_fx is not None:   # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
+        mode_text, label_dy, label_op = state.label_fx
+        p.save()
+        p.setOpacity(p.opacity() * label_op)
     p.drawText(
-        QRectF(card.left(), card.top() + 14 * scale, card.width(), 16 * scale),
+        QRectF(card.left(), card.top() + (14 + label_dy) * scale, card.width(), 16 * scale),
         Qt.AlignmentFlag.AlignCenter,
         mode_text,
     )
+    if state.label_fx is not None:
+        p.restore()
 
     # 4. Display Digital do Tempo (HH:MM:SS, ou MM:SS:cc no Cronômetro abaixo de 1 h)
     morph = state.time_morph if state.time_morph is not None else morph_target(state.mode, state.current_seconds)
@@ -214,12 +225,24 @@ def paint_windows_timer(
         else:
             p.setPen(QColor(theme.text))
 
-        if seg_key in COLON_KEYS or cell is None:
+        if seg_key in COLON_KEYS or (cell is None and state.digit_fx is None):
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
-        else:   # dígito a dígito, cada um no centro da sua célula: os centésimos não fazem o texto balançar
-            x0 = r.left() + (r.width() - len(txt) * cell) / 2.0
+        else:   # dígito a dígito: células fixas (Cronômetro) ou o pop-in da troca de modo, um número por vez
+            if cell is not None:
+                widths = [cell] * len(txt)
+            else:
+                fm = QFontMetricsF(digits_font)
+                widths = [fm.horizontalAdvance(ch) for ch in txt]
+            x = r.left() + (r.width() - sum(widths)) / 2.0
             for i, ch in enumerate(txt):
-                p.drawText(QRectF(x0 + i * cell, r.top(), cell, r.height()), Qt.AlignmentFlag.AlignCenter, ch)
+                dy, op = state.digit_fx(seg_key, i) if state.digit_fx is not None else (0.0, 1.0)
+                if op < 0.999:
+                    p.save()
+                    p.setOpacity(p.opacity() * op)
+                p.drawText(QRectF(x, r.top() + dy * scale, widths[i], r.height()), Qt.AlignmentFlag.AlignCenter, ch)
+                if op < 0.999:
+                    p.restore()
+                x += widths[i]
         if state.select_segment == seg_key and 0.0 < state.select_progress < 1.0:
             _paint_select_sweep(p, r.adjusted(-3.0 * scale, 2.0 * scale, 3.0 * scale, -2.0 * scale), 4.0 * scale,
                                 scale, state, theme)

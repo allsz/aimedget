@@ -418,5 +418,45 @@ class TestNothingDotSkins(unittest.TestCase):
         self.assertIn("#1f1e1d", colors)
         self.assertNotIn("#ffffff", colors)
 
+    def test_nothing_dot_timer_follows_the_default_format_in_every_mode(self):
+        """A tela de pontos usa o MESMO formato da Padrão: HH:MM:SS no Temporizador e no Alarme, MM:SS:cc no
+        Cronômetro abaixo de 1 h, e só os campos à mostra ocupam largura."""
+        from PySide6.QtCore import QRectF
+        from app.widgets.timer.skins.nothing_dot_skin import digit_layout
+        from app.widgets.timer.skins.skin import TimerState
+
+        def shown(state):
+            rects, texts, vis, _step = digit_layout(QRectF(0, 0, 130, 60), state)
+            return "".join(texts[k] for k in rects if vis[k] > 0.5)
+
+        self.assertEqual(shown(TimerState(current_seconds=300.0, mode="timer")), "00:05:00")
+        self.assertEqual(shown(TimerState(current_seconds=4500.0, mode="timer")), "01:15:00")
+        self.assertEqual(shown(TimerState(current_seconds=65.43, mode="stopwatch")), "01:05:43")   # MM:SS:cc
+        self.assertEqual(shown(TimerState(current_seconds=4000.0, mode="stopwatch")), "01:06:40")  # HH:MM:SS
+        # Alarme: o controlador põe em current_seconds o que falta (armado) ou o horário (parado), como na Padrão
+        self.assertEqual(shown(TimerState(current_seconds=3725.0, mode="alarm", alarm_time=0)), "01:02:05")
+
+    def test_nothing_dot_timer_widget_behaves_like_the_default(self):
+        from app.widgets.timer.skins.nothing_dot_skin import NothingDotTimerSkin
+        from app.widgets.timer.skins.windows_skin import WindowsTimerSkin
+
+        skin = NothingDotTimerSkin()
+        try:
+            self.assertIsInstance(skin, WindowsTimerSkin)            # herda a interação, não reimplementa
+            skin.set_time_state(5.0, False, "timer")
+            self.assertFalse(skin.is_play_enabled())                  # abaixo de 10 s: Play apagado
+            self.assertEqual(skin._hit_test_for_play(), "play_disabled")
+            skin.set_time_state(300.0, False, "timer")
+            self.assertEqual(skin._hit_test_for_play(), "play_pause")
+            play, grille = skin.get_buttons_geometry()
+            self.assertEqual(skin._hit_test(grille.center()), "reset")   # a grade é o Reiniciar
+            from app.widgets.timer.skins.nothing_dot_skin import _card_layout, digit_layout
+            screen, _p, _g = _card_layout(skin.get_card_rect())
+            rects, _t, _v, _s = digit_layout(screen, skin._screen_state())
+            for seg in ("hours", "minutes", "seconds"):             # cada número tem a sua zona de edição
+                self.assertEqual(skin.get_time_segment_at(rects[seg].center()), seg)
+        finally:
+            skin.close()
+
 if __name__ == "__main__":
     unittest.main()

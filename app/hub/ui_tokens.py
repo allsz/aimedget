@@ -25,3 +25,7 @@ CHIP_GAP = 8           # entre chips/botões lado a lado
 # Listas empilhadas (cidades, pastas)
 STACK_GAP = 10         # entre itens empilhados de um cartão de lista (lista, botão, busca)
 LIST_ROW_GAP = 6       # folga sob cada linha da lista; fica dentro da linha para fechar junto com ela
+
+# Cantos
+CARD_RADIUS = 12       # raio do QFrame.HubCard (theme.py); a seção que recolhe recorta a foto do cartão com ele
+CITY_ROW_RADIUS = 9    # raio da linha da CityList; as fotos das linhas no arrastar ficam com esse canto

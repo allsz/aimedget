@@ -116,6 +116,66 @@ class CollapsibleSectionTests(unittest.TestCase):
         self.assertTrue(section.isVisible())
         self.assertTrue(section.is_open())
 
+    def test_card_keeps_rounded_corners_and_border_while_collapsing(self):
+        """A foto não é cortada reto: na altura visível o cartão tem cantos arredondados e a borda de baixo."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QFrame
+
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        card = QFrame()
+        card.setObjectName("Card")
+        card.setStyleSheet("QFrame#Card { background: #ffffff; border: 1px solid #d02020; border-radius: 12px; }")
+        filler = QWidget()
+        filler.setFixedHeight(180)
+        QVBoxLayout(card).addWidget(filler)   # a seção mede o conteúdo pelo layout (como o cartão de temas)
+        section = CollapsibleSection(card, gap=16, opened=True)
+        lay.addWidget(section)
+        host.resize(400, 320)
+        host.show()
+        QTest.qWait(20)
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            section.set_open(False)
+            section._anim.pause()
+            section._on_progress(0.6)   # parado no meio: a foto ainda bem visível
+            image = QImage(section.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            section.render(image, QPoint(0, 0), section.rect(), QWidget.RenderFlag.DrawChildren)
+            bottom = section.height() - 1
+            self.assertLess(section.height() - 16, 200)                     # cortada: menor que o cartão
+            self.assertEqual(image.pixelColor(0, bottom).alpha(), 0)        # canto de baixo arredondado (vazio)
+            edge = image.pixelColor(section.width() // 2, bottom)          # a borda de baixo foi desenhada
+            self.assertGreater(edge.alpha(), 0)
+            self.assertGreater(edge.red(), edge.green() + 40)               # na cor da borda do cartão
+            self.assertEqual(image.pixelColor(0, 16).alpha(), 0)            # canto de cima também
+            section._anim.resume()
+            _finish(section)
+
+    def test_title_never_crosses_the_top_edge_of_the_frame(self):
+        """A foto desliza `SLIDE_PX` dentro da moldura: o título do cartão (~24 px abaixo da borda) tem de ficar sempre
+        abaixo da aresta de cima, senão aparece cortado ao meio e fora do cartão durante a animação."""
+        from PySide6.QtWidgets import QFrame
+
+        card = QFrame()
+        card.setObjectName("Card")
+        card.setStyleSheet("QFrame#Card { background: #ffffff; border: 1px solid #d02020; border-radius: 12px; }"
+                           "QLabel { color: #000000; font-size: 14px; font-weight: 600; background: transparent; }")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(22, 20, 22, 22)   # as margens do cartão de temas
+        lay.addWidget(QLabel("Tema visual"))
+        filler = QWidget()
+        filler.setFixedHeight(120)
+        lay.addWidget(filler)
+        card.resize(300, 200)
+        card.show()
+        QTest.qWait(20)
+        image = card.grab().toImage()
+        first_text_row = next(y for y in range(2, 80)
+                              if any(image.pixelColor(x, y).lightness() < 120 for x in range(20, 140)))
+        self.assertLess(cs.SLIDE_PX, first_text_row - 2)
+        card.close()
+
 
 class TimerPageThemeGalleryTests(unittest.TestCase):
     """Roda com um pacote de skin sintético (uma skin com arte própria, que não aceita temas) em vez de uma arte real."""

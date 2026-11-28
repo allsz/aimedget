@@ -104,8 +104,13 @@ def test_window_swap_uses_an_overlay_and_ends_with_the_new_window_shown(_app_and
     overlay = new._skin_switch_overlay
     assert overlay is not None and overlay.isVisible()
     assert new.isVisible() and new.windowOpacity() == 0.0     # a nova espera invisível sob a animação
-    assert not old.isVisible()
+    # A antiga só fecha com o efeito já na tela (fechar antes deixava o fundo aparecer 1-2 quadros: a piscada)
+    assert old.isVisible()
+    overlay._tick()
+    assert old.isVisible() and overlay.t == 0.0                # efeito ainda sem desenho: segura no 1º quadro
     assert not overlay.grab().isNull()                         # pinta
+    overlay._tick()                                            # já desenhou: passa o bastão
+    assert not old.isVisible()
     overlay._t0 = time.perf_counter() - 10.0
     overlay._tick()                                            # tempo esgotado: termina limpo
     assert new.windowOpacity() == 1.0 and new._skin_switch_overlay is None

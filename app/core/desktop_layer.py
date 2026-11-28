@@ -332,6 +332,17 @@ def foreground_is_app_above_desktop() -> bool:
     return False
 
 
+def dwm_flush():
+    """Espera o DWM compor o próximo quadro (DwmFlush): o que já foi desenhado está na tela quando volta. Bloqueia
+    no máximo um quadro; use só em trocas pontuais (ex.: antes de fechar uma janela que outra já cobre)."""
+    if not IS_WINDOWS or _dwmapi is None:
+        return
+    try:
+        _dwmapi.DwmFlush()
+    except OSError:
+        pass
+
+
 def set_excluded_from_peek(own_hwnd: int, excluded: bool):
     """O "espiar a área de trabalho" (canto da barra de tarefas) não esconde o cartão. Mesmo truque do Rainmeter."""
     if not IS_WINDOWS or not own_hwnd or _dwmapi is None:

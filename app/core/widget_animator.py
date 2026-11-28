@@ -390,8 +390,6 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget) -> bool:
     new_skin.show()                 # antes de fechar a antiga: o foco não pula para o Hub
     new_skin.raise_()
     new_skin.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
-    old_skin.close()
-    old_skin.deleteLater()
 
     def _done():
         try:
@@ -400,9 +398,19 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget) -> bool:
         except RuntimeError:
             pass
 
+    def _close_old():
+        try:
+            old_skin.close()
+            old_skin.deleteLater()
+        except RuntimeError:
+            pass
+
     overlay = skin_switch.SkinSwitchOverlay(effect, old_layer, new_layer, card_tl, _done)
     new_skin._skin_switch_overlay = overlay
-    overlay.start()
+    # A antiga só fecha com o efeito JÁ NA TELA. Fechando antes, o primeiro quadro da janela do efeito chegava um
+    # quadro do DWM depois e o que estava atrás do widget aparecia por 1-2 quadros (a piscada; medida com
+    # tools/blink_probe.py). Até lá o efeito fica parado na foto da antiga, igual a ela.
+    overlay.start(hand_off=_close_old)
     return True
 
 
