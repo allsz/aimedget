@@ -175,3 +175,60 @@ def test_hub_card_saves_the_choice(_app_and_config):
     group.button("flip").click()
     assert _app_and_config["e"] == "flip"
     page.deleteLater()
+
+
+def test_skin_switch_tile_loops_on_hover_and_click_does_not_restart(_app_and_config):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtCore import QPointF
+    from app.hub.components.skin_switch_grid import TRANSITION_S
+    from app.hub.overview_page import OverviewPage
+
+    assert TRANSITION_S == 0.60
+    page = OverviewPage()
+    page.resize(760, 900)
+    page.show()
+    group = page._skin_switch_group
+    tile = group.button("wave")
+
+    # Hover starts 600ms animation smoothly
+    tile.enterEvent(QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+    assert tile._animating is True
+    end = time.perf_counter() + 0.25
+    while time.perf_counter() < end:
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    mid_progress = tile._progress
+    assert 0.1 < mid_progress < 0.9
+
+    # Clicking mid-animation selects without restarting progress
+    tile.click()
+    assert group.selected() == "wave"
+    assert tile._animating is True
+    assert tile._progress >= mid_progress
+    assert not tile.grab().isNull()   # exercises real paintEvent without crashing
+
+    # Leaving mid-animation finishes smoothly instead of snapping back to 0
+    tile.leaveEvent(QEvent(QEvent.Type.Leave))
+    end = time.perf_counter() + 0.55
+    while time.perf_counter() < end:
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+    assert tile._progress == 1.0
+    assert not tile._animating
+
+    # Anchor Bento preview stages also paint cleanly at 1300ms
+    from app.hub.components.anchor_preview_stage import TRANSITION_S as ANCHOR_T
+    assert ANCHOR_T == 1.30
+    assert len(page._anchor_stages) == 2
+    for stage in page._anchor_stages:
+        stage.set_hovered(True)
+        assert not stage.grab().isNull()
+        stage.set_hovered(False)
+    page._anchor_net_group.button("lines").click()
+    page._anchor_boom_group.button("sweep").click()
+    for stage in page._anchor_stages:
+        assert stage._net_style == "lines" and stage._boom_style == "sweep"
+        assert not stage.grab().isNull()
+    page.close()
+    page.deleteLater()

@@ -1,3 +1,5 @@
+import math
+import math
 import os
 import time
 from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, QTimer
@@ -24,10 +26,18 @@ from app.core.colorimetry import (
 from app.ui_components.soundwave_visualizer import SoundWaveVisualizer
 from app.ui_components.crisp_icons import CrispIconsMixin
 from app.widgets.music.skins.base_skin import BaseMusicSkin
+from app.widgets.music.skins.free_cover_mixin import FreeCoverMixin
+from app.widgets.music.skins.idle_backdrop import (
+    current_idle_hub,
+    idle_backdrop_palette,
+    render_idle_card_border,
+    render_idle_dot_dual_aura,
+)
 from app.widgets.music.skins.track_motion import (
     MORPH, SETTLE, SLIDE, TrackMotionMixin, clamp, ease_in, ease_in_out, ease_out, smooth, span, spring,
 )
 from app.core.frame_clock import FrameTimer
+from app.core.widget_animator import animations_enabled
 
 # Dimensões nativas do canvas 16:9
 CANVAS_W = 960
@@ -35,7 +45,7 @@ CANVAS_H = 540
 BLUR_SMALL = (96, 54)   # "Foco": a capa reduzida a 1/10 e ampliada de volta (um desfoque feito uma vez, não por quadro)
 
 
-class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
+class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
     """
     Skin Wide FullCover (inspirada em wide_fullcover.png):
     - Fundo imersivo (Full Bleed) em alta definição (pré-filtrado via SmoothTransformation sem fantasma duplo).
@@ -46,6 +56,23 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
     """
     CARD_RADIUS: float = 48.0
     TRACK_MOTION_SKIN = "fullcover"
+    # Formato livre (free_layout.py): a capa cobre o cartão em qualquer formato, as peças vão por faixa
+    LAYOUT_SKIN = "fullcover"
+    SHAPE_KEY = "card_shape_fullcover"    # cada skin lembra o seu tamanho
+    LEGACY_SHAPE_KEY = "card_shape"
+    TITLE_WEIGHT = QFont.Weight.DemiBold
+    TITLE_SPACING = 99.0
+    TITLE_BOX_H = 48.0
+    ARTIST_WEIGHT = QFont.Weight.Medium
+    ARTIST_SPACING = 102.0
+    ARTIST_BOX_H = 34.0
+    ARTIST_ALPHA = 185
+    BAR_TRACK_ALPHA = 75
+    BAR_FILL = QColor(255, 255, 255, 235)
+    BAR_FILL_LIGHT = QColor(31, 30, 29, 220)
+    BAR_RADIUS = 1.8
+    TICK = (3.6, 16.0, 5.0, 22.0)
+    USES_APP_IDLE_BACKDROP = True
 
     def __init__(self, scale: float | None = None):
         super().__init__(CANVAS_W, CANVAS_H, scale=scale)
@@ -54,6 +81,8 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
         self.svg_next = QSvgRenderer(get_vinyl_asset("icon-next.svg"))
         self.soundwave = SoundWaveVisualizer()
         self._fullbleed_pixmap: QPixmap | None = None
+        self._full_src: QImage | None = None              # a capa original (fonte do recorte em qualquer formato)
+        self._fullbleed_shape: tuple[int, int] | None = None
         self._blur_cache: dict[int, QPixmap] = {}
         self._init_track_motion()
 
@@ -82,20 +111,11 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._on_tick)  # iniciado/pausado pela base (show/hide)
 
-    def _update_hitboxes(self):
-        s = self.scale
-        self.rect_main = QRectF((842 - 54) * s, (256 - 54) * s, 108 * s, 108 * s)
-        self.rect_prev = QRectF(42 * s, 420 * s, 56 * s, 56 * s)
-        self.rect_bar_hit = QRectF(132 * s, 424 * s, 486 * s, 48 * s)
-        self.rect_next = QRectF(648 * s, 420 * s, 56 * s, 56 * s)
-        self.rect_shuffle = QRectF(738 * s, 420 * s, 56 * s, 56 * s)
-        self.rect_repeat = QRectF(828 * s, 420 * s, 56 * s, 56 * s)
-
     @staticmethod
-    def _prepare_crisp_fullbleed(img: QImage) -> QPixmap:
+    def _prepare_crisp_fullbleed(img: QImage, shape: tuple[float, float] = (CANVAS_W, CANVAS_H)) -> QPixmap:
         """
-        Prepara um QPixmap em alta definição (960x540) usando interpolação bicúbica/área
-        (SmoothTransformation) da CPU, eliminando serrilhado e baixa nitidez do escalonamento em tempo real.
+        Prepara um QPixmap em alta definição no formato `shape` do cartão (960x540 por padrão) usando interpolação
+        bicúbica/área (SmoothTransformation) da CPU, eliminando serrilhado e baixa nitidez do escalonamento em tempo real.
         """
         w, h = img.width(), img.height()
         # Se vier miniatura 16:9 com barras laterais/superiores (comum no YouTube), recorta o quadrado central
@@ -104,36 +124,61 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             x0 = (w - side) // 2
             img = img.copy(x0, 0, side, side)
 
-        # Escala proporcionalmente para cobrir 960x540 com nitidez máxima
-        scaled = img.scaled(
-            960,
-            960,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        # Recorta a faixa 960x540 priorizando o terço superior/central (onde ficam rostos e arte principal)
+        W, H = max(1, int(round(shape[0]))), max(1, int(round(shape[1])))
+        # Escala proporcionalmente para cobrir o cartão com nitidez máxima
+        scaled = img.scaled(W, H, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        # Recorta priorizando o terço superior/central (onde ficam rostos e arte principal)
         sw, sh = scaled.width(), scaled.height()
-        crop_x = max(0, (sw - 960) // 2)
-        crop_y = max(0, int((sh - 540) * 0.36))
-        cropped = scaled.copy(crop_x, crop_y, min(960, sw), min(540, sh))
+        crop_x = max(0, (sw - W) // 2)
+        crop_y = max(0, int((sh - H) * 0.36))
+        cropped = scaled.copy(crop_x, crop_y, min(W, sw), min(H, sh))
         return QPixmap.fromImage(cropped)
+
+    def _shape_key(self) -> tuple[int, int]:
+        return int(round(self.canvas_w)), int(round(self.canvas_h))
+
+    def _shape_live(self) -> bool:
+        """O formato está mudando agora (canto arrastado ou mola): a capa vai ao vivo, o recorte nítido volta ao fim."""
+        return self._is_resizing or self.is_shape_animating()
+
+    def _draw_cover_fit(self, painter: QPainter, card_rect: QRectF):
+        """A capa original cobrindo o cartão (mesmo recorte do nítido), escalada na hora."""
+        pm = self.album_pixmap
+        pw, ph = float(pm.width()), float(pm.height())
+        sx0 = 0.0
+        if pw > ph * 1.18:
+            sx0, pw = (pw - ph) / 2.0, ph
+        W, H = card_rect.width(), card_rect.height()
+        k = max(W / pw, H / ph)
+        sw, sh = W / k, H / k
+        painter.drawPixmap(card_rect, pm, QRectF(sx0 + (pw - sw) / 2.0, (ph - sh) * 0.36, sw, sh))
 
     def _update_and_cache_cover(self, thumb_bytes: bytes) -> bool:
         if thumb_bytes and thumb_bytes != self._last_thumb_bytes:
             self._last_thumb_bytes = thumb_bytes
             img = QImage.fromData(thumb_bytes)
             if not img.isNull():
+                had_cover = self.album_pixmap is not None and not self.album_pixmap.isNull()
                 self.album_pixmap = QPixmap.fromImage(img)
-                self._fullbleed_pixmap = self._prepare_crisp_fullbleed(img)
+                self._full_src = img
+                self._fullbleed_pixmap = self._prepare_crisp_fullbleed(img, self.card_shape())
+                self._fullbleed_shape = self._shape_key()
                 self.target_palette = extract_palette_from_image(img)
+                self._on_cover_transition(had_cover, True)
                 self._note_cover_for_track()
                 return True
         elif not thumb_bytes and self._default_cover_due():
             if self._last_thumb_bytes:
+                had_cover = self.album_pixmap is not None and not self.album_pixmap.isNull()
+                exit_covers = {"full": self._fullbleed_pixmap} if self._fullbleed_pixmap is not None else None
+                self._idle_exit_provider = self.provider
                 self._last_thumb_bytes = b""
                 self.album_pixmap = None
+                self._full_src = None
+                self._fullbleed_shape = None
                 self._fullbleed_pixmap = None
                 self.target_palette = get_default_palette()
+                self._on_cover_transition(had_cover, False, exit_covers=exit_covers)
                 return True
         return False
 
@@ -207,13 +252,14 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             return
         painter.save()
         painter.setOpacity(painter.opacity() * alpha)
-        painter.translate(480.0 + dx, 270.0)
+        cx, cy = card_rect.width() / 2.0, card_rect.height() / 2.0
+        painter.translate(cx + dx, cy)
         painter.scale(sc, sc)
-        painter.translate(-480.0, -270.0)
+        painter.translate(-cx, -cy)
         if pm is not None and not pm.isNull():
             painter.drawPixmap(card_rect, pm, QRectF(pm.rect()))
         else:
-            render_adaptive_card_background(painter, card_rect, palette)
+            render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=False)
         painter.restore()
 
     def _draw_motion_cover(self, painter: QPainter, card_rect: QRectF):
@@ -224,33 +270,35 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
         new_pal = self.current_palette
         layer = self._draw_cover_layer
         painter.fillRect(card_rect, QColor("#0b0b0d"))
+        W = card_rect.width()
         if effect == "push":
             sp = clamp(spring(p, SLIDE))
-            layer(painter, card_rect, old, old_pal, dx=-d * 960.0 * 0.25 * sp)
+            layer(painter, card_rect, old, old_pal, dx=-d * W * 0.25 * sp)
             painter.fillRect(card_rect, QColor(0, 0, 0, int(115 * sp)))
-            nx = d * 960.0 * (1.0 - sp)
+            nx = d * W * (1.0 - sp)
             layer(painter, card_rect, new, new_pal, dx=nx)
-            edge = nx if d > 0 else nx + 960.0
+            edge = nx if d > 0 else nx + W
             shade = QLinearGradient(edge, 0.0, edge - d * 90.0, 0.0)
             shade.setColorAt(0.0, QColor(0, 0, 0, int(115 * (1.0 - sp))))
             shade.setColorAt(1.0, QColor(0, 0, 0, 0))
             painter.fillRect(card_rect, shade)
         elif effect == "iris":
-            cx = 676.0 if d > 0 else 70.0   # abre do botão que trocou a faixa (próxima / anterior)
+            btn = self._pl("next" if d > 0 else "prev")   # abre do botão que trocou a faixa (próxima / anterior)
+            cx, cy = btn.x, btn.y
             q = clamp(spring(span(p, 0.0, 0.9), MORPH))
             layer(painter, card_rect, old, old_pal)
             if q > 0.001:
-                r = 1100.0 * q
+                r = 1100.0 * q * math.hypot(W, card_rect.height()) / math.hypot(CANVAS_W, CANVAS_H)
                 painter.save()
                 clip = QPainterPath()
-                clip.addEllipse(QPointF(cx, 448.0), r, r)
+                clip.addEllipse(QPointF(cx, cy), r, r)
                 painter.setClipPath(clip, Qt.ClipOperation.IntersectClip)
                 layer(painter, card_rect, new, new_pal)
                 painter.restore()
                 if q < 0.995:
                     painter.setPen(QPen(QColor(255, 255, 255, int(115 * (1.0 - q))), 3.0))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawEllipse(QPointF(cx, 448.0), r, r)
+                    painter.drawEllipse(QPointF(cx, cy), r, r)
         elif effect == "blur":
             u_old = span(p, 0.0, 0.6)
             sc_old = 1.0 + 0.1 * ease_in_out(u_old)
@@ -271,38 +319,71 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             layer(painter, card_rect, new, new_pal, sc=1.09 - 0.09 * spring(p, SETTLE), dx=d * 40.0 * (1.0 - q),
                   alpha=ease_out(span(p, 0.0, 0.65)))
 
-    def _draw_fullbleed_cover(self, painter: QPainter, card_rect: QRectF):
-        """
-        Renderiza a capa do álbum em alta nitidez (1 camada única pré-filtrada em Ultra-HD)
-        com vinheta suave à esquerda e na base para legibilidade perfeita.
-        """
-        if self._motion.busy or (self._fullbleed_pixmap is not None and not self._fullbleed_pixmap.isNull()):
-            if self._motion.busy:
-                self._draw_motion_cover(painter, card_rect)
-            else:
-                painter.drawPixmap(card_rect, self._fullbleed_pixmap, QRectF(0, 0, self._fullbleed_pixmap.width(), self._fullbleed_pixmap.height()))
+    def _paint_fullcover_vignettes(self, painter: QPainter, card_rect: QRectF, palette):
+        c_dark = QColor(palette.stop0)
+        c_dark.setAlpha(185)
+        c_mid = QColor(palette.stop0)
+        c_mid.setAlpha(85)
+        c_trans = QColor(palette.stop0)
+        c_trans.setAlpha(0)
 
-            # Vinheta suave à esquerda para leitura nítida do título e artista
-            c_dark = QColor(self.current_palette.stop0)
-            c_dark.setAlpha(185)
-            c_mid = QColor(self.current_palette.stop0)
-            c_mid.setAlpha(85)
-            c_trans = QColor(self.current_palette.stop0)
-            c_trans.setAlpha(0)
+        left_grad = QLinearGradient(0, 0, self._cur_layout.vals["left_grad"], 0)
+        left_grad.setColorAt(0.0, c_dark)
+        left_grad.setColorAt(0.55, c_mid)
+        left_grad.setColorAt(1.0, c_trans)
+        painter.fillRect(card_rect, left_grad)
 
-            left_grad = QLinearGradient(0, 0, 480, 0)
-            left_grad.setColorAt(0.0, c_dark)
-            left_grad.setColorAt(0.55, c_mid)
-            left_grad.setColorAt(1.0, c_trans)
-            painter.fillRect(card_rect, left_grad)
-        else:
-            render_adaptive_card_background(painter, card_rect, self.current_palette)
-
-        # Vinheta inferior sutil para contraste da barra de progresso e ícones
         bot_grad = QLinearGradient(0, card_rect.height() - 180, 0, card_rect.height())
         bot_grad.setColorAt(0.0, QColor(0, 0, 0, 0))
         bot_grad.setColorAt(1.0, QColor(6, 5, 8, 175))
         painter.fillRect(card_rect, bot_grad)
+
+    def _paint_fullcover_layer(self, painter: QPainter, card_rect: QRectF, cover_pm: QPixmap | None, palette):
+        if self._fullbleed_shape != self._shape_key() and not self._shape_live() and self._full_src is not None:
+            self._fullbleed_pixmap = self._prepare_crisp_fullbleed(self._full_src, self.card_shape())
+            self._fullbleed_shape = self._shape_key()
+            cover_pm = self._fullbleed_pixmap
+        if cover_pm is not None and not cover_pm.isNull() and (
+            self._fullbleed_shape == self._shape_key() or self.album_pixmap is None or self.album_pixmap.isNull()
+        ):
+            painter.drawPixmap(card_rect, cover_pm, QRectF(0, 0, cover_pm.width(), cover_pm.height()))
+        else:
+            self._draw_cover_fit(painter, card_rect)
+        self._paint_fullcover_vignettes(painter, card_rect, palette)
+
+    def _draw_fullbleed_cover(self, painter: QPainter, card_rect: QRectF):
+        """
+        Renderiza a capa do álbum em alta nitidez com vinhetas unificadas à camada da capa.
+        Em Idle ↔ Capa, expande/recolhe uma onda circular a partir do botão Play sobre o Dot-Matrix Dual Aura.
+        """
+        if self._motion.busy:
+            old_full = self._motion.frm.covers.get("full")
+            new_full = self._fullbleed_pixmap
+            if (old_full is not None and not old_full.isNull()) or (new_full is not None and not new_full.isNull()):
+                self._draw_motion_cover(painter, card_rect)
+                self._paint_fullcover_vignettes(painter, card_rect, self.current_palette)
+                return
+
+        p, _ta, _tdy, _sc, _dark = self._idle_wave_state()
+        exiting = getattr(self, "_idle_trans_active", False) and getattr(self, "_idle_trans_target", 1.0) == 0.0
+        cover_pm = self._fullbleed_pixmap
+        if (cover_pm is None or cover_pm.isNull()) and exiting:
+            cover_pm = self._idle_exit_covers.get("full")
+        pal = self._idle_exit_palette if (exiting and self._idle_exit_palette is not None) else self.current_palette
+        has_any_cover = cover_pm is not None and not cover_pm.isNull()
+
+        if p < 0.998 or not has_any_cover:
+            render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled())
+            if p > 0.002 and has_any_cover:
+                origin, _r = self._play_center()
+                max_r = math.hypot(card_rect.width(), card_rect.height())
+                painter.save()
+                self._clip_origin_wave(painter, origin, max_r, p)
+                self._paint_fullcover_layer(painter, card_rect, cover_pm, pal)
+                painter.restore()
+            return
+
+        self._paint_fullcover_layer(painter, card_rect, cover_pm, pal)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -312,73 +393,77 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
 
         painter.translate(self.art_margin, self.art_margin)   # o cartão começa depois da margem da janela
         painter.scale(self.scale, self.scale)
+        self._begin_layout_frame()   # peças no lugar da faixa do formato atual (free_layout.py)
 
-        # --- 1. Card Arredondado (960x540, radius 48) ---
-        card_rect = QRectF(0, 0, 960, 540)
+        # --- 1. Card Arredondado (formato livre; 960x540 de sempre, radius 48) ---
+        W, H = float(self.canvas_w), float(self.canvas_h)
+        card_rect = QRectF(0, 0, W, H)
         clip_path = QPainterPath()
         clip_path.addRoundedRect(card_rect, 48, 48)
         painter.setClipPath(clip_path)
 
         self._draw_fullbleed_cover(painter, card_rect)
 
+        p, _ta, _tdy, _sc, _dark = self._idle_wave_state()
+        idle_pal = idle_backdrop_palette(current_idle_hub()) if p < 0.998 else None
+
         # Borda interna sutil de acabamento
-        painter.setPen(QPen(QColor(255, 255, 255, 28), 2.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(1, 1, 958, 538), 47, 47)
-
-        # --- 2. Badge Superior Esquerdo: Logo Monocromático ou Onda Sonora Animada ---
-        logo_x, logo_y, logo_s = 56.0, 52.0, 44.0
-        if self.provider in self.provider_renderers:
-            self.provider_renderers[self.provider].render(painter, QRectF(logo_x, logo_y, logo_s, logo_s))
+        if p < 0.5:
+            render_idle_card_border(painter, card_rect, 48.0)
         else:
-            self.soundwave.render(painter, QRectF(logo_x, logo_y, logo_s, logo_s), QColor(255, 255, 255, 245))
+            painter.setPen(QPen(QColor(255, 255, 255, 28), 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 47, 47)
 
-        # --- 3. Título da Música e Artista (Meio-Esquerda, amplo espaço horizontal) ---
+        # --- 2. Badge Superior Esquerdo: Logo Monocromático ou Onda Sonora Animada (some no cartão baixo) ---
+        self._paint_logo(painter, idle_pal)
+
+        # --- 3. Título da Música e Artista ---
         self._paint_track_text(painter)
 
         # --- 4. Botão Circular Flutuante Play/Pause à Direita ---
-        self._draw_floating_play_button(painter, QPointF(842.0, 256.0))
+        center, radius = self._play_center()
+        self._draw_floating_play_button(painter, center, radius)
 
-        # --- 5. Barra de Controles Inferior (y_center = 448) ---
-        self._draw_bottom_controls(painter, 448.0)
+        # --- 5. Barra de Controles Inferior ---
+        self._draw_bottom_controls(painter)
 
-    def _draw_title_line(self, painter: QPainter, text: str, alpha: float, dy: float):
-        font_title = get_ui_font(38, QFont.Weight.DemiBold)
-        font_title.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 99.0)
-        painter.save()
-        painter.setOpacity(alpha)
-        painter.setFont(font_title)
-        painter.setPen(QColor("#FFFFFF"))
-        elided = QFontMetrics(font_title).elidedText(text, Qt.TextElideMode.ElideRight, 690)
-        painter.drawText(QRectF(56, 224.0 + dy, 690, 48), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
-        painter.restore()
-
-    def _draw_artist_line(self, painter: QPainter, text: str, alpha: float, dy: float):
-        font_artist = get_ui_font(23, QFont.Weight.Medium)
-        font_artist.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 102.0)
-        painter.save()
-        painter.setOpacity(alpha)
-        painter.setFont(font_artist)
-        painter.setPen(QColor(255, 255, 255, 185))
-        elided = QFontMetrics(font_artist).elidedText(text.upper(), Qt.TextElideMode.ElideRight, 690)
-        painter.drawText(QRectF(56, 276.0 + dy, 690, 34), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
-        painter.restore()
-
-    def _draw_floating_play_button(self, painter: QPainter, center: QPointF):
+    def _draw_floating_play_button(self, painter: QPainter, center: QPointF, base_r: float = 49.0):
         is_hover = (self.hovered_btn == "main")
         is_press = (self.pressed_btn == "main")
-        radius = 46.0 if is_press else (51.0 if is_hover else 49.0)
+        radius = base_r * (46.0 if is_press else (51.0 if is_hover else 49.0)) / 49.0
+        btn_t = self._idle_play_button_t()
+        hub = current_idle_hub()
+        is_light_app = not hub.is_dark
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 85))
-        painter.drawEllipse(QPointF(center.x(), center.y() + 4.0), radius, radius)
+        shadow_a = int(34 + (85 - 34) * btn_t) if is_light_app else 85
+        painter.setBrush(QColor(0, 0, 0, shadow_a))
+        painter.drawEllipse(QPointF(center.x(), center.y() + 4.0 * base_r / 49.0), radius, radius)
 
-        circle_color = QColor(255, 255, 255, 250) if is_hover else QColor(246, 241, 240, 242)
+        if is_light_app and btn_t < 0.998:
+            pal = idle_backdrop_palette(hub)
+            c0 = pal.accent.lighter(108) if is_hover else QColor(pal.accent)
+            c1 = QColor(255, 255, 255, 250) if is_hover else QColor(246, 241, 240, 242)
+            circle_color = QColor(
+                round(c0.red() + (c1.red() - c0.red()) * btn_t),
+                round(c0.green() + (c1.green() - c0.green()) * btn_t),
+                round(c0.blue() + (c1.blue() - c0.blue()) * btn_t),
+                round(c0.alpha() + (c1.alpha() - c0.alpha()) * btn_t),
+            )
+            i0, i1 = QColor(pal.ink), QColor("#17151C")
+            icon_color = QColor(
+                round(i0.red() + (i1.red() - i0.red()) * btn_t),
+                round(i0.green() + (i1.green() - i0.green()) * btn_t),
+                round(i0.blue() + (i1.blue() - i0.blue()) * btn_t),
+            )
+        else:
+            circle_color = QColor(255, 255, 255, 250) if is_hover else QColor(246, 241, 240, 242)
+            icon_color = QColor("#17151C") if self._uses_idle_backdrop() else QColor(self.current_palette.stop0).darker(120)
+            icon_color.setAlpha(245)
+
         painter.setBrush(circle_color)
         painter.drawEllipse(center, radius, radius)
-
-        icon_color = QColor(self.current_palette.stop0).darker(120)
-        icon_color.setAlpha(245)
 
         if self.is_playing:
             bar_w, bar_h, gap = 6.5, 28.0, 10.0
@@ -395,65 +480,6 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             play_path.closeSubpath()
             painter.setBrush(icon_color)
             painter.drawPath(play_path)
-
-    def _draw_bottom_controls(self, painter: QPainter, cy: float):
-        self._draw_skip_icon(painter, QPointF(70.0, cy), is_next=False, hovered=(self.hovered_btn == "prev"))
-
-        bar_x, bar_w, bar_h = 136.0, 478.0, 3.6
-        bar_y = cy - bar_h / 2.0
-        progress = self._shown_progress(self._live_progress())
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 75))
-        painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 1.8, 1.8)
-
-        fill_w = bar_w * progress
-        painter.setBrush(QColor(255, 255, 255, 235))
-        if fill_w > 0:
-            painter.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 1.8, 1.8)
-
-        tick_x = bar_x + fill_w
-        is_bar_active = (self.hovered_btn == "bar" or self.pressed_btn == "bar")
-        tick_w = 5.0 if is_bar_active else 3.6
-        tick_h = 22.0 if is_bar_active else 16.0
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.drawRoundedRect(QRectF(tick_x - tick_w / 2.0, cy - tick_h / 2.0, tick_w, tick_h), tick_w / 2.0, tick_w / 2.0)
-
-        self._draw_skip_icon(painter, QPointF(676.0, cy), is_next=True, hovered=(self.hovered_btn == "next"))
-        self._draw_shuffle_icon(painter, QPointF(766.0, cy), hovered=(self.hovered_btn == "shuffle"), active=self.is_shuffle)
-        self._draw_repeat_icon(painter, QPointF(856.0, cy), hovered=(self.hovered_btn == "repeat"), mode=self.repeat_mode)
-
-        self.paint_resize_grip(painter)
-
-    def _draw_skip_icon(self, painter: QPainter, center: QPointF, is_next: bool, hovered: bool):
-        painter.save()
-        if hovered:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 28))
-            painter.drawEllipse(center, 24.0, 24.0)
-
-        pen = QPen(QColor(255, 255, 255, 245 if hovered else 215), 2.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-
-        cx, cy = center.x(), center.y()
-        if not is_next:
-            painter.drawLine(QPointF(cx - 9.0, cy - 10.0), QPointF(cx - 9.0, cy + 10.0))
-            tri = QPainterPath()
-            tri.moveTo(cx + 9.0, cy - 10.0)
-            tri.lineTo(cx - 6.0, cy)
-            tri.lineTo(cx + 9.0, cy + 10.0)
-            tri.closeSubpath()
-            painter.drawPath(tri)
-        else:
-            tri = QPainterPath()
-            tri.moveTo(cx - 9.0, cy - 10.0)
-            tri.lineTo(cx + 6.0, cy)
-            tri.lineTo(cx - 9.0, cy + 10.0)
-            tri.closeSubpath()
-            painter.drawPath(tri)
-            painter.drawLine(QPointF(cx + 9.0, cy - 10.0), QPointF(cx + 9.0, cy + 10.0))
-        painter.restore()
 
     def _hit_test(self, pos):
         if self.rect_main.contains(pos):
@@ -550,9 +576,3 @@ class FullCoverSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             self.update()
             if was_dragging_window:
                 self._on_window_drag_finished()
-
-    def _seek_to_x(self, x_widget: float):
-        bar_start = 136.0 * self.scale
-        bar_width = 478.0 * self.scale
-        ratio = max(0.0, min(1.0, (x_widget - bar_start) / bar_width))
-        self.current_time = ratio * self.duration

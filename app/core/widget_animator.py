@@ -18,6 +18,7 @@ Para ligar um widget a isto sem repetir código há dois mixins:
 import ctypes
 import sys
 import time
+from typing import Callable
 
 from PySide6.QtCore import QEasingCurve, QObject, QPoint, Qt, QTimer, QVariantAnimation
 from PySide6.QtWidgets import QWidget
@@ -361,7 +362,7 @@ class SlideFadeAnimator(QObject):
 SKIN_SWAP_MS = 150
 
 
-def _swap_with_effect(old_skin: QWidget, new_skin: QWidget) -> bool:
+def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], None] | None = None) -> bool:
     """
     Troca com o efeito escolhido no Hub (app/core/skin_switch.py): fotografa as duas skins, mostra a nova invisível,
     fecha a antiga e deixa uma janela por cima animar as fotos; no fim a nova aparece de verdade. False = usar o
@@ -396,7 +397,9 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget) -> bool:
             new_skin.setWindowOpacity(1.0)
             new_skin._skin_switch_overlay = None
         except RuntimeError:
-            pass
+            return
+        if after is not None:
+            after()
 
     def _close_old():
         try:
@@ -414,18 +417,24 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget) -> bool:
     return True
 
 
-def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: bool, duration_ms: int = SKIN_SWAP_MS):
+def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: bool, duration_ms: int = SKIN_SWAP_MS,
+                      after: Callable[[], None] | None = None):
     """
     Troca uma janela de skin antiga por uma nova sem piscar e sem ativar o Hub no fundo.
 
     Mostrar `new_skin` ANTES de fechar `old_skin` impede o Windows de pular o foco para a
     próxima janela do processo (o Hub) quando a skin antiga fecha. Com animações ligadas,
     faz um crossfade rápido (~150 ms) entre a antiga e a nova.
+
+    `after` roda quando a skin nova já é a janela de verdade na tela (fim do efeito; no dissolver e sem animação,
+    logo): o Music leva a skin nova do tamanho da antiga ao dela daí, ao vivo.
     """
     if not was_visible:
         if old_skin is not None:
             old_skin.close()
             old_skin.deleteLater()
+        if after is not None:
+            after()
         return
 
     # Evita roubar foco / mexer na pilha Z de outras janelas (como o Hub atrás de outro app)
@@ -438,9 +447,11 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
         if old_skin is not None:
             old_skin.close()
             old_skin.deleteLater()
+        if after is not None:
+            after()
         return
 
-    if _swap_with_effect(old_skin, new_skin):
+    if _swap_with_effect(old_skin, new_skin, after):
         return
 
     old_skin.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -478,3 +489,5 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
         prev_anim.stop()
     new_skin._skin_swap_anim = anim
     anim.start()
+    if after is not None:
+        after()             # a nova já está na tela (dissolvendo): o tamanho anda junto

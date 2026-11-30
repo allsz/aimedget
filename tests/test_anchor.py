@@ -167,6 +167,9 @@ def env(qapp, monkeypatch):
     state = {"anim": False}
     monkeypatch.setattr(am, "animations_enabled", lambda: state["anim"])
     monkeypatch.setattr(am, "_manager", None)
+    # Uma tela grande e fixa: os testes daqui não dependem dos monitores (o EdgeFit tem os testes dele)
+    big = Rect.of(0, 0, 4000, 3000)
+    monkeypatch.setattr(am.AnchorManager, "_screen_areas", staticmethod(lambda: [(big, big)]))
     cards = []
 
     def make(key, x, y):
@@ -723,25 +726,35 @@ def test_align_without_group_takes_only_the_nearest_widget(env):
     assert abs(rn.l - ra.l) < 1.0 and abs(rn.t - ra.b - 10.0) < 1.0
 
 
-def test_align_slides_into_place_then_ends_clean(env):
+def test_align_swings_around_the_clicked_widget_then_ends_clean(env):
+    """ "Giro em torno do clicado" (mockups/widget-stack-edge-aware.html): o clicado fica, o vizinho gira até o lugar."""
     env.state["anim"] = True
     a = env.make("weather", 200, 200)
     b = env.make("performance", 700, 260)
-    start = _rect(b)
+    start, ra = _rect(b), _rect(a)
     env.mgr.align_widgets(a, axis="y", align=0, gap=10.0)
-    goal = (_rect(a).l, _rect(a).b + 10.0)
+    goal = (ra.l, ra.b + 10.0)
     assert env.mgr._arranging()                                          # não pulou para o lugar
-    xs = []
-    for _ in range(80):
+    pts = []
+    for _ in range(90):
         QTest.qWait(16)
-        xs.append(_rect(b).l)
+        pts.append((_rect(b).l, _rect(b).t))
         if not env.mgr._arranging():
             break
-    assert len(set(round(x) for x in xs)) > 4                           # passou por várias posições
-    # vai na direção do alvo; a mola SLIDE (420/34) passa no máximo uns 2 px e volta, sem ir e vir
-    assert all(x2 <= x1 + 3.0 for x1, x2 in zip([start.l] + xs, xs))
-    assert min(xs) >= goal[0] - 4.0
+    assert len(set(round(x) for x, _y in pts)) > 4                      # passou por várias posições
+    r0 = math.hypot(start.l - ra.l, start.t - ra.t)
+    r1 = math.hypot(goal[0] - ra.l, goal[1] - ra.t)
+    radii = [math.hypot(x - ra.l, y - ra.t) for x, y in pts]
+    # gira em volta do clicado: a distância até ele só encurta (r0 → r1; a mola 380/30 passa poucos px de r1)
+    assert all(r2 <= r1_ + 1.0 for r1_, r2 in zip([r0] + radii, radii))
+    assert min(radii) >= r1 - 0.06 * (r0 - r1) - 2.0
+    # e é um arco, não uma reta do começo ao fim
+    (x0, y0), (x1, y1) = (start.l, start.t), goal
+    seg = math.hypot(x1 - x0, y1 - y0)
+    off_line = max(abs((x1 - x0) * (y0 - y) - (x0 - x) * (y1 - y0)) / seg for x, y in pts)
+    assert off_line > 20.0
     assert not env.mgr._arranging()
+    assert (_rect(a).l, _rect(a).t) == (ra.l, ra.t)                      # o clicado não se mexeu
     assert abs(_rect(b).l - goal[0]) < 1.0 and abs(_rect(b).t - goal[1]) < 1.0
     assert env.store.get("groups")                                      # salvo ao terminar
 

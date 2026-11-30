@@ -48,6 +48,15 @@ def pytest_unconfigure(config):
     import sys
     sys.stdout.flush()
     sys.stderr.flush()
+    if sys.platform == "win32":
+        # os._exit ainda desmonta as DLLs (DLL_PROCESS_DETACH roda os destrutores estáticos do Qt) e, depois da suíte
+        # na tela, isso caía de vez em quando com o mesmo "access violation". TerminateProcess encerra sem desmontar.
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        k32.TerminateProcess(k32.GetCurrentProcess(), _exit_status)
     os._exit(_exit_status)
 
 
@@ -93,6 +102,12 @@ if _config_manager is not None:
     _anchor_store: dict = {}
     _config_manager.get_anchor = lambda key, default=None: _anchor_store.get(key, default)
     _config_manager.set_anchor = lambda key, value: _anchor_store.__setitem__(key, value)
+    # O formato livre do Music (canto do widget) também: os testes partem sempre do 16:9
+    _music_shape_store: dict = {}
+    _config_manager.get_music_card_shape = lambda key="card_shape": _music_shape_store.get(key)
+    _config_manager.set_music_card_shape = lambda shape, key="card_shape": _music_shape_store.__setitem__(key, shape)
+    _config_manager.get_music_group_side = lambda: _music_shape_store.get("group_side")
+    _config_manager.set_music_group_side = lambda side: _music_shape_store.__setitem__("group_side", side)
 
 # O Battery Widget nunca lê periféricos reais nos testes (HID/XInput da máquina): a leitura devolve lista vazia, e
 # os testes que precisam de dispositivos montam a lista à mão.

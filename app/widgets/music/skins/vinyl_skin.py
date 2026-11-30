@@ -15,10 +15,19 @@ from app.core.colorimetry import (
 from app.ui_components.soundwave_visualizer import SoundWaveVisualizer
 from app.ui_components.tactile_button import draw_tactile_physical_button
 from app.widgets.music.skins.base_skin import BaseMusicSkin
+from app.widgets.music.skins.free_layout import Layout, Placed, vinyl_fit_shape, vinyl_layout
+from app.widgets.music.skins.idle_backdrop import (
+    current_idle_hub,
+    draw_idle_vinyl_label,
+    idle_backdrop_palette,
+    render_idle_card_border,
+    render_idle_dot_dual_aura,
+)
 from app.widgets.music.skins.track_motion import (
     LIFT, MORPH, SETTLE, TrackMotionMixin, bump, clamp, ease_in, ease_in_out, ease_out, lerp, smooth, span, spring,
 )
 from app.core.frame_clock import FrameTimer
+from app.core.widget_animator import animations_enabled
 
 # Dimensões nativas do canvas 16:9
 CANVAS_W = 960
@@ -40,6 +49,12 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
     tonearm_landed = Signal()
     CARD_RADIUS: float = 40.0
     TRACK_MOTION_SKIN = "vinyl"
+    USES_APP_IDLE_BACKDROP = True
+    # Formato livre (free_layout.py): disco e braço são um grupo escalado pela altura; alto e estreito, o disco vai
+    # para cima do texto; baixo, os botões viram uma fileira ao lado da barra
+    FREE_SHAPE = True
+    SHAPE_KEY = "card_shape_vinyl"        # cada skin lembra o seu tamanho
+    LEGACY_SHAPE_KEY = "card_shape"
 
     def __init__(self, scale: float | None = None):
         super().__init__(CANVAS_W, CANVAS_H, scale=scale)
@@ -119,16 +134,38 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._on_physics_tick)  # iniciado/pausado pela base (show/hide)
 
+    # --- Formato livre ---
+
+    def _fit_shape(self, w: float, h: float) -> tuple[float, float]:
+        return vinyl_fit_shape(w, h)
+
+    def _layout(self) -> Layout:
+        return vinyl_layout(float(self.canvas_w), float(self.canvas_h))
+
+    def _pl(self, key: str) -> Placed:
+        return self._layout_motion.place(key)
+
     def _update_hitboxes(self):
+        lay = self._layout()
         s = self.scale
-        btn_y = 398.0
-        btn_w = 110.0
-        btn_h = 78.0
-        gap = 16.0
-        self.rect_main = QRectF(52 * s, btn_y * s, btn_w * s, btn_h * s)
-        self.rect_prev = QRectF((52 + btn_w + gap) * s, btn_y * s, btn_w * s, btn_h * s)
-        self.rect_next = QRectF((52 + (btn_w + gap) * 2) * s, btn_y * s, btn_w * s, btn_h * s)
-        self.rect_bar_hit = QRectF(52 * s, 310 * s, 405 * s, 36 * s)
+
+        def btn(key: str) -> QRectF:
+            b = lay[key]
+            return QRectF(b.x * s, b.y * s, b.w * s, b.h * s) if b.show else QRectF()
+
+        self.rect_main = btn("main")
+        self.rect_prev = btn("prev")
+        self.rect_next = btn("next")
+        bar = lay["bar"]
+        self.rect_bar_hit = QRectF(bar.x * s, (bar.y - 16) * s, bar.w * s, 36 * s)
+        self._bar_span = (bar.x, bar.w)
+        disc = lay["disc"]
+        self._disc_at = (disc.x, disc.y, disc.w)   # centro e escala do grupo disco + braço (alvo, para os cliques)
+
+    def _to_disc_space(self, pos) -> tuple[float, float]:
+        """Ponto do cartão (px de tela) no desenho de sempre do disco (centro 690,270, 420 px): o braço usa este."""
+        cx, cy, k = getattr(self, "_disc_at", (DISC_CENTER.x(), DISC_CENTER.y(), 1.0))
+        return ((pos.x() / self.scale - cx) / k + DISC_CENTER.x(), (pos.y() / self.scale - cy) / k + DISC_CENTER.y())
 
     def on_media_updated(
         self,
@@ -246,7 +283,7 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
             side = min(pw, ph)
             painter.drawPixmap(cover_rect, pm, QRectF((pw - side) / 2.0, (ph - side) / 2.0, side, side))
         else:
-            self.svg_cover.render(painter, cover_rect)
+            draw_idle_vinyl_label(painter, cover_rect)
         painter.restore()
 
     def _draw_disc(self, painter: QPainter, label, sc: float = 1.0, alpha: float = 1.0, dx: float = 0.0,
@@ -382,6 +419,15 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         if self._track_motion_tick(now):   # troca de faixa animada (track_motion.py)
             needs_update = True
 
+        if self._idle_drift_tick(now):
+            needs_update = True
+
+        if self._idle_blend_tick(dt):
+            needs_update = True
+
+        if self._layout_tick():   # peças ainda deslizando para a faixa nova do formato livre
+            needs_update = True
+
         target_play = self._compute_target_play_angle()
 
         # --- 1. Animação de Keyframes da Agulha ---
@@ -469,8 +515,9 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         ou o monitor, muda o tamanho em pixels e o cache refaz sozinho; o vetor nunca é redesenhado a cada quadro.
         """
         dpr = self.devicePixelRatioF() or 1.0
-        pw = max(1, int(round(w * self.scale * dpr)))
-        ph = max(1, int(round(h * self.scale * dpr)))
+        k = self.scale * getattr(self, "_svg_extra", 1.0)   # dentro do grupo do disco, a escala dele também conta
+        pw = max(1, int(round(w * k * dpr)))
+        ph = max(1, int(round(h * k * dpr)))
         key = (id(renderer), pw, ph)
         pm = self._svg_cache.get(key)
         if pm is None:
@@ -499,46 +546,86 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
 
         painter.translate(self.art_margin, self.art_margin)   # o cartão começa depois da margem da janela
         painter.scale(self.scale, self.scale)
+        lay = self._layout()
+        self._layout_motion.frame(lay, animations_enabled() and self.isVisible())
+        self._cur_layout = lay
 
-        # --- 1. Card Arredondado (960x540, radius 40) com Colorimetria Dinâmica (Passo 4) ---
-        card_rect = QRectF(0, 0, 960, 540)
+        # --- 1. Card Arredondado (formato livre; 960x540 de sempre, radius 40) com Colorimetria Dinâmica ---
+        W, H = float(self.canvas_w), float(self.canvas_h)
+        card_rect = QRectF(0, 0, W, H)
         clip_path = QPainterPath()
         clip_path.addRoundedRect(card_rect, 40, 40)
         painter.setClipPath(clip_path)
 
-        render_adaptive_card_background(painter, card_rect, self.current_palette)
+        p, text_alpha, text_dy, show_cover, use_dark_ink = self._idle_wave_state()
+        idle_hub = current_idle_hub() if (p < 0.998 or not show_cover) else None
+        idle_pal = idle_backdrop_palette(idle_hub) if idle_hub is not None else None
+        exiting = getattr(self, "_idle_trans_active", False) and getattr(self, "_idle_trans_target", 1.0) == 0.0
+        cover_pal = self._idle_exit_palette if (exiting and self._idle_exit_palette is not None) else self.current_palette
 
-        painter.setPen(QPen(QColor(255, 255, 255, 26), 2.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(1, 1, 958, 538), 39, 39)
-
-        # --- 2. Logo Monocromático Branco do Provedor ou Onda Sonora Animada ---
-        logo_x = 52.0
-        logo_y = 52.0
-        logo_s = 44.0
-
-        if self.provider in self.provider_renderers:
-            # Provedor oficial reconhecido: logotipo monocromático branco
-            icon_rect = QRectF(logo_x, logo_y, logo_s, logo_s)
-            self._draw_svg(painter, self.provider_renderers[self.provider], icon_rect)
+        if p < 0.998:
+            render_idle_dot_dual_aura(
+                painter, card_rect, self._idle_phase_sec, hub=idle_hub, animate=animations_enabled()
+            )
+            if p > 0.002:
+                disc = self._pl("disc")
+                origin = QPointF(disc.x, disc.y)
+                max_r = math.hypot(W, H)
+                painter.save()
+                self._clip_origin_wave(painter, origin, max_r, p)
+                render_adaptive_card_background(painter, card_rect, cover_pal)
+                painter.restore()
+            if p < 0.5:
+                render_idle_card_border(painter, card_rect, 40.0, hub=idle_hub)
+            else:
+                painter.setPen(QPen(QColor(255, 255, 255, 26), 2.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 39, 39)
         else:
-            # Player genérico/não reconhecido: onda sonora com 7 barras animadas
-            wave_rect = QRectF(logo_x, logo_y, logo_s, logo_s)
-            self.soundwave.render(painter, wave_rect, QColor(255, 255, 255, 240))
+            render_adaptive_card_background(painter, card_rect, self.current_palette)
+            painter.setPen(QPen(QColor(255, 255, 255, 26), 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 39, 39)
 
-        # --- 3. Tipografia com Espaço Expandido no Meio do Widget (título y=186, artista y=248, 405px) ---
+        # --- 2. Logo Monocromático do Provedor ou Onda Sonora Animada (Hide & Reveal) ---
+        logo = self._pl("logo")
+        if logo.visible and text_alpha > 0.004:
+            painter.save()
+            painter.setOpacity(logo.a * text_alpha)
+            painter.translate(0.0, text_dy * 0.4)
+            icon_rect = QRectF(logo.x, logo.y, 44.0, 44.0)
+            prov = self.provider
+            if show_cover and prov == "generic" and getattr(self, "_idle_trans_active", False):
+                prov = getattr(self, "_idle_exit_provider", "generic")
+            if show_cover and prov in self.provider_renderers:
+                self._draw_svg(painter, self.provider_renderers[prov], icon_rect)
+            else:
+                wave_col = QColor(idle_pal.text) if (use_dark_ink and idle_pal is not None) else QColor(255, 255, 255, 240)
+                if use_dark_ink and idle_pal is not None:
+                    wave_col.setAlpha(235)
+                self.soundwave.render(painter, icon_rect, wave_col)
+            painter.restore()
+
+        # --- 3. Título e artista ---
         self._paint_track_text(painter)
 
-        # --- 3. Barra de Progresso Expandida (left=52, top=326, w=405) ---
+        # --- 3. Barra de Progresso ---
         progress_ratio = self._shown_progress(self._live_progress())
-        bar_x, bar_y, bar_w, bar_h = 52.0, 326.0, 405.0, 6.0
+        bar = self._pl("bar")
+        bar_x, bar_y, bar_w, bar_h = bar.x, bar.y, bar.w, 6.0
 
+        chrome_alpha = (0.35 + 0.65 * text_alpha) if getattr(self, "_idle_trans_active", False) else 1.0
+        track_bg = idle_pal.track_bg if (use_dark_ink and idle_pal is not None) else QColor(255, 255, 255, 56)
+        track_fill = idle_pal.track_fill if (use_dark_ink and idle_pal is not None) else QColor("#FFFFFF")
+
+        painter.save()
+        painter.setOpacity(painter.opacity() * chrome_alpha)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 56))
+        painter.setBrush(track_bg)
         painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 3, 3)
 
         fill_w = bar_w * progress_ratio
-        painter.setBrush(QColor("#FFFFFF"))
+        painter.setBrush(track_fill)
         if fill_w > 0:
             painter.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 3, 3)
 
@@ -546,83 +633,102 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         knob_y = bar_y + bar_h / 2.0
         knob_r = 9.5 if (self.hovered_btn == "bar" or self.pressed_btn == "bar") else 7.0
 
-        painter.setBrush(QColor(0, 0, 0, 90))
+        painter.setBrush(QColor(0, 0, 0, 42 if use_dark_ink else 90))
         painter.drawEllipse(QPointF(knob_x, knob_y + 2), knob_r, knob_r)
-        painter.setBrush(QColor("#FFFFFF"))
+        painter.setBrush(track_fill)
         painter.drawEllipse(QPointF(knob_x, knob_y), knob_r, knob_r)
 
         font_time = get_ui_font(22, QFont.Weight.DemiBold)
-        painter.setFont(font_time)
-        painter.setPen(QColor(255, 255, 255, 190))
-        painter.drawText(QRectF(bar_x, bar_y + 14, 110, 26), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._fmt_time(self.current_time))
-        painter.drawText(QRectF(bar_x + bar_w - 110, bar_y + 14, 110, 26), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._fmt_time(self.duration))
+        time_col = QColor(idle_pal.mute) if (use_dark_ink and idle_pal is not None) else QColor(255, 255, 255, 190)
+        for key, align, text in (("time_l", Qt.AlignmentFlag.AlignLeft, self._fmt_time(self.current_time)),
+                                 ("time_r", Qt.AlignmentFlag.AlignRight, self._fmt_time(self.duration))):
+            r = self._pl(key)
+            if not r.visible:
+                continue
+            painter.save()
+            painter.setOpacity(painter.opacity() * r.a)
+            painter.setFont(font_time)
+            painter.setPen(time_col)
+            x = r.x if key == "time_l" else r.x - r.w
+            painter.drawText(QRectF(x, r.y - r.h / 2.0, r.w, r.h), align | Qt.AlignmentFlag.AlignVCenter, text)
+            painter.restore()
 
         # --- 4. Botões Físicos Estilizados (Fiel aos SVGs e Mockup do Usuário) ---
-        btn_y = 398.0
-        btn_w = 110.0
-        btn_h = 78.0
-        gap = 16.0
-        r_main = QRectF(52, btn_y, btn_w, btn_h)
-        r_prev = QRectF(52 + btn_w + gap, btn_y, btn_w, btn_h)
-        r_next = QRectF(52 + (btn_w + gap) * 2, btn_y, btn_w, btn_h)
-
         main_kind = "pause" if self.is_playing else "play"
-        draw_tactile_physical_button(
-            painter, r_main, self.current_palette, main_kind,
-            is_hovered=(self.hovered_btn == "main"), is_pressed=(self.pressed_btn == "main")
-        )
-        draw_tactile_physical_button(
-            painter, r_prev, self.current_palette, "prev",
-            is_hovered=(self.hovered_btn == "prev"), is_pressed=(self.pressed_btn == "prev")
-        )
-        draw_tactile_physical_button(
-            painter, r_next, self.current_palette, "next",
-            is_hovered=(self.hovered_btn == "next"), is_pressed=(self.pressed_btn == "next")
-        )
+        btn_idle_hub = idle_hub if not show_cover else None
+        for key, kind in (("main", main_kind), ("prev", "prev"), ("next", "next")):
+            r = self._pl(key)
+            if not r.visible:
+                continue
+            painter.save()
+            painter.setOpacity(painter.opacity() * r.a)
+            draw_tactile_physical_button(
+                painter, QRectF(r.x, r.y, r.w, r.h), cover_pal, kind,
+                is_hovered=(self.hovered_btn == key), is_pressed=(self.pressed_btn == key),
+                idle_hub=btn_idle_hub,
+            )
+            painter.restore()
+        painter.restore()
 
-        # --- 5. Base Estática da Agulha (Alinhada com o disco mais à direita) ---
-        self._draw_svg(painter, self.svg_arm_base, QRectF(821.5, 74.9, 99.5, 148.8))
-
-        # --- 6. O Disco de Vinil (centro 690,270; 420px) com o selo, e o brilho parado por cima ---
-        self._paint_discs(painter)
-
-        # --- 7. A Agulha Reduzida em 8% (Pivô alinhado com a base) ---
-        arm_left, arm_top, arm_w, arm_h = 800.2, 70.0, 158.6, 399.3
-        origin_x, origin_y = 67.34, 57.04
-
+        # --- 5-7. Disco, base e braço: um grupo desenhado no lugar de sempre (centro 690,270) e levado ao lugar e ao
+        # tamanho da faixa atual. A física do braço e as trocas de faixa continuam no desenho de sempre.
+        disc = self._pl("disc")
+        k = disc.w
         painter.save()
-        painter.translate(arm_left + origin_x, arm_top + origin_y)
-        painter.rotate(self.arm_current_angle)
-        self.svg_arm.render(painter, QRectF(-origin_x, -origin_y, arm_w, arm_h))   # gira: vetorial (é barato)
+        painter.translate(disc.x, disc.y)
+        painter.scale(k, k)
+        painter.translate(-DISC_CENTER.x(), -DISC_CENTER.y())
+        self._svg_extra = k
+        try:
+            self._draw_svg(painter, self.svg_arm_base, QRectF(821.5, 74.9, 99.5, 148.8))
+            self._paint_discs(painter)
+            arm_left, arm_top, arm_w, arm_h = 800.2, 70.0, 158.6, 399.3
+            origin_x, origin_y = 67.34, 57.04
+            painter.save()
+            painter.translate(arm_left + origin_x, arm_top + origin_y)
+            painter.rotate(self.arm_current_angle)
+            self.svg_arm.render(painter, QRectF(-origin_x, -origin_y, arm_w, arm_h))   # gira: vetorial (é barato)
+            painter.restore()
+        finally:
+            self._svg_extra = 1.0
         painter.restore()
 
         self.paint_resize_grip(painter)
 
-    def _draw_title_line(self, painter: QPainter, text: str, alpha: float, dy: float):
-        font_title = get_ui_font(44, QFont.Weight.Bold)
-        font_title.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 98.0)
+    def _draw_text_line(self, painter: QPainter, key: str, text: str, alpha: float, dy: float, weight,
+                        box_h: float, color: QColor, spacing: float | None = None):
+        r = self._pl(key)
+        target = self._cur_layout[key]
+        if not r.visible or alpha <= 0.004:
+            return
+        font = get_ui_font(int(round(target.h)), weight)
+        if spacing is not None:
+            font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, spacing)
+        f = r.h / target.h if target.h > 0 else 1.0   # entre faixas o texto cresce/encolhe junto com a peça
         painter.save()
-        painter.setOpacity(alpha)
-        painter.setFont(font_title)
-        painter.setPen(QColor("#FFFFFF"))
-        elided = QFontMetrics(font_title).elidedText(text, Qt.TextElideMode.ElideRight, 405)
-        painter.drawText(QRectF(52, 186.0 + dy, 405, 54), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+        painter.setOpacity(alpha * r.a)
+        painter.setFont(font)
+        painter.setPen(color)
+        painter.translate(r.x, r.y + dy)
+        if abs(f - 1.0) > 0.002:
+            painter.scale(f, f)
+        width = max(10.0, r.w / f)
+        elided = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, int(width))
+        painter.drawText(QRectF(0.0, -box_h / 2.0, width, box_h),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
         painter.restore()
 
+    def _draw_title_line(self, painter: QPainter, text: str, alpha: float, dy: float):
+        title_col = idle_backdrop_palette(current_idle_hub()).text if self._idle_light_mode() else QColor("#FFFFFF")
+        self._draw_text_line(painter, "title", text, alpha, dy, QFont.Weight.Bold, 54.0, title_col, spacing=98.0)
+
     def _draw_artist_line(self, painter: QPainter, text: str, alpha: float, dy: float):
-        font_artist = get_ui_font(24, QFont.Weight.Medium)
-        painter.save()
-        painter.setOpacity(alpha)
-        painter.setFont(font_artist)
-        painter.setPen(QColor(255, 255, 255, 175))
-        elided = QFontMetrics(font_artist).elidedText(text, Qt.TextElideMode.ElideRight, 405)
-        painter.drawText(QRectF(52, 248.0 + dy, 405, 34), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
-        painter.restore()
+        artist_col = idle_backdrop_palette(current_idle_hub()).mute if self._idle_light_mode() else QColor(255, 255, 255, 175)
+        self._draw_text_line(painter, "artist", text, alpha, dy, QFont.Weight.Medium, 34.0, artist_col)
 
     def _is_pos_on_arm(self, pos) -> bool:
         """Verifica se o ponto (em coordenadas do widget) colide com a geometria do tonearm."""
-        cx = pos.x() / self.scale
-        cy = pos.y() / self.scale
+        cx, cy = self._to_disc_space(pos)
         dx = cx - 857.54
         dy = cy - 127.04
 
@@ -658,8 +764,7 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
                 self._arm_press_pos = pos
                 self._arm_drag_started = False
 
-                cx = pos.x() / self.scale
-                cy = pos.y() / self.scale
+                cx, cy = self._to_disc_space(pos)
                 self._arm_mouse_initial_angle = math.degrees(math.atan2(cy - 127.04, cx - 857.54))
                 self._arm_drag_initial_angle = self.arm_current_angle
 
@@ -698,8 +803,7 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
 
         # Arraste físico do Braço do Toca-Discos
         if (event.buttons() & Qt.MouseButton.LeftButton) and self.pressed_btn == "arm":
-            cx = pos.x() / self.scale
-            cy = pos.y() / self.scale
+            cx, cy = self._to_disc_space(pos)
             dx = cx - 857.54
             dy = cy - 127.04
 
@@ -834,9 +938,8 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
                 self._on_window_drag_finished()
 
     def _seek_to_x(self, x_widget: float):
-        bar_start = 52.0 * self.scale
-        bar_width = 405.0 * self.scale
-        ratio = max(0.0, min(1.0, (x_widget - bar_start) / bar_width))
+        bar_x, bar_w = getattr(self, "_bar_span", (52.0, 405.0))
+        ratio = max(0.0, min(1.0, (x_widget / self.scale - bar_x) / bar_w))
         self.current_time = ratio * self.duration
         if self.arm_state == "on":
             self.arm_current_angle = self._compute_target_play_angle()

@@ -22,14 +22,16 @@ from PySide6.QtWidgets import QMenu
 from app.core.config_manager import config_manager
 from app.core.i18n import t
 from app.core.paths import APP_ICON_SVG
-from app.core.theme_art import paint_background, paint_stickers
+from app.core.theme_art import fit_stickers_to_card, paint_background, paint_stickers
 from app.core.widget_theme import art_margin_px
 from app.core.typography import get_ui_font
 from app.services.media_worker import cover_confirmed_for, fetch_stack_extras
 from app.widgets.music.skins.base_skin import BaseMusicSkin
 from app.widgets.music.skins.stack_palette import PastelStackTheme, get_default_pastel_theme
 from app.widgets.music.skins import stack_theme
+from app.widgets.music.skins.free_layout import STACK_BOX, Layout, Placed, stacked_fit_shape, stacked_layout
 from app.core.frame_clock import FrameTimer
+from app.core.widget_animator import animations_enabled
 
 # Proporção fiel à referência capaEmpilhada.png (615 x 301 -> razão ~2.042:1)
 # Canvas 2x Ultra-HD: 980 x 480
@@ -174,6 +176,12 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
       puxar a capa para a direita aciona a transição reversa e volta a música ("prev").
     """
     _extras_ready = Signal(str, str, list)
+
+    # Formato livre (free_layout.stacked_layout; mockups/stacked-cover-free-resize.html): a pilha de capas é um grupo
+    # desenhado com a geometria abaixo e levado ao lugar e tamanho da faixa; texto e botões vão por faixa; as
+    # figurinhas do tema "seguem a borda" (theme_art.fit_stickers_to_card). Em 980x480 tudo fica como sempre.
+    FREE_SHAPE = True
+    SHAPE_KEY = "card_shape_stacked"
 
     # Geometria no canvas 980x480 (1.595x da referência 615x301)
     CARD_RADIUS = 88.0
@@ -331,56 +339,106 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         self.reload_skin_theme()
         super().showEvent(event)
 
+    # --- Formato livre ---
+
+    def _fit_shape(self, w: float, h: float) -> tuple[float, float]:
+        return stacked_fit_shape(w, h)
+
+    def _layout(self) -> Layout:
+        return stacked_layout(float(self.canvas_w), float(self.canvas_h),
+                              shuffle=self.can_shuffle, repeat=self.can_repeat)
+
+    def _pl(self, key: str) -> Placed:
+        return self._layout_motion.place(key)
+
+    def _card_r(self) -> float:
+        """Raio do cartão no desenho: 88 de sempre, menor em cartões baixos (não vira pílula)."""
+        return float(self._layout().vals["radius"])
+
+    def anchor_card_radius(self) -> float:
+        return self._card_r() * float(self.scale)
+
+    def _art_size(self) -> tuple[float, float]:
+        """Cartão em px do tema (o 980x480 do desenho = 490x240 do tema)."""
+        k = CANVAS_W / stack_theme.CARD_SIZE[0]
+        return float(self.canvas_w) / k, float(self.canvas_h) / k
+
+    def _fitted_stickers(self) -> tuple:
+        """Figurinhas do tema no formato atual ("seguir a borda"); refeitas só quando o formato ou o tema mudam."""
+        stickers = self.skin_theme.stickers
+        if not stickers:
+            return ()
+        w, h = self._art_size()
+        key = (id(stickers), round(w, 1), round(h, 1))
+        cached = getattr(self, "_fitted_cache", None)
+        if cached is None or cached[0] != key:
+            cached = self._fitted_cache = (key, fit_stickers_to_card(stickers, *stack_theme.CARD_SIZE, w, h))
+        return cached[1]
+
     def _paint_theme_art(self, painter: QPainter, above: bool):
-        """Fundo (só na camada de baixo) e figurinhas do tema, em px do widget no tamanho padrão (490 x 240)."""
+        """Fundo (só na camada de baixo) e figurinhas do tema, em px do tema (490 x 240 no tamanho de sempre)."""
         art = self.skin_theme
         if not art.stickers and (above or art.background is None):
             return
         painter.save()
-        painter.scale(CANVAS_W / stack_theme.CARD_SIZE[0], CANVAS_H / stack_theme.CARD_SIZE[1])
-        rect = QRectF(0.0, 0.0, *stack_theme.CARD_SIZE)
+        k = CANVAS_W / stack_theme.CARD_SIZE[0]
+        painter.scale(k, k)
+        rect = QRectF(0.0, 0.0, *self._art_size())
         if not above and art.background is not None:
-            paint_background(painter, rect, art.background, self.CARD_RADIUS * stack_theme.CARD_SIZE[0] / CANVAS_W)
+            paint_background(painter, rect, art.background, self._card_r() / k)
         if not above:
             painter.setClipping(False)   # figurinhas "below" podem passar da borda do cartão (o restore() religa o recorte)
-        paint_stickers(painter, rect, art.stickers, above=above)
+        paint_stickers(painter, rect, self._fitted_stickers(), above=above)
         painter.restore()
 
     def anchor_sticker_info(self):
         """Figurinhas do tema e tamanho lógico do cartão (para barra de volume e brilho de ancoragem)."""
         if self.skin_theme.stickers:
-            return (self.skin_theme.stickers, *stack_theme.CARD_SIZE)
+            return (self._fitted_stickers(), *self._art_size())
         return None
 
     def _wanted_art_margin(self) -> int:
         """Margem transparente (px de tela) para as figurinhas do tema que passam da borda do cartão."""
         card_w, card_h = stack_theme.CARD_SIZE
-        k = self.canvas_w * self.scale / card_w
-        own = art_margin_px(self.skin_theme.stickers, card_w, card_h, k=k)
+        k = CANVAS_W / card_w * self.scale
+        own = art_margin_px(self._fitted_stickers(), *self._art_size(), k=k)
         if not self._glow_room:
             return own
         # No desktop, reserva a maior folga dos temas instalados para trocar Padrão <-> Exclusivo sem redimensionar a janela
         from app.core.widget_theme import reserved_art_margin
         return max(own, reserved_art_margin(stack_theme.loader, card_w, card_h, k))
 
+    def _stack_to_card(self, x: float, y: float, lay: Layout | None = None) -> tuple[float, float]:
+        """Ponto da geometria de sempre da pilha -> desenho do cartão, no lugar da faixa atual."""
+        st = (lay or self._layout())["stack"]
+        return st.x + (x - STACK_BOX[0]) * st.w, st.y + (y - STACK_BOX[1]) * st.w
+
     def _update_hitboxes(self):
         s = self.scale
         m = float(self.art_margin)   # as coordenadas do cartão começam depois da margem transparente
-        self.rect_bar_hit = QRectF(m + (self.BAR_X - 10) * s, m + (self.BAR_Y - 16) * s, (self.BAR_W + 20) * s, 46 * s)
-        self.rect_cover_drag = QRectF(
-            m + self.COVER1_RECT.x() * s,
-            m + self.COVER1_RECT.y() * s,
-            (self.COVER3_RECT.right() - self.COVER1_RECT.x()) * s,
-            self.COVER1_RECT.height() * s,
-        )
-        self.rect_main = QRectF(
-            m + self.PLAY_BTN_RECT.x() * s,
-            m + self.PLAY_BTN_RECT.y() * s,
-            self.PLAY_BTN_RECT.width() * s,
-            self.PLAY_BTN_RECT.height() * s,
-        )
-        self.rect_repeat = QRectF(m + (self.REPEAT_CENTER.x() - 32) * s, m + (self.REPEAT_CENTER.y() - 32) * s, 64 * s, 64 * s)
-        self.rect_shuffle = QRectF(m + (self.SHUFFLE_CENTER.x() - 32) * s, m + (self.SHUFFLE_CENTER.y() - 32) * s, 64 * s, 64 * s)
+        lay = self._layout()
+        k = lay["stack"].w
+
+        def card_rect(x: float, y: float, w: float, h: float) -> QRectF:
+            return QRectF(m + x * s, m + y * s, w * s, h * s)
+
+        bx, by = self._stack_to_card(self.BAR_X - 10, self.BAR_Y - 16, lay)
+        self.rect_bar_hit = card_rect(bx, by, (self.BAR_W + 20) * k, 46 * k)
+        cx, cy = self._stack_to_card(self.COVER1_RECT.x(), self.COVER1_RECT.y(), lay)
+        self.rect_cover_drag = card_rect(cx, cy, (self.COVER3_RECT.right() - self.COVER1_RECT.x()) * k,
+                                         self.COVER1_RECT.height() * k)
+        play = lay["play"]
+        self.rect_main = card_rect(play.x, play.y, play.w, play.w)
+        self._bar_span = (self._stack_to_card(self.BAR_X, 0.0, lay)[0], self.BAR_W * k)
+        self._stack_k = k
+
+        def icon(key: str) -> QRectF:
+            b = lay[key]
+            return card_rect(b.x - 32, b.y - 32, 64, 64) if b.show else QRectF()
+
+        # Sem suporte do player (ex.: navegador) ou sem espaço, aleatório/repetir saem: sem área de clique
+        self.rect_repeat = icon("repeat")
+        self.rect_shuffle = icon("shuffle")
 
     @staticmethod
     def _prepare_square_cover(img: QImage, size: int = 380) -> QPixmap:
@@ -849,6 +907,12 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
                 self._cover_drag_dx_canvas = 0.0
             needs_update = True
 
+        if self._transport_tick(dt):   # aleatório/repetir aparecendo ou sumindo
+            needs_update = True
+
+        if self._layout_tick():   # peças ainda deslizando para a faixa nova do formato livre
+            needs_update = True
+
         # 5. Avanço contínuo do tempo da música
         if self.is_playing and not self.is_dragging_bar:
             if self.duration > 0:
@@ -928,32 +992,56 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
 
         painter.translate(self.art_margin, self.art_margin)   # o cartão começa depois da margem transparente
         painter.scale(self.scale, self.scale)
+        W, H = float(self.canvas_w), float(self.canvas_h)
+        lay = self._layout()
+        self._layout_motion.frame(lay, animations_enabled() and self.isVisible())
+        self._cur_layout = lay
         from app.core.theme_crossfade import theme_bloom_scale
         bloom = theme_bloom_scale(self)
         if bloom != 1.0:
-            painter.translate(CANVAS_W * 0.5, CANVAS_H * 0.5)
+            painter.translate(W * 0.5, H * 0.5)
             painter.scale(bloom, bloom)
-            painter.translate(-CANVAS_W * 0.5, -CANVAS_H * 0.5)
+            painter.translate(-W * 0.5, -H * 0.5)
 
-        # --- 1. Card Principal com Proporção 2.04:1 (980x480) e Curva de Borda Acentuada (radius=88) ---
-        card_rect = QRectF(0, 0, CANVAS_W, CANVAS_H)
+        # --- 1. Card Principal (formato livre; 980x480 de sempre) com Curva de Borda Acentuada (radius 88, limitado) ---
+        radius = float(lay.vals["radius"])
+        card_rect = QRectF(0, 0, W, H)
         card_clip = QPainterPath()
-        card_clip.addRoundedRect(card_rect, self.CARD_RADIUS, self.CARD_RADIUS)
+        card_clip.addRoundedRect(card_rect, radius, radius)
         painter.setClipPath(card_clip)
 
         painter.fillRect(card_rect, self.pastel_theme.card_bg)
         self._paint_theme_art(painter, above=False)
 
-        # --- 2. Pilha de 3 Capas de Álbum à Esquerda (com suporte a Swipe e Animação Zoom/Stack) ---
+        # --- 2. Pilha de 3 Capas de Álbum (com suporte a Swipe e Animação Zoom/Stack): um grupo no lugar da faixa ---
+        st = self._pl("stack")
+        painter.save()
+        painter.setClipPath(card_clip)   # a camada "below" desligou o recorte
+        painter.translate(st.x, st.y)
+        painter.scale(st.w, st.w)
+        painter.translate(-STACK_BOX[0], -STACK_BOX[1])
         self._draw_cover_stack_layer(painter)
+        painter.restore()
 
         # --- 3. Tipografia à Direita (Título + Subtítulo "Artista | Álbum") ---
         self._draw_typography(painter)
 
         # --- 4. Controles à Direita: Botão Play/Pause Squircle Neumórfico + Repeat + Shuffle ---
         self._draw_squircle_play_button(painter)
-        self._draw_repeat_icon(painter, self.REPEAT_CENTER, hovered=(self.hovered_btn == "repeat"), mode=self.repeat_mode)
-        self._draw_shuffle_icon(painter, self.SHUFFLE_CENTER, hovered=(self.hovered_btn == "shuffle"), active=self.is_shuffle)
+        for key, draw in (
+            ("repeat", lambda c: self._draw_repeat_icon(painter, c, hovered=(self.hovered_btn == "repeat"),
+                                                        mode=self.repeat_mode)),
+            ("shuffle", lambda c: self._draw_shuffle_icon(painter, c,
+                                                          hovered=(self.hovered_btn == "shuffle"), active=self.is_shuffle)),
+        ):
+            r = self._pl(key)   # sai com fade sem espaço ou sem suporte do player (set_transport_caps)
+            a = r.a
+            if a <= 0.004:
+                continue
+            painter.save()
+            painter.setOpacity(painter.opacity() * a)
+            draw(QPointF(r.x, r.y))
+            painter.restore()
         painter.setClipping(False)                   # as figurinhas de cima podem sair da borda do cartão
         self._paint_theme_art(painter, above=True)
 
@@ -1240,52 +1328,58 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
 
         painter.restore()
 
+    def _draw_text_piece(self, painter: QPainter, key: str, text: str, font: QFont, box_h: float, color: QColor):
+        """Título/subtítulo no lugar animado da faixa (à esquerda ao lado da pilha, ou centralizado embaixo dela)."""
+        r = self._pl(key)
+        target = self._cur_layout[key]
+        if r.a <= 0.004:
+            return
+        center = self._cur_layout.vals["align"] == "center"
+        f = r.h / target.h if target.h > 0 else 1.0   # entre faixas o texto cresce/encolhe junto com a peça
+        width = max(10.0, r.w / f)
+        painter.save()
+        painter.setOpacity(painter.opacity() * r.a)
+        painter.setFont(font)
+        painter.setPen(color)
+        painter.translate(r.x, r.y)
+        if abs(f - 1.0) > 0.002:
+            painter.scale(f, f)
+        elided = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, int(width))
+        x0 = -width / 2.0 if center else 0.0
+        align = Qt.AlignmentFlag.AlignHCenter if center else Qt.AlignmentFlag.AlignLeft
+        painter.drawText(QRectF(x0, -box_h / 2.0, width, box_h), align | Qt.AlignmentFlag.AlignVCenter, elided)
+        painter.restore()
+
     def _draw_typography(self, painter: QPainter):
-        text_x = 516.0
-        max_w = 414.0
+        lay = self._cur_layout
 
         # Título em negrito escuro (ex: "Mist of Capricorn")
-        font_title = get_ui_font(38, QFont.Weight.Bold)
+        font_title = get_ui_font(int(round(lay["title"].h)), QFont.Weight.Bold)
         font_title.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 98.5)
-        painter.setFont(font_title)
-        painter.setPen(self.pastel_theme.title_color)
-        fm_title = QFontMetrics(font_title)
-        elided_title = fm_title.elidedText(self.shown_title(), Qt.TextElideMode.ElideRight, int(max_w))
-        painter.drawText(
-            QRectF(text_x, 122.0, max_w, 52.0),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            elided_title,
-        )
+        self._draw_text_piece(painter, "title", self.shown_title(), font_title, 52.0, self.pastel_theme.title_color)
 
         # Subtítulo "Artista | Álbum" em tom acento suave (ex: "Agam | A Dream To Remember")
-        font_sub = get_ui_font(21, QFont.Weight.Medium)
-        painter.setFont(font_sub)
-        painter.setPen(self.pastel_theme.subtitle_color)
-        fm_sub = QFontMetrics(font_sub)
-
+        font_sub = get_ui_font(int(round(lay["sub"].h)), QFont.Weight.Medium)
         clean_album = (self.album_text or "").strip()
         if clean_album and clean_album.lower() != self.title_text.lower():
             subtitle_str = f"{self.shown_artist()} | {clean_album}"
         else:
             subtitle_str = self.shown_artist()
-
-        elided_sub = fm_sub.elidedText(subtitle_str, Qt.TextElideMode.ElideRight, int(max_w))
-        painter.drawText(
-            QRectF(text_x, 184.0, max_w, 34.0),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            elided_sub,
-        )
+        self._draw_text_piece(painter, "sub", subtitle_str, font_sub, 34.0, self.pastel_theme.subtitle_color)
 
     def _draw_squircle_play_button(self, painter: QPainter):
         painter.save()
         is_hover = (self.hovered_btn == "main")
         is_press = (self.pressed_btn == "main")
 
-        btn_rect = self.PLAY_BTN_RECT
+        pl = self._pl("play")
+        painter.setOpacity(painter.opacity() * pl.a)
+        u = pl.w / 120.0   # o botão encolhe nas faixas menores; o ícone acompanha
+        btn_rect = QRectF(pl.x, pl.y, pl.w, pl.w)
         if is_press:
-            btn_rect = btn_rect.adjusted(2.5, 2.5, -2.5, -2.5)
+            btn_rect = btn_rect.adjusted(2.5 * u, 2.5 * u, -2.5 * u, -2.5 * u)
         elif is_hover:
-            btn_rect = btn_rect.adjusted(-1.5, -1.5, 1.5, 1.5)
+            btn_rect = btn_rect.adjusted(-1.5 * u, -1.5 * u, 1.5 * u, 1.5 * u)
 
         # Gradiente neumórfico idêntico à referência (sombra interna rosada no topo-esquerdo -> creme claro na base-direita)
         grad = QLinearGradient(btn_rect.topLeft(), btn_rect.bottomRight())
@@ -1295,7 +1389,7 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
 
         painter.setBrush(grad)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(btn_rect, self.PLAY_BTN_RADIUS, self.PLAY_BTN_RADIUS)
+        painter.drawRoundedRect(btn_rect, pl.h, pl.h)
 
         # Ícone central Play/Pause na cor acento vibrante (#EB5757)
         cx, cy = btn_rect.center().x(), btn_rect.center().y()
@@ -1305,20 +1399,20 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
 
         if self.is_playing:
             # Duas barras verticais em cápsula arredondada idênticas à referência
-            bar_w, bar_h, gap = 11.0, 42.0, 14.0
+            bar_w, bar_h, gap = 11.0 * u, 42.0 * u, 14.0 * u
             r = bar_w / 2.0
             painter.drawRoundedRect(QRectF(cx - gap / 2.0 - bar_w, cy - bar_h / 2.0, bar_w, bar_h), r, r)
             painter.drawRoundedRect(QRectF(cx + gap / 2.0, cy - bar_h / 2.0, bar_w, bar_h), r, r)
         else:
             # Triângulo Play com cantos arredondados
-            pen = QPen(icon_col, 6.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            pen = QPen(icon_col, 6.0 * u, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             painter.setBrush(icon_col)
             play_path = QPainterPath()
-            ox = cx + 3.0
-            play_path.moveTo(ox - 13.0, cy - 17.0)
-            play_path.lineTo(ox + 16.0, cy)
-            play_path.lineTo(ox - 13.0, cy + 17.0)
+            ox = cx + 3.0 * u
+            play_path.moveTo(ox - 13.0 * u, cy - 17.0 * u)
+            play_path.lineTo(ox + 16.0 * u, cy)
+            play_path.lineTo(ox - 13.0 * u, cy + 17.0 * u)
             play_path.closeSubpath()
             painter.drawPath(play_path)
 
@@ -1562,7 +1656,8 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
 
         if (event.buttons() & Qt.MouseButton.LeftButton) and self.pressed_btn == "cover":
             dx_win = pos.x() - self._cover_drag_start_x
-            self._cover_drag_dx_canvas = max(-180.0, min(180.0, dx_win / self.scale))
+            k = self.scale * getattr(self, "_stack_k", 1.0)   # a capa segue o ponteiro na escala da pilha
+            self._cover_drag_dx_canvas = max(-180.0, min(180.0, dx_win / k))
             self.update()
             return
 
@@ -1657,7 +1752,8 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
                 self._on_window_drag_finished()
 
     def _seek_to_x(self, x_widget: float):
-        bar_start = self.art_margin + self.BAR_X * self.scale
-        bar_width = self.BAR_W * self.scale
+        bar_x, bar_w = getattr(self, "_bar_span", (self.BAR_X, self.BAR_W))
+        bar_start = self.art_margin + bar_x * self.scale
+        bar_width = bar_w * self.scale
         ratio = max(0.0, min(1.0, (x_widget - bar_start) / bar_width))
         self.current_time = ratio * self.duration

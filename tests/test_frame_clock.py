@@ -56,17 +56,31 @@ def test_one_clock_drives_every_subscriber_at_its_own_rate_and_stops_when_idle()
     slow.timeout.connect(lambda: hits["slow"].append(time.perf_counter()))
     clock = frame_clock()
     others = clock.active_count()
+    # Testemunha: um QTimer preciso comum, no mesmo intervalo e na MESMA janela de tempo. O Windows às vezes volta à
+    # resolução de timer grossa (15,6 ms) e a suíte na tela carrega o laço: aí nenhum timer passa de ~64 Hz, e um
+    # piso fixo de 70 Hz falhava sem culpa do relógio.
+    from PySide6.QtCore import QTimer
+    plain_hits = []
+    plain = QTimer()
+    plain.setTimerType(Qt.TimerType.PreciseTimer)
+    plain.timeout.connect(lambda: plain_hits.append(time.perf_counter()))
+    plain.start(8)
     fast.start(8)
     slow.start(33)
     assert clock.is_running() and clock.interval() <= 8          # bate no menor ritmo pedido
     QTest.qWait(700)
     fast.stop()
     slow.stop()
+    plain.stop()
+    baseline = _rate(plain_hits)
     assert not _subscribed(fast) and not _subscribed(slow)        # parados saem do relógio
     if others == 0:
         assert not clock.is_running()                             # ninguém anima: relógio parado
-    # Cada um no seu ritmo (com folga para o agendador do Windows)
-    assert 70 <= _rate(hits["fast"]) <= 135
+    # Cada um no seu ritmo (com folga para o agendador do Windows). Com o PC entregando 8 ms (testemunha >= 90 Hz),
+    # o piso é o de sempre; com o timer do Windows grosso ou o laço carregado, nenhum ritmo fixo vale e o relógio só
+    # não pode ficar muito atrás da testemunha.
+    fast_floor = 70.0 if baseline >= 90.0 else 0.6 * baseline
+    assert fast_floor <= _rate(hits["fast"]) <= 135, f"baseline do QTimer: {baseline:.1f} Hz"
     assert 24 <= _rate(hits["slow"]) <= 34
     # Mesma batida: cada aviso do lento coincide com um do rápido (um acordar por quadro, não dois)
     shared = sum(1 for s in hits["slow"] if any(abs(s - f) < 0.002 for f in hits["fast"]))

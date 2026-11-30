@@ -1,7 +1,7 @@
 from PySide6.QtCore import QObject, QRect, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 from app.core.config_manager import config_manager
-from app.core.widget_animator import AnimatedVisibilityMixin, swap_skin_windows
+from app.core.widget_animator import AnimatedVisibilityMixin, animations_enabled, swap_skin_windows
 from app.services.media_worker import WindowsMediaWorker
 from app.widgets.music.auto_open_guard import AutoOpenDismissal
 from app.widgets.music.skins.vinyl_skin import VinylMusicSkin
@@ -112,6 +112,9 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
                 repeat_signal = getattr(self.media_worker, "repeat_state_changed", None)
                 if repeat_signal is not None:
                     repeat_signal.disconnect(old_skin.on_repeat_state)
+                caps_signal = getattr(self.media_worker, "transport_caps_changed", None)
+                if caps_signal is not None:
+                    caps_signal.disconnect(old_skin.set_transport_caps)
                 old_skin.scale_changed.disconnect(self._on_skin_scale_changed)
                 old_skin.desktop_mode_changed.disconnect(self.set_desktop_mode)
             except Exception:
@@ -129,11 +132,25 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         if repeat_signal is not None:
             repeat_signal.connect(self.skin.on_repeat_state)
             self.skin.on_repeat_state(getattr(self.media_worker, "_last_repeat_ui", -1))
+        caps_signal = getattr(self.media_worker, "transport_caps_changed", None)
+        if caps_signal is not None:   # aleatório/repetir só aparecem se o player aceita mudá-los
+            caps_signal.connect(self.skin.set_transport_caps)
+        self.skin.set_transport_caps(*getattr(self.media_worker, "last_transport_caps", (True, True)))
         self.skin.scale_changed.connect(self._on_skin_scale_changed)
         self.skin.desktop_mode_changed.connect(self.set_desktop_mode)   # a skin nova já nasce na camada gravada
 
         if last_state is not None:
             self.skin.on_media_updated(*last_state)
+
+        # Cada skin lembra o seu tamanho. Na tela, a nova nasce do tamanho da antiga (o efeito de troca vê dois
+        # cartões iguais, nada é esticado) e depois vai ao dela re-arranjando ao vivo, como no canto do widget.
+        # Protótipo: mockups/skin-size-memory-switch.html ("Live settle").
+        settle_to = None
+        if old_skin is not None and was_visible and getattr(self.skin, "FREE_SHAPE", False) and animations_enabled():
+            settle_to = self.skin.card_shape()
+            r = old_skin.card_rect()
+            s = float(self.skin.scale) or 1.0
+            self.skin.set_card_shape(r.width() / s, r.height() / s)
 
         if old_pos is not None:
             self.skin.move_card_to(old_pos.x(), old_pos.y())
@@ -142,7 +159,15 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         else:
             self.restore_or_center_position()
 
-        swap_skin_windows(old_skin, self.skin, was_visible)
+        def _settle(skin=self.skin, target=settle_to):
+            if target is None or self.skin is not skin:
+                return
+            try:
+                skin.animate_shape_to(*target, save=False)
+            except RuntimeError:
+                pass
+
+        swap_skin_windows(old_skin, self.skin, was_visible, after=_settle)
 
         self.skin_changed.emit(skin_name)
 
