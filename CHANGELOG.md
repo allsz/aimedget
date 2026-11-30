@@ -44,8 +44,6 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   cartões baixos: a barra de progresso encolhe um pouco e a fileira de controles anda para a esquerda.
 - Music: na Capa Empilhada, a mãozinha de puxar a capa volta ao passar de novo pela capa depois de soltá-la fora
   dela ou de fechar o menu.
-- Music: o cursor de redimensionar volta a aparecer na alça depois de abrir o menu de contexto (por exemplo, ao
-  voltar ao Tamanho padrão). O Windows passa a receber o cursor direto da alça.
 - Troca de skin não deixa mais o cartão descoberto por 1 ou 2 quadros, e a troca rápida do Mixer não pisca nem
   treme.
 - Hub: o recolher da galeria de Tema visual tem cantos arredondados desde o início e o título não é mais cortado

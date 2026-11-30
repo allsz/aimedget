@@ -1,6 +1,4 @@
-import ctypes
 import time
-from ctypes import wintypes
 from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, Signal
 from PySide6.QtGui import QImage, QPixmap, QAction, QIcon, QPainter, QPen, QColor, QBrush, QCursor
 from PySide6.QtWidgets import QWidget, QMenu
@@ -8,7 +6,6 @@ from app.core.typography import init_app_font
 from app.core.anchor_manager import anchor_bar_items, anchor_manager
 from app.core.config_manager import config_manager
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
-from app.core import desktop_layer
 from app.core.desktop_pin import DesktopPinMixin
 from app.core.scale_animator import ScaleAnimator
 from app.core.position_glide import glide_widget_to
@@ -25,8 +22,6 @@ from app.core.colorimetry import (
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
 from app.widgets.music.skins.free_layout import SNAP_PX, LayoutMotion, clamp_shape
-
-_WM_SETCURSOR, _HTCLIENT, _IDC_SIZENWSE = 0x0020, 1, 32642   # mensagem do Windows, área do cliente, seta diagonal
 
 
 class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
@@ -1087,30 +1082,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         super().hideEvent(event)
 
     def nativeEvent(self, event_type, message):
-        if self._grip_cursor_wanted(message):
-            return True, 1
         return self.desktop_pin_native_event(event_type, message)
-
-    def _grip_cursor_wanted(self, message) -> bool:
-        """
-        Cursor de redimensionar sobre a alça, direto do Windows: quando ele pergunta qual cursor mostrar
-        (WM_SETCURSOR) e o ponteiro está na alça, responde aqui. Depois do menu de contexto o Qt às vezes deixa de
-        aplicar o `setCursor` (a alça funcionava, só ficava a seta); o Windows não depende desse estado.
-        """
-        if not desktop_layer.IS_WINDOWS or not self.FREE_SHAPE:
-            return False
-        try:
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message != _WM_SETCURSOR or (int(msg.lParam) & 0xFFFF) != _HTCLIENT:
-                return False
-            if not (self._is_resizing or self.is_in_resize_grip(QPointF(self.mapFromGlobal(QCursor.pos())))):
-                return False
-            user32 = ctypes.windll.user32
-            user32.LoadCursorW.restype = wintypes.HANDLE
-            user32.SetCursor(user32.LoadCursorW(None, ctypes.c_void_p(_IDC_SIZENWSE)))
-            return True
-        except (TypeError, ValueError, OSError, AttributeError):
-            return False
 
     def enterEvent(self, event):
         self._hovered = True
