@@ -1,11 +1,15 @@
 """Regressão: cursor de redimensionamento deve voltar para ArrowCursor ao sair da alça para área vazia."""
 
+import ctypes
 import unittest
+from ctypes import wintypes
+from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QEnterEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
+from app.widgets.music.skins import base_skin as bs
 from app.widgets.music.skins.capa_empilhada_skin import CapaEmpilhadaSkin
 from app.widgets.music.skins.fullcover_skin import FullCoverSkin
 from app.widgets.music.skins.ripple_skin import RippleSkin
@@ -71,3 +75,69 @@ class ResizeHoverCursorTests(unittest.TestCase):
                 card = skin.card_rect()
                 dots_top_left = QPointF(card.right() - margin - 5.6, card.bottom() - margin - 5.6)
                 self.assertTrue(skin.is_in_resize_grip(dots_top_left))
+
+    def test_wm_setcursor_syncs_diagonal_hand_and_arrow_without_sticking(self):
+        for cls in SKINS:
+            with self.subTest(skin=cls.__name__):
+                skin = _make(cls)
+                grip_pos = QPointF(skin.get_resize_grip_rect().center())
+                empty_pos = QPointF(skin.card_rect().center())
+                self.assertFalse(skin.is_in_resize_grip(empty_pos))
+
+                # 1. On the grip (even if Qt's cursor is still ArrowCursor): must request SizeFDiagCursor
+                skin.setCursor(Qt.CursorShape.ArrowCursor)
+                self.assertEqual(skin._wanted_cursor_shape(grip_pos), Qt.CursorShape.SizeFDiagCursor)
+
+                # 2. Moving off the grip onto empty space (even if Qt's cursor is still SizeFDiagCursor):
+                #    must immediately reset to ArrowCursor so diagonal never sticks on the card
+                skin.setCursor(Qt.CursorShape.SizeFDiagCursor)
+                self.assertEqual(skin._wanted_cursor_shape(empty_pos), Qt.CursorShape.ArrowCursor)
+
+                # 3. On a button / progress bar: PointingHandCursor
+                skin.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.assertEqual(skin._wanted_cursor_shape(empty_pos), Qt.CursorShape.PointingHandCursor)
+
+                # 4. On stacked cover / vinyl arm: OpenHandCursor and ClosedHandCursor are also synced in WM_SETCURSOR
+                skin.setCursor(Qt.CursorShape.OpenHandCursor)
+                self.assertEqual(skin._wanted_cursor_shape(empty_pos), Qt.CursorShape.OpenHandCursor)
+                skin.setCursor(Qt.CursorShape.ClosedHandCursor)
+                self.assertEqual(skin._wanted_cursor_shape(empty_pos), Qt.CursorShape.ClosedHandCursor)
+
+                # 5. End-to-end _handle_wm_setcursor dispatch with mocked Win32 cursor apply
+                msg = wintypes.MSG()
+                msg.message = bs._WM_SETCURSOR
+                msg.lParam = bs._HTCLIENT
+                applied = []
+
+                def record(shape):
+                    applied.append(shape)
+                    return True
+
+                with patch.object(bs.desktop_layer, "IS_WINDOWS", True), \
+                     patch.object(bs, "_apply_win32_cursor", side_effect=record), \
+                     patch.object(skin, "mapFromGlobal", return_value=grip_pos.toPoint()):
+                    skin.setCursor(Qt.CursorShape.ArrowCursor)
+                    self.assertTrue(skin._handle_wm_setcursor(ctypes.addressof(msg)))
+                    self.assertEqual(applied[-1], Qt.CursorShape.SizeFDiagCursor)
+
+                with patch.object(bs.desktop_layer, "IS_WINDOWS", True), \
+                     patch.object(bs, "_apply_win32_cursor", side_effect=record), \
+                     patch.object(skin, "mapFromGlobal", return_value=empty_pos.toPoint()):
+                    skin.setCursor(Qt.CursorShape.SizeFDiagCursor)
+                    self.assertTrue(skin._handle_wm_setcursor(ctypes.addressof(msg)))
+                    self.assertEqual(applied[-1], Qt.CursorShape.ArrowCursor)
+
+                    skin.setCursor(Qt.CursorShape.OpenHandCursor)
+                    self.assertTrue(skin._handle_wm_setcursor(ctypes.addressof(msg)))
+                    self.assertEqual(applied[-1], Qt.CursorShape.OpenHandCursor)
+
+                # Non-HTCLIENT must be ignored
+                msg.lParam = 2  # HTCAPTION
+                with patch.object(bs.desktop_layer, "IS_WINDOWS", True):
+                    self.assertFalse(skin._handle_wm_setcursor(ctypes.addressof(msg)))
+
+    def test_win32_cursor_handles_exist_for_open_and_closed_hand(self):
+        if not bs.desktop_layer.IS_WINDOWS:
+            self.skipTest("Windows only")
+        self.assertTrue(bs._win32_cursor_handle(Qt.CursorShape.OpenHandCursor))
+        self.assertTrue(bs._win32_cursor_handle(Qt.CursorShape.ClosedHandCursor))

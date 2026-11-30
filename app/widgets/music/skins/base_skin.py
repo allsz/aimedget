@@ -1,4 +1,6 @@
+import ctypes
 import time
+from ctypes import wintypes
 from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, Signal
 from PySide6.QtGui import QImage, QPixmap, QAction, QIcon, QPainter, QPen, QColor, QBrush, QCursor
 from PySide6.QtWidgets import QWidget, QMenu
@@ -6,6 +8,7 @@ from app.core.typography import init_app_font
 from app.core.anchor_manager import anchor_bar_items, anchor_manager
 from app.core.config_manager import config_manager
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
+from app.core import desktop_layer
 from app.core.desktop_pin import DesktopPinMixin
 from app.core.scale_animator import ScaleAnimator
 from app.core.position_glide import glide_widget_to
@@ -22,6 +25,53 @@ from app.core.colorimetry import (
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
 from app.widgets.music.skins.free_layout import SNAP_PX, LayoutMotion, clamp_shape
+
+_WM_SETCURSOR, _HTCLIENT = 0x0020, 1
+_IDC_ARROW, _IDC_SIZENWSE, _IDC_HAND = 32512, 32642, 32649
+_STANDARD_WIN32_CURSORS = {
+    Qt.CursorShape.ArrowCursor: _IDC_ARROW,
+    Qt.CursorShape.SizeFDiagCursor: _IDC_SIZENWSE,
+    Qt.CursorShape.PointingHandCursor: _IDC_HAND,
+}
+_QT_CURSOR_HANDLES: dict[Qt.CursorShape, int] = {}
+
+
+def _win32_cursor_handle(shape: Qt.CursorShape) -> int | None:
+    """Retorna o HCURSOR do Windows para o formato pedido (padrão do SO ou mão aberta/fechada do Qt)."""
+    user32 = ctypes.windll.user32
+    idc = _STANDARD_WIN32_CURSORS.get(shape)
+    if idc is not None:
+        user32.LoadCursorW.restype = wintypes.HANDLE
+        return user32.LoadCursorW(None, ctypes.c_void_p(idc))
+    if shape in (Qt.CursorShape.OpenHandCursor, Qt.CursorShape.ClosedHandCursor):
+        cached = _QT_CURSOR_HANDLES.get(shape)
+        if cached:
+            return cached
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None:
+            return None
+        user32.GetCursor.restype = wintypes.HANDLE
+        user32.CopyIcon.argtypes = [wintypes.HANDLE]
+        user32.CopyIcon.restype = wintypes.HANDLE
+        app.setOverrideCursor(shape)
+        try:
+            raw = user32.GetCursor()
+            copied = user32.CopyIcon(raw) if raw else None
+        finally:
+            app.restoreOverrideCursor()
+        if copied:
+            _QT_CURSOR_HANDLES[shape] = copied
+            return copied
+    return None
+
+
+def _apply_win32_cursor(shape: Qt.CursorShape) -> bool:
+    handle = _win32_cursor_handle(shape)
+    if not handle:
+        return False
+    ctypes.windll.user32.SetCursor(handle)
+    return True
 
 
 class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
@@ -1082,14 +1132,51 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         super().hideEvent(event)
 
     def nativeEvent(self, event_type, message):
+        if self._handle_wm_setcursor(message):
+            return True, 1
         return self.desktop_pin_native_event(event_type, message)
 
+    def _wanted_cursor_shape(self, local_pos: QPointF) -> Qt.CursorShape:
+        """
+        Retorna o formato de cursor desejado para a posição atual sobre o widget.
+        Cobre todos os cursores usados pelas skins (alça diagonal, botão, mão aberta/fechada e seta).
+        """
+        if self._is_resizing or self.is_in_resize_grip(local_pos):
+            return Qt.CursorShape.SizeFDiagCursor
+        shape = self.cursor().shape()
+        if shape in (
+            Qt.CursorShape.PointingHandCursor,
+            Qt.CursorShape.OpenHandCursor,
+            Qt.CursorShape.ClosedHandCursor,
+        ):
+            return shape
+        return Qt.CursorShape.ArrowCursor
+
+    def _handle_wm_setcursor(self, message) -> bool:
+        """
+        Sincroniza o cursor do Windows em WM_SETCURSOR (HTCLIENT) para todos os cursores do widget
+        (alça diagonal, mão de botão, mão aberta/fechada e seta). Quando o estado interno de
+        windowUnderMouse do Qt dessincroniza (ex.: após menu de contexto, troca de skin ou
+        redimensionamento), o DefWindowProc não restaura o cursor porque a classe Qt tem hCursor=NULL;
+        responder aqui para todos os estados garante a troca imediata sem cursor preso.
+        """
+        if not desktop_layer.IS_WINDOWS:
+            return False
+        try:
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message != _WM_SETCURSOR or (int(msg.lParam) & 0xFFFF) != _HTCLIENT:
+                return False
+            shape = self._wanted_cursor_shape(QPointF(self.mapFromGlobal(QCursor.pos())))
+            return _apply_win32_cursor(shape)
+        except (TypeError, ValueError, OSError, AttributeError):
+            return False
+
     def enterEvent(self, event):
+        super().enterEvent(event)
         self._hovered = True
         pos = event.position() if hasattr(event, "position") else QPointF(self.mapFromGlobal(QCursor.pos()))
         self.handle_resize_hover(pos)
         self.update()
-        super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
