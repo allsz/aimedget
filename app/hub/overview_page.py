@@ -47,8 +47,9 @@ class OverviewPage(BaseHubPage):
         self._build_skin_switch_card()
 
     def _build_skin_switch_card(self):
-        """Troca de skin: um efeito para todos os widgets (app/core/skin_switch.py)."""
+        """Troca de skin: grade 4×2 de mini-palcos animados (app/core/skin_switch.py)."""
         from app.core import skin_switch
+        from app.hub.components.skin_switch_grid import SkinSwitchGrid
 
         card, lay = self._card(vertical=True)
         lay.setSpacing(ROWS_GAP)
@@ -59,13 +60,14 @@ class OverviewPage(BaseHubPage):
             config_manager.set_skin_switch_effect(key)
             self._skin_switch_group.set_selected(key)
 
-        self._skin_switch_group = ChipGroup([(k, t(f"skin_switch_{k}")) for k in skin_switch.EFFECTS], pick,
-                                            self._theme, selected=skin_switch.current_effect())
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(self._skin_switch_group)
-        row.addStretch()
-        lay.addLayout(row)
+        self._skin_switch_group = SkinSwitchGrid(
+            [(k, t(f"skin_switch_{k}")) for k in skin_switch.EFFECTS],
+            pick,
+            self._theme,
+            selected=skin_switch.current_effect(),
+            parent=card,
+        )
+        lay.addWidget(self._skin_switch_group)
         self.content_layout.insertWidget(self.content_layout.count() - 1, card)   # antes do espaçador final
 
     # Ancoragem de widgets: estilo da rede e efeito ao juntar (o resto é fixo; ver app/core/anchor_manager.py)
@@ -105,35 +107,59 @@ class OverviewPage(BaseHubPage):
         grid.setVerticalSpacing(10)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
+        from app.hub.components.anchor_preview_stage import AnchorPreviewStage
+
         self._anchor_bento_cells: list[QFrame] = []
+        self._anchor_stages: list[AnchorPreviewStage] = []
+        cur_net = net_style()
+        cur_boom = boom_style()
+
+        class _HoverBentoCell(QFrame):
+            def __init__(self, stage: AnchorPreviewStage, parent=None):
+                super().__init__(parent)
+                self._stage = stage
+
+            def enterEvent(self, event):
+                self._stage.set_hovered(True)
+                super().enterEvent(event)
+
+            def leaveEvent(self, event):
+                self._stage.set_hovered(False)
+                super().leaveEvent(event)
 
         def bento_cell(title_key, chips, selected, on_pick, col_idx):
-            cell = QFrame()
+            stage = AnchorPreviewStage(cur_net, cur_boom, self._theme)
+            cell = _HoverBentoCell(stage)
             cell.setObjectName("BentoCell")
             cl = QVBoxLayout(cell)
             cl.setContentsMargins(14, 12, 14, 12)
             cl.setSpacing(10)
             title = QLabel(t(title_key))
             cl.addWidget(title)
-            cl.addStretch()
+            cl.addWidget(stage)
             group = ChipGroup([(k, t(i)) for k, i in chips], on_pick, self._theme, selected=selected, segmented=True)
             cl.addWidget(group)
             self._anchor_bento_cells.append(cell)
+            self._anchor_stages.append(stage)
             grid.addWidget(cell, 0, col_idx)
             return title, group
 
         def pick_net(key):
             config_manager.set_anchor("net_style", key)
             self._anchor_net_group.set_selected(key)
+            for st in self._anchor_stages:
+                st.set_styles(key, self._anchor_boom_group.selected())
 
         def pick_boom(key):
             config_manager.set_anchor("boom", key)
             self._anchor_boom_group.set_selected(key)
+            for st in self._anchor_stages:
+                st.set_styles(self._anchor_net_group.selected(), key)
 
         self.t_anchor_net, self._anchor_net_group = bento_cell(
-            "anchor_net_title", self._ANCHOR_NET_CHIPS, net_style(), pick_net, 0)
+            "anchor_net_title", self._ANCHOR_NET_CHIPS, cur_net, pick_net, 0)
         self.t_anchor_boom, self._anchor_boom_group = bento_cell(
-            "anchor_boom_title", self._ANCHOR_BOOM_CHIPS, boom_style(), pick_boom, 1)
+            "anchor_boom_title", self._ANCHOR_BOOM_CHIPS, cur_boom, pick_boom, 1)
         lay.addLayout(grid)
 
         self._style_anchor_card(self._theme)
@@ -454,6 +480,8 @@ class OverviewPage(BaseHubPage):
         if hasattr(self, "anchor_card"):
             self._anchor_net_group.set_theme(theme)
             self._anchor_boom_group.set_theme(theme)
+            for st in getattr(self, "_anchor_stages", ()):
+                st.set_theme(theme)
             self._style_anchor_card(theme)
         if hasattr(self, "skin_switch_card"):
             self._skin_switch_group.set_theme(theme)

@@ -10,7 +10,14 @@ que estiverem secas.
 - **Referência:** https://designbookmark.com/motion. Molas no modelo de lá (massa 1, Euler semi-implícito, 4
   subpassos): veja `Spring` em `app/hub/components/city_list.py`. Valores já usados: MORPH 320/20, PRESS 520/20,
   LIFT 260/24, GAP 280/22, LIFT_UP 520/30, SLIDE 420/34, SETTLE 380/30, CLOSE 280/34 (fechar/reabrir fileiras de
-  um grupo de ancoragem, sem passar do ponto; `app/core/anchor_manager.py`). Curvas: `app/widgets/weather/motion.py`.
+  um grupo de ancoragem, sem passar do ponto; `app/core/anchor_manager.py`), PIVOT 380/30 ("Giro em torno do
+  clicado": alinhar ou reorganizar um grupo, os vizinhos giram em volta do clicado). Curvas: `app/widgets/weather/motion.py`.
+- **Nunca para o vazio (EdgeFit, `app/core/edge_fit.py`):** widget solto fica se 50 px dele estão numa tela, senão
+  volta com a SLIDE. Grupo (alinhar ou soltar) fica inteiro no monitor do clicado: espelha a fila, empurra ou vira o
+  eixo, pelo menor custo; cabendo como pedido, nada muda. O que volta para dentro para, de cada borda que encosta
+  (num canto, das duas), à folga do slider do alinhador: a do grupo, ou a última escolhida para widget sozinho; nunca
+  menos que 4 px (`edge_margin`). O que já cabia não ganha folga. Protótipos `mockups/widget-offscreen-pullback.html` e
+  `mockups/widget-stack-edge-aware.html`. Testes de ancoragem trocam `AnchorManager._screen_areas` por telas fixas.
   Troca de área de trabalho virtual: `SlideFadeAnimator.sweep` (fica invisível 400 ms enquanto o Windows desliza,
   porque nesse tempo ele não desenha os widgets fixados; depois entra 24 px do lado da área nova com a SLIDE e fade;
   protótipo `mockups/virtual-desktop-switch.html`, variação B, "Depois do slide").
@@ -22,11 +29,17 @@ que estiverem secas.
   dois visuais tem figurinhas, "Encolhe e salta" (elas se recolhem, depois saem da borda), senão só a mola de morph
   (`app/widgets/volume_mixer/skin_transition.py`, protótipo `mockups/skin-switch-transition.html`). A janela guarda a folga
   da arte antiga até o fim; o card desliza ao lugar novo (a âncora depende da arte).
+- **Formato livre do Music (Vinil, Capa Completa, Ecos):** largura e altura do desenho são livres (canto do widget,
+  "Igualar tamanho" da ancoragem via `match_card_size`); a escala é só o tamanho do texto. Cada skin troca de FAIXA
+  pelo formato (`app/widgets/music/skins/free_layout.py`); na troca, `LayoutMotion` desliza as peças (SLIDE) e some/
+  mostra as que saem/entram. Em 960x540 as posições são as de sempre (testes em `tests/test_music_free_shape.py`).
+  Protótipo `mockups/music-free-resize.html`. A Capa Empilhada também é livre (`stacked_layout`, formato gravado à
+  parte em `card_shape_stacked`): a pilha de capas é um grupo escalado, e as figurinhas do tema "seguem a borda"
+  (`theme_art.fit_stickers_to_card`); protótipo `mockups/stacked-cover-free-resize.html`.
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
 - **Respeite o Windows:** com `animations_enabled()` (app/core/widget_animator.py) falso, tudo acontece na hora.
-- **Movimento novo ou de gosto discutível:** primeiro um protótipo HTML em `mockups/` com controles (velocidade,
-  variações, câmera lenta) para o usuário escolher; só depois implementar com os valores escolhidos.
+- **Movimento novo ou de gosto discutível:** primeiro um protótipo HTML em `mockups/` (seguindo a skill `.agents/skills/motion-mockup-lab/SKILL.md`: 10 estilos distintos, slider `120–600 ms`, slow-mo `0.33×`, loop e temas Claro/Escuro/OLED) para o usuário escolher; só depois implementar com os valores escolhidos.
 - **Vizinhos juntos:** quando algo anima dentro de um layout, tudo o que muda na MESMA atualização (botões que
   aparecem/somem, rótulo de vazio, resultados de busca, contadores) anima na mesma linha do tempo. Um vizinho que
   some "no corte" enquanto a linha ainda abre faz o cartão encolher e crescer de novo (tremida). Antes de terminar,

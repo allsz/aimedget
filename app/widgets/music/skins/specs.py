@@ -18,6 +18,7 @@ def _get_headless(skin_id: str, skin_class_loader):
         SkinClass = skin_class_loader()
         skin = SkinClass(scale=0.50)
         skin.set_glow_room(False)   # miniatura: sem a folga do brilho de ancorado (a imagem é o cartão)
+        skin.set_card_shape(*skin.default_shape)   # miniatura sempre no 16:9 da galeria, nunca no formato do usuário
         if hasattr(skin, "timer"):
             skin.timer.stop()
         skin.title_text = "Nome da Música"

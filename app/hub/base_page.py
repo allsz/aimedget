@@ -10,6 +10,7 @@ from app.hub.components.chips import chip
 from app.hub.components.help_badge import HelpBadge
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.position_picker import PositionPicker
+from app.hub.components.smooth_scroll import SmoothScroller
 from app.hub.service_bridge import get_service_bridge
 from app.hub.theme import HubTheme, THEME_LIGHT
 from app.hub.ui_tokens import BADGE_GAP, CARD_MARGINS, INFO_GAP, INLINE_GAP, PAGE_GAP
@@ -29,6 +30,11 @@ class HubScrollArea(QScrollArea):
         bar = self.verticalScrollBar()
         bar.rangeChanged.connect(lambda lo, hi: bar.setEnabled(hi > lo))
         bar.setEnabled(bar.maximum() > bar.minimum())
+        self._smooth = SmoothScroller(bar, self)
+
+    def wheelEvent(self, event):
+        if not self._smooth.handle_wheel(event):
+            super().wheelEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

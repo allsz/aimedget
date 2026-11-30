@@ -250,10 +250,19 @@ class WeatherPage(BaseHubPage):
         self.city_list.removed.connect(self.service.remove_city)
         col.addWidget(self.city_list)
         self.btn_add_auto = self._chip(t("weather_add_my_location"), self._on_add_auto)
-        # Cada linha da lista já leva LIST_ROW_GAP de folga embaixo; descontar aqui deixa o espaço acima do botão igual ao de baixo.
-        self.fold_auto = Fold(self.btn_add_auto, gap=STACK_GAP - LIST_ROW_GAP, align=Qt.AlignmentFlag.AlignLeft)
+        # Matemática única: cada linha da CityList já carrega LIST_ROW_GAP embaixo.
+        # - Com fold_auto fechado: LIST_ROW_GAP + (STACK_GAP - LIST_ROW_GAP) = STACK_GAP acima de search_box.
+        # - Com fold_auto aberto:  LIST_ROW_GAP + (STACK_GAP - LIST_ROW_GAP) = STACK_GAP acima do botão,
+        #                          e LIST_ROW_GAP (bottom_gap) + (STACK_GAP - LIST_ROW_GAP) = STACK_GAP abaixo.
+        # - Abaixo de search_box:  fold_win_loc.gap = STACK_GAP (exatamente igual em todos os estados).
+        self.fold_auto = Fold(
+            self.btn_add_auto,
+            gap=STACK_GAP - LIST_ROW_GAP,
+            bottom_gap=LIST_ROW_GAP,
+            align=Qt.AlignmentFlag.AlignLeft,
+        )
         col.addWidget(self.fold_auto)
-        col.addSpacing(STACK_GAP)
+        col.addSpacing(STACK_GAP - LIST_ROW_GAP)
         self.search_box = QLineEdit()
         self.search_box.setObjectName("SearchInput")
         self.search_box.textChanged.connect(lambda _txt: self._search_timer.start())
@@ -263,14 +272,14 @@ class WeatherPage(BaseHubPage):
         self.lbl_search_status.setWordWrap(True)
         self.lbl_search_status.setStyleSheet(f"color: {self._theme.mute}; font-size: 12.5px;")
         self._subs.append(self.lbl_search_status)
-        self.fold_status = Fold(self.lbl_search_status, gap=STACK_GAP)
+        self.fold_status = Fold(self.lbl_search_status, gap=STACK_GAP, curtain=True)
         self.fold_status.set_open(False)
         col.addWidget(self.fold_status)
         self.results_box = QWidget()
         self.results_layout = QVBoxLayout(self.results_box)
         self.results_layout.setContentsMargins(0, 0, 0, 0)
         self.results_layout.setSpacing(6)
-        self.fold_results = Fold(self.results_box, gap=STACK_GAP)
+        self.fold_results = Fold(self.results_box, gap=STACK_GAP, curtain=True)
         self.fold_results.set_open(False)
         col.addWidget(self.fold_results)
 
@@ -431,10 +440,10 @@ class WeatherPage(BaseHubPage):
         if len(query) < 2:
             self._last_query_places = []
             self._clear_results()
-            self.fold_status.set_open(False)
+            self.fold_status.set_open(False, duration_ms=250)
             return
         self.lbl_search_status.setText(t("weather_loc_searching"))
-        self.fold_status.set_open(True)
+        self.fold_status.set_open(True, duration_ms=250)
         self.service.search(query, i18n.current_language)
 
     def _on_search_results(self, query: str, places: list):
@@ -444,9 +453,9 @@ class WeatherPage(BaseHubPage):
         if not places:
             self._clear_results()
             self.lbl_search_status.setText(t("weather_loc_no_results"))
-            self.fold_status.set_open(len(query) >= 2)
+            self.fold_status.set_open(len(query) >= 2, duration_ms=250)
             return
-        self.fold_status.set_open(False)
+        self.fold_status.set_open(False, duration_ms=250)
         self._show_results(self._last_query_places)
 
     def _show_results(self, places: list):
@@ -461,14 +470,19 @@ class WeatherPage(BaseHubPage):
             btn.setEnabled(not already)
             self.results_layout.addWidget(btn)
             self._result_buttons.append(btn)
-        self.fold_results.set_open(bool(self._result_buttons))
+        self.fold_results.set_open(bool(self._result_buttons), duration_ms=500)
 
     def _clear_results(self):
         self._close_results(None)
 
     def _close_results(self, follow=None):
         """Fecha a lista de resultados (acompanhando a linha nova, se houver) e só então apaga os botões."""
-        self.fold_results.set_open(False, follow, on_done=self._drop_result_buttons)
+        self.fold_results.set_open(
+            False,
+            follow,
+            on_done=self._drop_result_buttons,
+            duration_ms=500 if follow is None else 0,
+        )
 
     def _drop_result_buttons(self):
         # Esconde e apaga no lugar. Não usar setParent(None): o botão recém-clicado (ainda no meio do clique) virava
@@ -480,11 +494,12 @@ class WeatherPage(BaseHubPage):
         self._result_buttons = []
 
     def _on_place_chosen(self, place):
+        prev_places = self._last_query_places
+        self._last_query_places = []   # limpa antes de add_place para cities_changed não reabrir os resultados
         if self.service.add_place(place) != "ok":
+            self._last_query_places = prev_places
             return
         # A lista já recebeu a linha nova (cities_changed): os resultados fecham enquanto ela abre
-        self._last_query_places = []
-        self._refresh_cities()
         follow = self.city_list.follow_current_change()
         self._close_results(follow)
         self.fold_status.set_open(False, follow)

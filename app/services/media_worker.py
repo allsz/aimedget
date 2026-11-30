@@ -687,6 +687,19 @@ def _status_name(info) -> str:
     return "other"
 
 
+def transport_caps_of(info) -> tuple[bool, bool]:
+    """(aleatório, repetir) que o player aceita mudar; (True, True) quando o Windows não informa."""
+    controls = getattr(info, "controls", None)
+    if controls is None:
+        return True, True
+    try:
+        shuffle = getattr(controls, "is_shuffle_enabled", None)
+        repeat = getattr(controls, "is_repeat_enabled", None)
+    except Exception:
+        return True, True
+    return (True if shuffle is None else bool(shuffle)), (True if repeat is None else bool(repeat))
+
+
 class WindowsMediaWorker(QObject):
     """
     Worker em background que conversa com a API nativa do Windows (GSMTC):
@@ -697,6 +710,8 @@ class WindowsMediaWorker(QObject):
     media_updated = Signal(str, str, bool, float, float, bytes, str)
     # Modo de repetição real do player, na semântica da interface (0/1/2); -1 = não informado
     repeat_state_changed = Signal(int)
+    # O player aceita mudar aleatório / repetir? (navegadores costumam não aceitar: o botão sumiria sem efeito)
+    transport_caps_changed = Signal(bool, bool)
 
     def __init__(self):
         super().__init__()
@@ -721,6 +736,7 @@ class WindowsMediaWorker(QObject):
         self._sticky_key: str | None = None
         self._sticky_ok_at = 0.0
         self._last_repeat_ui = -2
+        self.last_transport_caps = (True, True)   # (aleatório, repetir) que o player atual aceita
 
         # Último estado emitido para repasse imediato quando a capa HD chegar
         self._last_title = ""
@@ -961,6 +977,18 @@ class WindowsMediaWorker(QObject):
         if ui_mode != self._last_repeat_ui:
             self._last_repeat_ui = ui_mode
             self.repeat_state_changed.emit(ui_mode)
+        self._publish_transport_caps(info)
+
+    def _publish_transport_caps(self, info):
+        """
+        Diz à UI se o player aceita aleatório e repetir (GSMTC `controls.is_shuffle_enabled/is_repeat_enabled`). O
+        YouTube Music no navegador, por exemplo, não aceita: os botões somem em vez de ficarem lá sem fazer nada. Sem
+        a informação (API sem `controls`), mantém os botões.
+        """
+        caps = transport_caps_of(info)
+        if caps != self.last_transport_caps:
+            self.last_transport_caps = caps
+            self.transport_caps_changed.emit(*caps)
 
     def _trigger_hd_fetch_async(self, track_key: str, title: str, artist: str, tag_key: str = ""):
         """Busca a capa oficial otimizada (500x500 / 600x600) em background e emite o sinal no instante em que chega."""

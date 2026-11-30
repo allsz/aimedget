@@ -40,6 +40,7 @@ from PySide6.QtWidgets import QWidget
 from app.core.refresh_rate import FRAME_MS, refresh_interval_ms
 
 from app.core import anchor_geometry as geo
+from app.core import edge_fit
 from app.core.anchor_geometry import CELL, REACH, Rect, clamp, dist_to_rect, dist_to_seg, smooth
 from app.core.config_manager import config_manager
 from app.core.i18n import t
@@ -812,15 +813,18 @@ class AnchorManager(QObject):
         pos = geo.layout(g.tree, sizes, root, (0.0, 0.0))
         return {k: Rect.of(pos[k][0], pos[k][1], *sizes[k]) for k in g.keys()}
 
-    def _reflow(self, g: Group, root: str):
+    def _reflow(self, g: Group, root: str, root_pos: Optional[tuple] = None):
+        """Refaz o grupo em volta de `root`, que fica parado; com `root_pos`, ele também vai para lá (EdgeFit)."""
         sizes = self._sizes_of(g)
         if sizes is None or self.window(root) is None:
             return
-        rr = card_rect(self.window(root))
+        if root_pos is None:
+            rr = card_rect(self.window(root))
+            root_pos = (rr.l, rr.t)
         moves = []
-        for k, (x, y) in geo.layout(g.tree, sizes, root, (rr.l, rr.t), self._absent_in(g)).items():
+        for k, (x, y) in geo.layout(g.tree, sizes, root, root_pos, self._absent_in(g)).items():
             w = self.window(k)
-            if k != root and w is not None and self._present(k):
+            if w is not None and self._present(k):
                 cur = card_rect(w)
                 if abs(cur.l - x) > 0.5 or abs(cur.t - y) > 0.5:
                     moves.append((w, x, y))
@@ -1070,10 +1074,9 @@ class AnchorManager(QObject):
         ref_rect = card_rect(ref_widget)
         animate = save and animations_enabled() and ref_widget.isVisible()
 
-        # Monta árvore limpa preservando a ordem (ref_widget primeiro) e a folga exata
-        tree: geo.Tree = keys[0]
-        for k in keys[1:]:
-            tree = geo.Join(tree, k, axis, int(align), 0.0, float(gap))
+        # Fila limpa com a folga exata. Cabendo na tela como pedido, é a de sempre (o clicado na frente, parado);
+        # senão o EdgeFit espelha a fila, empurra o grupo para dentro ou, sem saída no eixo pedido, vira o eixo.
+        tree, root_goal = self._fit_aligned_chain(keys, ref_key, ref_rect, axis, int(align), float(gap), match_size)
 
         # Remove os membros de grupos antigos (que tenham outros widgets fora de `keys`) e os reúne no grupo alinhado
         key_set = set(keys)
@@ -1095,15 +1098,9 @@ class AnchorManager(QObject):
         self._unify_layer(new_group, ref_widget)
 
         if animate:
-            # Uma linha do tempo só: os tamanhos vão com a mola de escala e as posições deslizam (mola SLIDE) até o
-            # lugar calculado a cada quadro com os tamanhos daquele quadro.
-            st = {}
-            for k in keys:
-                w = self.window(k)
-                if w is not None and k != ref_key and self._present(k):
-                    r = card_rect(w)
-                    st[k] = [r.l, r.t, 0.0, 0.0]
-            self._arrange = {"group": new_group, "root": ref_key, "ref": ref_widget, "save": save, "st": st}
+            # Uma linha do tempo só: os tamanhos vão com a mola de escala e os vizinhos giram em volta do clicado
+            # até o lugar calculado a cada quadro com os tamanhos daquele quadro.
+            self._begin_arrange(new_group, ref_key, root_goal, ref_widget, save)
         if match_size:
             for k in keys[1:]:
                 w = self.window(k)
@@ -1116,10 +1113,125 @@ class AnchorManager(QObject):
         if animate:
             self._wake()
             return
-        self._reflow(new_group, ref_key)
+        self._reflow(new_group, ref_key, root_goal)
         if save:
             self.commit_group_layout(ref_widget)
         self._reapply_overflow_in_group(new_group)
+
+    # --- EdgeFit: nunca para o vazio (ver edge_fit.py) ---
+
+    @staticmethod
+    def _screen_areas() -> list:
+        """(tela inteira, área útil) de cada monitor, em coordenadas lógicas do Qt. Os testes trocam por telas fixas."""
+        from PySide6.QtGui import QGuiApplication
+
+        out = []
+        for s in QGuiApplication.screens():
+            g, a = s.geometry(), s.availableGeometry()
+            out.append((Rect.of(g.x(), g.y(), g.width(), g.height()), Rect.of(a.x(), a.y(), a.width(), a.height())))
+        return out
+
+    def _edge_area(self, ref_rect: Rect) -> list:
+        """A área útil do monitor do widget clicado (sem overflow entre monitores: o vazio e os outros são parede)."""
+        area = edge_fit.nearest_area(ref_rect, [a for _g, a in self._screen_areas()])
+        return [area] if area is not None else []
+
+    def _fit_aligned_chain(self, keys: list, ref_key: str, ref_rect: Rect, axis: str, align: int, gap: float,
+                           match_size: bool):
+        """Árvore da fila alinhada e onde o clicado termina (o EdgeFit escolhe; sem tela conhecida, a de sempre)."""
+        sizes, start = {}, {}
+        for k in keys:
+            w = self.window(k)
+            if w is not None and self._present(k):
+                r = card_rect(w)
+                sizes[k] = (r.w, r.h)
+                if self._visible(k):
+                    start[k] = (r.l, r.t)
+            else:
+                sizes[k] = self._sizes.get(k, (0.0, 0.0))
+        if match_size:      # os vizinhos vão ganhar a largura (pilha) ou a altura (fila) do clicado
+            for k, (w, h) in list(sizes.items()):
+                if k != ref_key and w > 0 and h > 0:
+                    f = ref_rect.w / w if axis == "y" else ref_rect.h / h
+                    sizes[k] = (w * f, h * f)
+        start[ref_key] = (ref_rect.l, ref_rect.t)
+        absent = {k for k in keys if not self._present(k)}
+        pick, _cands = edge_fit.solve(mode="align", ref=ref_key, order=keys, sizes=sizes, start=start,
+                                      areas=self._edge_area(ref_rect), axis=axis, ai=align, gap=gap, absent=absent,
+                                      margin=edge_fit.edge_margin(gap))
+        if pick is None:
+            return edge_fit.chain_tree(keys, axis, align, gap), (ref_rect.l, ref_rect.t)
+        return pick.tree, pick.pos[ref_key]
+
+    def _begin_arrange(self, g: Group, root: str, root_goal: tuple, ref_widget, save: bool):
+        """Liga o "Giro em torno do clicado": cada membro sai de onde está; o clicado anda até `root_goal`."""
+        st = {}
+        for k in g.keys():
+            w = self.window(k)
+            if w is not None and self._present(k) and self._visible(k):
+                r = card_rect(w)
+                st[k] = (r.l, r.t)
+        if root not in st:
+            return False
+        self._arrange = {"group": g, "root": root, "ref": ref_widget, "save": save, "st": st,
+                         "root_goal": (float(root_goal[0]), float(root_goal[1])), "e": [0.0, 0.0]}
+        return True
+
+    def _keep_on_screen_after_drop(self, key: str):
+        """
+        Soltou o widget (ou o grupo) onde não há tela. Sozinho: fica se dá para pegar (PEEK_MIN px numa tela), senão
+        desliza para dentro (mola SLIDE), à distância da folga do slider (mínimo EDGE_MARGIN) das bordas. Grupo: se não cabe inteiro no monitor do arrastado, o EdgeFit escolhe entre
+        empurrar, espelhar a fila e virar o eixo, e o grupo gira em volta do arrastado até lá.
+        """
+        g = self.group_of(key)
+        members = [k for k in g.keys() if self._present(k) and self._visible(k)]
+        w = self.window(key)
+        screens = self._screen_areas()
+        if w is None or key not in members or not screens:
+            return
+        rects = {k: card_rect(self.window(k)) for k in members}
+        ref_rect = rects[key]
+        anim = animations_enabled()
+        if len(members) == 1:
+            if edge_fit.peek_ok(ref_rect, [s for s, _a in screens]):
+                return
+            area = edge_fit.nearest_area(ref_rect, [a for _s, a in screens])
+            margin = edge_fit.edge_margin(self._inherited_gap(g, g))    # a folga do grupo dele, ou a última escolhida
+            dx, dy = edge_fit.clamp_shift(ref_rect, edge_fit.inset(area, margin))
+            goal = {key: (ref_rect.l + dx, ref_rect.t + dy)}
+            if not anim:
+                move_cards([(w, *goal[key])])
+                _persist(w)
+                return
+            self._slide = {"group": g, "st": {key: [ref_rect.l, ref_rect.t, 0.0, 0.0]}, "goal": goal,
+                           "spring": ARRANGE_SPRING}
+            return
+        areas = self._edge_area(ref_rect)
+        if edge_fit.all_covered(rects.values(), areas):
+            return
+        sizes = self._sizes_of(g)
+        if sizes is None:
+            return
+        chain = edge_fit.chain_of(g.tree)
+        if chain is not None:
+            axis, ai, gap = chain
+        else:
+            box = geo.union(rects.values())
+            axis, ai, gap = ("x" if box.w > box.h else "y"), 0, float(self._group_gap(g) or geo.GAP)
+        pick, _cands = edge_fit.solve(mode="drop", ref=key, order=g.keys(), sizes=sizes,
+                                      start={k: (r.l, r.t) for k, r in rects.items()}, areas=areas, axis=axis,
+                                      ai=ai, gap=gap, tree=g.tree, absent=self._absent_in(g),
+                                      chain_ok=chain is not None, margin=edge_fit.edge_margin(gap))
+        if pick is None:
+            return
+        if pick.tree is not g.tree:
+            g.tree = pick.tree
+            self._save()
+        self._boom = None           # a onda da junção ficaria no lugar antigo: o próprio giro já mostra o encaixe
+        if anim and self._begin_arrange(g, key, pick.pos[key], w, True):
+            return
+        self._reflow(g, key, pick.pos[key])
+        self.commit_group_layout(w)
 
     def _reapply_overflow_in_group(self, g: Group):
         """Se algum membro (ex.: Battery) já estiver crescido após um alinhamento, aplica a guarda de borda."""
@@ -1140,13 +1252,18 @@ class AnchorManager(QObject):
         if a is None:
             return
         if self._visible(a["root"]):
-            self._reflow(a["group"], a["root"])
+            self._reflow(a["group"], a["root"], a.get("root_goal"))
         if a["save"] and _alive(a["ref"]):
             self.commit_group_layout(a["ref"])
         self._reapply_overflow_in_group(a["group"])
 
     def _step_arrange(self, dt: float) -> bool:
-        """Um quadro do deslize do alinhamento. Devolve True enquanto ainda há movimento."""
+        """
+        Um quadro do "Giro em torno do clicado" (mockups/widget-stack-edge-aware.html): um só progresso `e` com a
+        mola PIVOT_SPRING; o clicado anda em linha reta do começo ao `root_goal` e cada vizinho gira em volta dele
+        (ângulo e distância interpolados). O destino é refeito a cada quadro com os tamanhos daquele quadro.
+        Devolve True enquanto ainda há movimento.
+        """
         a = self._arrange
         g, root = a["group"], a["root"]
         rw = self.window(root)
@@ -1154,29 +1271,33 @@ class AnchorManager(QObject):
             self._finish_arrange()
             return False
         sizes = self._sizes_of(g)
-        if sizes is None:
+        if sizes is None or not animations_enabled():
             self._finish_arrange()
             return False
-        rr = card_rect(rw)
-        goal = geo.layout(g.tree, sizes, root, (rr.l, rr.t), self._absent_in(g))
-        kk, cc = ARRANGE_SPRING
+        r0, r1 = a["st"][root], a["root_goal"]
+        goal = geo.layout(g.tree, sizes, root, r1, self._absent_in(g))
+        span = max([1.0] + [math.hypot(goal[k][0] - sx, goal[k][1] - sy)
+                            for k, (sx, sy) in a["st"].items() if k in goal])
+        e, v = a["e"]
+        kk, cc = edge_fit.PIVOT_SPRING
         sub = dt / ARRANGE_SUBSTEPS
-        moves, settled = [], True
+        for _ in range(ARRANGE_SUBSTEPS):
+            v += (-kk * (e - 1.0) - cc * v) * sub
+            e += v * sub
+        settled = abs(e - 1.0) * span < 0.5 and abs(v) * span < 8.0
+        if settled:
+            e, v = 1.0, 0.0
+        a["e"] = [e, v]
+        moves = []
         for k, s in a["st"].items():
             w = self.window(k)
             if w is None or k not in goal:
                 continue
-            gx, gy = goal[k]
-            for _ in range(ARRANGE_SUBSTEPS):
-                s[2] += (-kk * (s[0] - gx) - cc * s[2]) * sub
-                s[3] += (-kk * (s[1] - gy) - cc * s[3]) * sub
-                s[0] += s[2] * sub
-                s[1] += s[3] * sub
-            if abs(s[0] - gx) < 0.5 and abs(s[1] - gy) < 0.5 and abs(s[2]) < 8.0 and abs(s[3]) < 8.0:
-                s[0], s[1], s[2], s[3] = gx, gy, 0.0, 0.0
+            if k == root:
+                x, y = r0[0] + (r1[0] - r0[0]) * e, r0[1] + (r1[1] - r0[1]) * e
             else:
-                settled = False
-            moves.append((w, s[0], s[1]))
+                x, y = edge_fit.pivot_point(s, r0, goal[k], r1, e)
+            moves.append((w, x, y))
         move_cards(moves)
         if settled and not any(self._size_busy(w) for k in g.keys() if (w := self.window(k)) is not None):
             self._finish_arrange()
@@ -1453,6 +1574,7 @@ class AnchorManager(QObject):
                 _persist(ow)
         if self.window(key) is not None:
             self._screens.remember(self.window(key))
+        self._keep_on_screen_after_drop(key)       # soltou no vazio: volta (sozinho) ou se reorganiza (grupo)
         if len(final_group.keys()) > 1:
             def _post_drag_reflow(fg=final_group, rk=key):
                 if self._drag is None and not self._arranging(fg) and self.group_of(rk) is fg:

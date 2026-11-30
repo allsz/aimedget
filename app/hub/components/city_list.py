@@ -22,9 +22,9 @@ import sys
 import time
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsBlurEffect, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QFrame, QGraphicsBlurEffect, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from app.core.i18n import t
@@ -56,10 +56,10 @@ PAUSE_S = 0.35
 LIFT_PX = 10.0
 FADE_S = 0.25
 
-# Entrada "Unfold and rise" (1,0×, sem realce)
-OPEN_S = 0.30
-RISE_DELAY_S, RISE_S = 0.07, 0.36
-RISE_PX, RISE_BLUR = 10.0, 5.0
+# Entrada / Saída "Velvet Curtain Wipe" (500 ms, reverso ao remover)
+CURTAIN_S = 0.50
+OPEN_S = CURTAIN_S
+RISE_DELAY_S, RISE_S = 0.0, CURTAIN_S
 
 EASE_SMOOTH_OUT = cubic_bezier(0.22, 1.0, 0.36, 1.0)
 EASE_CHECK = cubic_bezier(0.65, 0.0, 0.35, 1.0)
@@ -225,9 +225,15 @@ def _card_photo(card: QWidget) -> QPixmap:
     OPACOS, na cor do próprio cartão: desenhada por cima da lista, a foto virava um retângulo cinza atrás da linha
     arredondada (cantos "quadrados" no arrastar). Recorta pelo mesmo raio do estilo da linha.
     """
+    if card.width() <= 0 or card.height() <= 0:
+        return QPixmap()
     pm = card.grab()
+    if pm.isNull():
+        return pm
     dpr = pm.devicePixelRatio()
     image = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    if image.isNull() or image.width() <= 0 or image.height() <= 0:
+        return pm
     mask = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
     mask.setDevicePixelRatio(dpr)
     mask.fill(Qt.GlobalColor.transparent)
@@ -247,30 +253,16 @@ def _card_photo(card: QWidget) -> QPixmap:
     return out
 
 
-class _Ghost(QWidget):
-    """Foto da linha que está saindo: sobe e some por cima de tudo (pode passar do topo da lista)."""
-
-    def __init__(self, parent: QWidget, pixmap: QPixmap):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._pm = pixmap
-        self.dy, self.opacity = 0.0, 1.0
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setOpacity(self.opacity)
-        p.drawPixmap(QPointF(0, LIFT_PX + self.dy), self._pm)
-        p.end()
-
-
 class _CityRow(QWidget):
     def __init__(self, owner: "CityList", key: str, name: str, detail: str):
         super().__init__(owner)
         self._owner = owner
         self.key = key
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, ROW_GAP)
         outer.setSpacing(0)
+        outer.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.card = QFrame(self)
         self.card.setObjectName("CityRow")
@@ -356,7 +348,7 @@ class _CityRow(QWidget):
 
 
 class _Removal:
-    """✕ -> círculo de destaque + check -> pausa -> a linha sobe e some -> o espaço fecha com mola."""
+    """✕ -> círculo de destaque + check -> pausa -> cortina reversa (R→L, 500 ms) enquanto fecha o espaço."""
 
     def __init__(self, row: _CityRow, owner: "CityList"):
         self.row, self.owner = row, owner
@@ -364,14 +356,13 @@ class _Removal:
         self.W, self.H, self.R = Spring(BTN_W, MORPH), Spring(BTN_H, MORPH), Spring(BTN_R, MORPH)
         self.sc = Spring(1.0, PRESS)
         self.sc.t = SQUASH_SCALE
-        self.y = Spring(0.0, LIFT)
-        self.gap: Spring | None = None
-        self.ghost: _Ghost | None = None
         self.t = 0.0
         self.confirmed = False
         self.leave_at = SQUASH_S + CHECK_DRAW_DELAY_S + CHECK_DRAW_S + PAUSE_S
-        self.fade_t = -1.0
+        self.leaving = False
+        self.leave_t = 0.0
         self.gap_h0 = 0.0
+        self.card_h0 = 0
         self.done = False
         b.setEnabled(False)
         b.setCursor(Qt.CursorShape.ArrowCursor)
@@ -387,10 +378,8 @@ class _Removal:
             self.sc.v += 2.5                                          # pop
         sub = dt / 4
         for _ in range(4):
-            for s in (self.W, self.H, self.R, self.sc, self.y):
+            for s in (self.W, self.H, self.R, self.sc):
                 s.step(sub)
-            if self.gap is not None:
-                self.gap.step(sub)
 
         b.w, b.h, b.r, b.scale = self.W.x, self.H.x, self.R.x, self.sc.x
         if self.confirmed:
@@ -401,95 +390,84 @@ class _Removal:
             b.check_f = EASE_CHECK(_prog(ct, CHECK_DRAW_DELAY_S, CHECK_DRAW_S))
         b.update()
 
-        if self.ghost is None and self.t >= self.leave_at:
+        if not self.leaving and self.t >= self.leave_at:
             self._start_leaving()
-        if self.ghost is not None:
-            self.fade_t = min(1.0, self.fade_t + dt / FADE_S)
-            e = 1.0 - (1.0 - self.fade_t) ** 3
-            self.ghost.dy, self.ghost.opacity = self.y.x, 1.0 - e
-            self.ghost.update()
-            if self.fade_t >= 1.0 and self.gap is None:
-                self.gap_h0 = float(max(1, self.row.height()))
-                self.gap = Spring(self.gap_h0, GAP)
-                self.gap.t = 0.0
-        if self.gap is not None:
-            self.row.lock_height(self.gap.x)
-            if self.gap.x <= 0.5 and abs(self.gap.v) < 5:
+        if self.leaving:
+            self.leave_t += dt
+            e = EASE_SMOOTH_OUT(_prog(self.leave_t, 0.0, CURTAIN_S))
+            w = max(1, self.row.card.width())
+            clip_w = max(1, int(round(w * (1.0 - e))))
+            self.row.card.setMask(QRegion(0, 0, clip_w, max(1, self.card_h0)))
+            self.row.lock_height(self.gap_h0 * (1.0 - e))
+            if self.leave_t >= CURTAIN_S:
                 self.finish()
                 return False
         return True
 
     def _start_leaving(self):
         row = self.row
-        host = self.owner.window()
-        pm = _card_photo(row.card)
-        self.ghost = _Ghost(host, pm)
-        pos = row.card.mapTo(host, row.card.rect().topLeft())
-        self.ghost.setGeometry(pos.x(), pos.y() - int(LIFT_PX), row.card.width() + 2, row.card.height() + int(LIFT_PX) + 2)
-        self.ghost.show()
-        self.ghost.raise_()
-        row.lock_height(row.height())
-        row.card.setVisible(False)
-        self.y.t = -LIFT_PX
-        self.fade_t = 0.0
+        self.leaving = True
+        self.leave_t = 0.0
+        self.gap_h0 = float(max(1, row.height()))
+        self.card_h0 = max(1, row.card.height())
+        # Trava a altura interna do cartão para o texto nunca esmagar enquanto a linha fecha
+        row.card.setFixedHeight(self.card_h0)
+        row.lock_height(self.gap_h0)
 
     def progress(self) -> float:
-        """Quanto do espaço da linha já fechou (0 até o espaço começar a fechar, 1 no fim): os vizinhos que
-        aparecem (ex.: "Adicionar minha localização") abrem nesse mesmo ritmo, e a altura do cartão não dá saltos."""
+        """Quanto do espaço da linha já fechou (0 até a cortina começar, 1 no fim)."""
         if self.done:
             return 1.0
-        if self.gap is None:
+        if not self.leaving:
             return 0.0
-        return max(0.0, min(1.0, 1.0 - max(0.0, self.gap.x) / self.gap_h0))
+        return EASE_SMOOTH_OUT(_prog(self.leave_t, 0.0, CURTAIN_S))
 
     def finish(self):
         self.done = True
-        if self.ghost is not None:
-            self.ghost.deleteLater()
-            self.ghost = None
+        self.row.card.clearMask()
         self.owner._drop_row(self.row)
 
 
 class _Entry:
-    """Unfold and rise: o espaço abre (300 ms) e o conteúdo sobe de dentro de um desfoque (360 ms, 70 ms depois)."""
+    """Velvet Curtain Wipe (500 ms): o espaço abre e a cortina revela o cartão real da esquerda para a direita."""
 
     def __init__(self, row: _CityRow):
         self.row = row
         self.t = 0.0
         self.done = False
-        self.h = row.natural_height()
+        row.card.ensurePolished()
+        if row.card.layout() is not None:
+            row.card.layout().activate()
+        self.card_h = max(1, row.card.sizeHint().height())
+        self.h = self.card_h + ROW_GAP
+        # Trava a altura interna do cartão no tamanho real para o texto nunca esmagar enquanto a linha abre
+        row.card.setFixedHeight(self.card_h)
+        row.card.setMask(QRegion(0, 0, 1, self.card_h))
         row.lock_height(0)
-        self.opacity = QGraphicsOpacityEffect(row)
-        self.opacity.setOpacity(0.0)
-        row.setGraphicsEffect(self.opacity)
-        self.blur = QGraphicsBlurEffect(row.card)
-        self.blur.setBlurRadius(RISE_BLUR)
-        row.card.setGraphicsEffect(self.blur)
-        row.layout().setContentsMargins(0, int(RISE_PX), 0, ROW_GAP)
 
     def tick(self, dt: float) -> bool:
         self.t += dt
         row = self.row
-        row.lock_height(self.h * EASE_SMOOTH_OUT(_prog(self.t, 0.0, OPEN_S)))
-        e = EASE_SMOOTH_OUT(_prog(self.t, RISE_DELAY_S, RISE_S))
-        self.opacity.setOpacity(e)
-        self.blur.setBlurRadius(RISE_BLUR * (1.0 - e))
-        row.layout().setContentsMargins(0, int(round(RISE_PX * (1.0 - e))), 0, ROW_GAP)
-        if self.t >= max(OPEN_S, RISE_DELAY_S + RISE_S):
+        e = EASE_SMOOTH_OUT(_prog(self.t, 0.0, CURTAIN_S))
+        row.lock_height(self.h * e)
+        w = max(row.card.width(), row._owner.width(), 1)
+        clip_w = max(1, int(round(w * e)))
+        row.card.setMask(QRegion(0, 0, clip_w, self.card_h))
+        if self.t >= CURTAIN_S:
             self.finish()
             return False
         return True
 
     def progress(self) -> float:
-        """Quanto do espaço já abriu, na mesma curva da altura da linha (os vizinhos fecham nesse ritmo)."""
-        return 1.0 if self.done else EASE_SMOOTH_OUT(_prog(self.t, 0.0, OPEN_S))
+        """Quanto do espaço já abriu, na mesma curva da cortina (os vizinhos fecham nesse ritmo)."""
+        return 1.0 if self.done else EASE_SMOOTH_OUT(_prog(self.t, 0.0, CURTAIN_S))
 
     def finish(self):
         self.done = True
         row = self.row
-        row.setGraphicsEffect(None)
-        row.card.setGraphicsEffect(None)
-        row.layout().setContentsMargins(0, 0, 0, ROW_GAP)
+        row.card.clearMask()
+        row.card.setMinimumHeight(0)
+        row.card.setMaximumHeight(QWIDGETSIZE_MAX)
         row.unlock_height()
 
 
@@ -702,9 +680,11 @@ class CityList(QWidget):
         self._theme = theme
         self._rows: list = []          # linhas da lista, na ordem (sem as que estão saindo)
         self._leaving: list = []       # linhas animando a saída (ainda no layout)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
+        self._layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._drag_row: _CityRow | None = None
         self._drag_from = -1
         self._reorder: _Reorder | None = None
@@ -869,6 +849,17 @@ class CityList(QWidget):
                 row.anim = None
         if not alive:
             self._clock.stop()
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(QWIDGETSIZE_MAX)
+        else:
+            # Mantém a altura exata da lista em sincronia com a soma das linhas para que as linhas de cima
+            # nunca sejam esticadas ou comprimidas pelo QVBoxLayout pai durante a abertura/fechamento.
+            total_h = sum(
+                w.minimumHeight() if w.maximumHeight() < QWIDGETSIZE_MAX else w.natural_height()
+                for i in range(self._layout.count())
+                if (w := self._layout.itemAt(i).widget()) is not None
+            )
+            self.setFixedHeight(max(0, total_h))
         # A altura nova da lista sai já neste quadro (senão ela chega uma passada de layout depois dos vizinhos e o
         # cartão dá um dente); depois os vizinhos leem o mesmo progresso.
         self._layout.activate()

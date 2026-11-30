@@ -648,6 +648,34 @@ def _paint_layer(p: QPainter, rect: QRectF, stickers, layer: str, on_amount: flo
         p.restore()
 
 
+def fit_stickers_to_card(stickers, ref_w: float, ref_h: float, w: float, h: float, shrink: bool = True) -> tuple:
+    """
+    Figurinhas de um tema desenhado para um cartão `ref_w` x `ref_h` levadas a um cartão `w` x `h` ("Seguir a
+    borda", mockups/stacked-cover-free-resize.html): só o deslocamento AO LONGO da borda da âncora acompanha o
+    tamanho dela (159 px da esquerda num cartão com metade da largura vira ~80), o que sai da borda fica igual, e em
+    cartões menores elas encolhem um pouco (`shrink`, no mínimo 72%). Nada estica. No tamanho de referência devolve
+    as mesmas figurinhas.
+    """
+    if not stickers or ref_w <= 0 or ref_h <= 0:
+        return tuple(stickers or ())
+    if abs(w - ref_w) < 0.01 and abs(h - ref_h) < 0.01:
+        return tuple(stickers)
+    from dataclasses import replace
+    rx = max(0.45, min(1.8, w / ref_w))
+    ry = max(0.45, min(1.8, h / ref_h))
+    sz = max(0.72, min(1.0, math.sqrt(min(w / ref_w, h / ref_h)))) if shrink else 1.0
+    out = []
+    for st in stickers:
+        ax, ay = ANCHORS[st.anchor]
+        x, y = st.x, st.y
+        if ay in (0.0, 1.0) and (ax != 0.5 or abs(x) > abs(y)):
+            x *= rx   # borda de cima/baixo: o deslocamento lateral corre ao longo dela
+        if ax in (0.0, 1.0) and (abs(y) >= abs(st.x) or ay == 0.5):
+            y *= ry   # borda esquerda/direita: o vertical corre ao longo dela
+        out.append(replace(st, x=x, y=y, width=st.width * sz, height=st.height * sz))
+    return tuple(out)
+
+
 def paint_stickers(p: QPainter, rect: QRectF, stickers, above: bool, on_amount: float | None = None, fx=None):
     """
     Camadas "above" (por cima do conteúdo; above=True) ou "below" (entre o fundo e o conteúdo).

@@ -76,7 +76,15 @@ class CrispIconsMixin:
         painter.scale(1.0 / dpr, 1.0 / dpr)           # daqui em diante 1 unidade = 1 pixel de dispositivo
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        if active:
+        light_mode = bool(getattr(self, "_idle_light_mode", lambda: False)())
+        if light_mode:
+            if active:
+                chip, fg = QColor(31, 30, 29, 232), QColor("#FFFFFF")
+            elif hovered:
+                chip, fg = QColor(31, 30, 29, 24), QColor("#1F1E1D")
+            else:
+                chip, fg = None, QColor(31, 30, 29, 205)
+        elif active:
             chip, fg = QColor(ACCENT), QColor(ON_ACCENT)
         elif hovered:
             chip, fg = QColor(255, 255, 255, 44), QColor(255, 255, 255)

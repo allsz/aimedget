@@ -160,6 +160,25 @@ class ConfigManager:
             music_cfg["scale"] = None
         self._save()
 
+    def get_music_card_shape(self, key: str = "card_shape") -> Optional[Tuple[float, float]]:
+        """
+        Formato livre do cartão em unidades do desenho. `card_shape`: Vinil, Capa Completa e Ecos (960x540 = o 16:9
+        de sempre); `card_shape_stacked`: Capa Empilhada (980x480 de sempre).
+        """
+        val = self._data.get("music_widget", {}).get(key)
+        if isinstance(val, (list, tuple)) and len(val) >= 2:
+            try:
+                return float(val[0]), float(val[1])
+            except (ValueError, TypeError):
+                return None
+        return None
+
+    def set_music_card_shape(self, shape: Optional[Tuple[float, float]], key: str = "card_shape"):
+        """Grava o formato livre do cartão (None volta ao formato de sempre da skin)."""
+        music_cfg = self._data.setdefault("music_widget", {})
+        music_cfg[key] = None if shape is None else [round(float(shape[0]), 1), round(float(shape[1]), 1)]
+        self._save()
+
     def is_music_scale_auto(self) -> bool:
         """Indica se a escala do Music Widget está no modo de detecção automática."""
         return self.get_music_scale() is None

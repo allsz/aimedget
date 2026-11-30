@@ -775,7 +775,19 @@ class HubServiceBridge(QObject):
                 _fade_card(self.weather_controller.skin)
                 self.weather_controller.skin.update()
         from app.core.nothing_theme import invalidate_live_hub_theme
-        invalidate_live_hub_theme()   # depois das fotos: os próximos quadros já pintam com a aparência nova
+        from app.widgets.music.skins.idle_backdrop import invalidate_idle_backdrop_cache
+        music_skin = self.music_controller.skin if getattr(self, "music_controller", None) else None
+        music_uses_idle = music_skin is not None and bool(getattr(music_skin, "_uses_idle_backdrop", lambda: False)())
+        if music_uses_idle and music_skin.isVisible() and mode_changed:
+            with mode_crossfade(music_skin):
+                invalidate_live_hub_theme()
+                invalidate_idle_backdrop_cache()
+                music_skin.update()
+        else:
+            invalidate_live_hub_theme()   # depois das fotos: os próximos quadros já pintam com a aparência nova
+            invalidate_idle_backdrop_cache()
+            if music_uses_idle:
+                music_skin.update()
         if hasattr(self, "storage_controller") and self.storage_controller:
             from app.widgets.storage.storage_card import invalidate_card_theme as invalidate_storage_theme
             _fade_card(self.storage_controller.skin)

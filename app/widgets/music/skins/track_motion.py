@@ -196,6 +196,21 @@ class TrackMotionMixin:
         self._media_synced = True
         if first or not self._motion_allowed():
             self._motion.cancel()     # primeira sincronização (troca de skin, abertura) e sem animações: na hora
+            if getattr(self, "_idle_trans_active", False):
+                self._idle_trans_p = getattr(self, "_idle_trans_target", 1.0)
+                self._idle_trans_active = False
+            return
+        if getattr(self, "USES_APP_IDLE_BACKDROP", False) and getattr(self, "_idle_trans_active", False):
+            # Transição Idle ↔ Capa usa a Onda de Origem + Hide & Reveal (evita anéis cinza/salto do TrackMotion)
+            if self._idle_trans_target == 0.0:
+                self._idle_exit_title = pre.title
+                self._idle_exit_artist = pre.artist
+                if pre.covers and not getattr(self, "_idle_exit_covers", None):
+                    self._idle_exit_covers = dict(pre.covers)
+                if pre.palette is not None:
+                    self._idle_exit_palette = pre.palette
+            self._motion.cancel()
+            self.update()
             return
         if track_changed:
             self._motion.hold(pre, now, self._take_direction(now), self.track_effect)
@@ -231,6 +246,23 @@ class TrackMotionMixin:
         """Título e artista: o antigo sai subindo, o novo entra de baixo. Mesmo texto (só a capa mudou) fica parado."""
         cur = (self.shown_title(), self.shown_artist())
         lines = (self._draw_title_line, self._draw_artist_line)
+        if getattr(self, "_idle_trans_active", False):
+            _p, text_alpha, text_dy, show_cover, _dark = self._idle_wave_state()
+            if text_alpha <= 0.004:
+                return
+            if show_cover:
+                if getattr(self, "_idle_trans_target", 1.0) == 0.0 and getattr(self, "_idle_exit_title", ""):
+                    texts = (self._idle_exit_title, self._idle_exit_artist)
+                else:
+                    texts = cur
+            else:
+                if getattr(self, "_idle_trans_target", 0.0) == 1.0:
+                    texts = ("Nenhuma mídia ativa", "O que vamos ouvir hoje?")
+                else:
+                    texts = cur
+            for draw, text in zip(lines, texts):
+                draw(painter, text, text_alpha, text_dy)
+            return
         m = self._motion
         if not m.busy:
             for draw, text in zip(lines, cur):

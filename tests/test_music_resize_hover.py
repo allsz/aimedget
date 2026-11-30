@@ -3,7 +3,7 @@
 import unittest
 
 from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QEnterEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from app.widgets.music.skins.capa_empilhada_skin import CapaEmpilhadaSkin
@@ -53,3 +53,21 @@ class ResizeHoverCursorTests(unittest.TestCase):
                 _move_mouse(skin, empty_pos)
                 self.assertFalse(skin._resize_hovered)
                 self.assertEqual(skin.cursor().shape(), Qt.CursorShape.ArrowCursor)
+
+    def test_cursor_updates_on_enter_event_directly_over_resize_grip(self):
+        for cls in SKINS:
+            with self.subTest(skin=cls.__name__):
+                skin = _make(cls)
+                grip_rect = skin.get_resize_grip_rect()
+                grip_pos = QPointF(grip_rect.center())
+                enter = QEnterEvent(grip_pos, grip_pos, grip_pos)
+                skin.enterEvent(enter)
+                self.assertTrue(skin._hovered)
+                self.assertTrue(skin._resize_hovered)
+                self.assertEqual(skin.cursor().shape(), Qt.CursorShape.SizeFDiagCursor)
+
+                # Also verify the dots' top-left margin is covered by the resize grip rect
+                margin = skin.get_resize_grip_margin()
+                card = skin.card_rect()
+                dots_top_left = QPointF(card.right() - margin - 5.6, card.bottom() - margin - 5.6)
+                self.assertTrue(skin.is_in_resize_grip(dots_top_left))

@@ -1,6 +1,6 @@
 import time
 from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, Signal
-from PySide6.QtGui import QImage, QPixmap, QAction, QIcon, QPainter, QPen, QColor, QBrush
+from PySide6.QtGui import QImage, QPixmap, QAction, QIcon, QPainter, QPen, QColor, QBrush, QCursor
 from PySide6.QtWidgets import QWidget, QMenu
 from app.core.typography import init_app_font
 from app.core.anchor_manager import anchor_bar_items, anchor_manager
@@ -21,6 +21,7 @@ from app.core.colorimetry import (
 )
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
+from app.widgets.music.skins.free_layout import SNAP_PX, LayoutMotion, clamp_shape
 
 
 class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
@@ -59,9 +60,137 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     MIN_SAFE_SCALE: float = 0.35  # ~70% do baseline 0.50 (tamanho seguro e legível)
     MAX_SAFE_SCALE: float = 0.80  # ~160% do baseline 0.50 (proporção segura sem estourar limites)
     CARD_RADIUS: float = 44.0
+    USES_APP_IDLE_BACKDROP: bool = False  # True em Vinyl, Full Cover e Ripple (Capa Empilhada tem paleta própria)
     # Resolução da barra de progresso: mais fina que a barra em qualquer escala (movimento subpixel continua suave),
     # mas tocando só se redesenha quando a barra ou o tempo exibido muda, não 60x/s.
     PLAYHEAD_STEPS: int = 2000
+
+    IDLE_WAVE_DURATION_S: float = 0.52
+
+    def _uses_idle_backdrop(self) -> bool:
+        """True quando a skin usa o fundo ocioso reativo ao tema do app (sem capa de álbum)."""
+        return self.USES_APP_IDLE_BACKDROP and (self.album_pixmap is None or self.album_pixmap.isNull())
+
+    @staticmethod
+    def _ease_in_out_cubic(t: float) -> float:
+        t = max(0.0, min(1.0, t))
+        return 4.0 * t * t * t if t < 0.5 else 1.0 - ((-2.0 * t + 2.0) ** 3) / 2.0
+
+    @staticmethod
+    def _ease_out_cubic(t: float) -> float:
+        t = max(0.0, min(1.0, t))
+        return 1.0 - (1.0 - t) ** 3
+
+    def _idle_wave_state(self) -> tuple[float, float, float, bool, bool]:
+        """
+        Estado unificado da onda Idle ↔ Capa (Play-Button / Disc-Center Origin Wave + Hide & Reveal):
+        retorna `(p, text_alpha, text_dy, show_cover_content, use_dark_ink)`.
+        `p=0.0` é ocioso puro; `p=1.0` é capa completa.
+        """
+        if not self.USES_APP_IDLE_BACKDROP:
+            return (1.0, 1.0, 0.0, True, False)
+        from app.widgets.music.skins.idle_backdrop import current_idle_hub
+        is_light = not current_idle_hub().is_dark
+        if not getattr(self, "_idle_trans_active", False):
+            if self._uses_idle_backdrop():
+                return (0.0, 1.0, 0.0, False, is_light)
+            return (1.0, 1.0, 0.0, True, False)
+
+        p = max(0.0, min(1.0, getattr(self, "_idle_trans_p", 0.0)))
+        if p < 0.34:
+            k = self._ease_out_cubic(p / 0.34)
+            return (p, 1.0 - k, -10.0 * k, False, is_light)
+        if p < 0.48:
+            return (p, 0.0, 0.0, True, False)
+        k = self._ease_out_cubic((p - 0.48) / 0.52)
+        return (p, k, 12.0 * (1.0 - k), True, False)
+
+    def _idle_light_mode(self) -> bool:
+        """True quando texto/controles devem usar tinta escura (só na metade ociosa em tema Claro)."""
+        return self._idle_wave_state()[4]
+
+    def _idle_play_button_t(self) -> float:
+        """Progresso suavizado [0=ocioso âmbar, 1=capa branco] para o botão Play/Pause."""
+        return self._ease_in_out_cubic(self._idle_wave_state()[0])
+
+    @classmethod
+    def _clip_origin_wave(cls, painter: QPainter, origin: QPointF, max_radius: float, p: float) -> None:
+        """Recorta o painter em um círculo expandindo a partir de `origin`."""
+        from PySide6.QtGui import QPainterPath
+        r = max(0.5, max_radius * cls._ease_in_out_cubic(p))
+        path = QPainterPath()
+        path.addEllipse(origin, r, r)
+        painter.setClipPath(path, Qt.ClipOperation.IntersectClip)
+
+    def _idle_drift_tick(self, now: float) -> bool:
+        """Avança a órbita lenta dos orbes ociosos a 20 FPS enquanto pausado/sem capa."""
+        if self.is_playing or not self._uses_idle_backdrop() or not animations_enabled():
+            return False
+        from app.widgets.music.skins.idle_backdrop import IDLE_DRIFT_INTERVAL
+        last = getattr(self, "_last_idle_drift_at", 0.0)
+        if last == 0.0:
+            self._last_idle_drift_at = now
+            return False
+        elapsed = now - last
+        if elapsed < IDLE_DRIFT_INTERVAL:
+            return False
+        self._last_idle_drift_at = now
+        self._idle_phase_sec = getattr(self, "_idle_phase_sec", 0.0) + min(elapsed, 0.25)
+        return True
+
+    def _on_cover_transition(self, had_cover: bool, has_cover: bool, exit_covers: dict | None = None) -> None:
+        """Dispara a onda direta Idle ↔ Capa (sem jamais passar pelo azul legado)."""
+        if not self.USES_APP_IDLE_BACKDROP:
+            return
+        # Fora da tela (ex.: a skin nova montada numa troca de skin, que recebe a capa antes de aparecer) não há onda:
+        # ela entraria já visível, com os botões ainda no estilo ocioso (claros) por meio segundo
+        live = animations_enabled() and self.isVisible()
+        if not had_cover and has_cover:
+            self.current_palette = self.target_palette
+            self._idle_trans_target = 1.0
+            if live:
+                self._idle_trans_p = min(getattr(self, "_idle_trans_p", 0.0), 0.99)
+                self._idle_trans_active = True
+            else:
+                self._idle_trans_p = 1.0
+                self._idle_trans_active = False
+        elif had_cover and not has_cover:
+            self._idle_exit_palette = self.current_palette
+            if exit_covers:
+                self._idle_exit_covers = dict(exit_covers)
+            self._idle_trans_target = 0.0
+            if live:
+                self._idle_trans_p = max(getattr(self, "_idle_trans_p", 1.0), 0.01)
+                self._idle_trans_active = True
+            else:
+                self._idle_trans_p = 0.0
+                self._idle_trans_active = False
+                self._idle_exit_covers = {}
+
+    def _idle_blend_tick(self, dt: float) -> bool:
+        """Avança a onda Idle ↔ Capa (520 ms) em passos determinísticos de `dt`."""
+        if not self.USES_APP_IDLE_BACKDROP or not getattr(self, "_idle_trans_active", False):
+            return False
+        target = getattr(self, "_idle_trans_target", 0.0 if self._uses_idle_backdrop() else 1.0)
+        if not animations_enabled():
+            self._idle_trans_p = target
+            self._idle_trans_active = False
+            if target == 0.0:
+                self._idle_exit_covers = {}
+            return True
+        step = max(0.001, dt / self.IDLE_WAVE_DURATION_S)
+        cur = getattr(self, "_idle_trans_p", target)
+        if target > cur:
+            cur = min(target, cur + step)
+        else:
+            cur = max(target, cur - step)
+        self._idle_trans_p = cur
+        if abs(cur - target) <= 0.001:
+            self._idle_trans_p = target
+            self._idle_trans_active = False
+            if target == 0.0:
+                self._idle_exit_covers = {}
+        return True
 
     def _sync_playback_position(self, pos: float, dur: float, track_changed: bool, now: float) -> bool:
         """
@@ -102,6 +231,21 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         if self._track_motion_tick(now):   # troca de faixa animada (track_motion.py)
             needs_update = True
 
+        if self._idle_drift_tick(now):
+            needs_update = True
+
+        if self._idle_blend_tick(dt):
+            needs_update = True
+
+        if self._layout_tick():   # peças ainda deslizando para a faixa nova do formato livre
+            needs_update = True
+
+        if self._transport_tick(dt):   # aleatório/repetir aparecendo ou sumindo
+            needs_update = True
+
+        if self._bar_hover_tick(now):   # transição da barra de progresso no hover
+            needs_update = True
+
         self.soundwave.update(dt, self.is_playing)
         if self.provider == "generic" and self.is_playing:
             needs_update = True
@@ -119,6 +263,10 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         """Skins com troca de faixa animada (TrackMotionMixin) sobrescrevem; True pede um quadro."""
         return False
 
+    def _bar_hover_tick(self, now: float) -> bool:
+        """Skins com barra animada no hover (FreeCoverMixin) sobrescrevem; True pede um quadro."""
+        return False
+
     def _playhead_moved(self) -> bool:
         """True se o segundo exibido ou a posição da barra mudou desde o último quadro pedido por ela."""
         dur = float(getattr(self, "duration", 0.0) or 0.0)
@@ -129,11 +277,21 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._playhead_key = key
         return True
 
+    # Formato livre (free_layout.py): Vinil, Capa Completa e Ecos ligam. A Capa Empilhada segue proporcional.
+    FREE_SHAPE: bool = False
+    SHAPE_KEY: str = "card_shape"   # onde o formato é gravado (a Capa Empilhada tem o dela)
+
     def __init__(self, base_width: int, base_height: int, scale: float | None = None):
         super().__init__()
         init_app_font()
+        self.default_shape = (float(base_width), float(base_height))
         self.canvas_w = base_width
         self.canvas_h = base_height
+        if self.FREE_SHAPE:
+            saved = config_manager.get_music_card_shape(self.SHAPE_KEY)
+            self.canvas_w, self.canvas_h = self._fit_shape(*(saved or self.default_shape))
+        self._layout_motion = LayoutMotion()
+        self._shape_anim = None
         self.scale = scale if scale is not None else config_manager.get_effective_music_scale()
         # Margem transparente (px, nos 4 lados) em volta do cartão: a folga fixa do brilho de ancorado e, em skins com
         # figurinhas que passam da borda, o que elas pedirem a mais (ver _effective_art_margin)
@@ -171,6 +329,16 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         # Estado de Colorimetria Dinâmica (Passo 4)
         self.current_palette: ThemePalette = get_default_palette()
         self.target_palette: ThemePalette = get_default_palette()
+        self._idle_phase_sec: float = 0.0
+        self._last_idle_drift_at: float = 0.0
+        self._idle_trans_p: float = 0.0 if self.USES_APP_IDLE_BACKDROP else 1.0
+        self._idle_trans_target: float = self._idle_trans_p
+        self._idle_trans_active: bool = False
+        self._idle_exit_covers: dict = {}
+        self._idle_exit_palette: ThemePalette | None = None
+        self._idle_exit_title: str = ""
+        self._idle_exit_artist: str = ""
+        self._idle_exit_provider: str = "generic"
 
     # Faixa nova que segue "sem capa" por este tempo volta à capa padrão (antes disso, segura a anterior: evita piscar
     # o padrão nas trocas normais, em que a capa nova chega logo)
@@ -206,15 +374,20 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             self._last_thumb_bytes = thumb_bytes
             img = QImage.fromData(thumb_bytes)
             if not img.isNull():
+                had_cover = self.album_pixmap is not None and not self.album_pixmap.isNull()
                 self.album_pixmap = QPixmap.fromImage(img)
                 self.target_palette = extract_palette_from_image(img)
+                self._on_cover_transition(had_cover, True)
                 self._note_cover_for_track()
                 return True
         elif not thumb_bytes and self._default_cover_due():
             if self._last_thumb_bytes:
+                had_cover = self.album_pixmap is not None and not self.album_pixmap.isNull()
+                self._idle_exit_provider = self.provider
                 self._last_thumb_bytes = b""
                 self.album_pixmap = None
                 self.target_palette = get_default_palette()
+                self._on_cover_transition(had_cover, False)
                 return True
         return False
 
@@ -526,14 +699,179 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._scale_animator.start(self.scale, target)
 
     def is_scale_animating(self) -> bool:
+        """O tamanho do cartão ainda anda (a escala ou o formato livre): o alinhador da ancoragem espera."""
         anim = getattr(self, "_scale_animator", None)
-        return anim is not None and anim.is_active()
+        return (anim is not None and anim.is_active()) or self.is_shape_animating()
 
     def stop_scale_animation(self):
         """Interrompe a animação de tamanho onde está (o usuário assumiu o controle)."""
         anim = getattr(self, "_scale_animator", None)
         if anim is not None:
             anim.stop()
+        if self._shape_anim is not None:
+            self._shape_anim.stop()
+
+    # --- Formato livre do cartão (Vinil, Capa Completa, Ecos; ver free_layout.py) ---
+
+    def _fit_shape(self, w: float, h: float) -> tuple[float, float]:
+        """Limites do formato desta skin. O Vinil sobrescreve (disco ao lado do texto precisa de largura)."""
+        return clamp_shape(w, h)
+
+    def card_shape(self) -> tuple[float, float]:
+        """Largura e altura do cartão no desenho (960x540 = o 16:9 de antes)."""
+        return float(self.canvas_w), float(self.canvas_h)
+
+    def set_card_shape(self, w: float, h: float, save: bool = False):
+        """Aplica o formato na hora: janela, áreas de clique e vizinhos ancorados acompanham."""
+        if not self.FREE_SHAPE:
+            return
+        w, h = self._fit_shape(w, h)
+        if abs(w - self.canvas_w) < 0.01 and abs(h - self.canvas_h) < 0.01:
+            if save:
+                config_manager.set_music_card_shape((w, h), self.SHAPE_KEY)
+            return
+        self.canvas_w, self.canvas_h = w, h
+        old_margin = self.art_margin
+        self.art_margin = self._effective_art_margin()
+        if self.art_margin != old_margin:
+            self._resize_window_keeping_card(old_margin)
+        else:
+            self.setFixedSize(*self._window_size())
+        self._update_hitboxes()
+        if save:
+            config_manager.set_music_card_shape((w, h), self.SHAPE_KEY)
+        if self.isVisible():
+            anchor_manager().member_resized(self)
+        self.update()
+
+    def is_shape_animating(self) -> bool:
+        return self._shape_anim is not None and self._shape_anim.is_active()
+
+    def animate_shape_to(self, w: float, h: float, save: bool = True):
+        """Leva o formato até (w, h) com a mola de tamanho. Sem animações do Windows ou oculto, vale na hora."""
+        if not self.FREE_SHAPE:
+            return
+        w, h = self._fit_shape(w, h)
+        if save:
+            config_manager.set_music_card_shape((w, h), self.SHAPE_KEY)   # grava já; os quadros do meio não regravam
+        w0, h0 = self.card_shape()
+        if not animations_enabled() or not self.isVisible() or (abs(w - w0) < 1.0 and abs(h - h0) < 1.0):
+            if self._shape_anim is not None:
+                self._shape_anim.stop()
+            self.set_card_shape(w, h)
+            return
+        if self._shape_anim is not None and self._shape_anim.is_active():
+            self._shape_anim.stop()
+        self._shape_from, self._shape_to = (w0, h0), (w, h)
+        if self._shape_anim is None:
+            def apply(t: float):
+                (a, b), (c, d) = self._shape_from, self._shape_to
+                self.set_card_shape(a + (c - a) * t, b + (d - b) * t)
+            self._shape_anim = ScaleAnimator(self, apply, tolerance=0.0008)
+        self._shape_anim.start(0.0, 1.0)
+
+    def match_card_size(self, target_w: float | None = None, target_h: float | None = None, animate: bool = False):
+        """
+        "Igualar tamanho" da ancoragem: com formato livre muda só a largura OU a altura (em px de tela, o cartão do
+        vizinho), sem mexer no tamanho do texto. Skins sem formato livre seguem igualando pela escala.
+        """
+        if target_w is None and target_h is None:
+            return
+        if not self.FREE_SHAPE:
+            base = float(self.canvas_w) if target_w is not None else float(self.canvas_h)
+            scale = float(target_w if target_w is not None else target_h) / base
+            if animate:
+                self.animate_scale_to(scale, save_preference=True)
+            else:
+                self.set_scale(scale, save_preference=True)
+            return
+        s = float(self.scale) or 1.0
+        w, h = self.card_shape()
+        if target_w is not None:
+            w = float(target_w) / s
+        if target_h is not None:
+            h = float(target_h) / s
+        if animate:
+            self.animate_shape_to(w, h)
+        else:
+            self.set_card_shape(w, h, save=True)
+
+    def _neighbor_card_sizes(self) -> list[tuple[float, float]]:
+        """Largura e altura (px de tela) dos outros widgets visíveis: o canto gruda nelas ao redimensionar."""
+        from app.core.anchor_manager import KNOWN_KEYS, card_rect
+        mgr = anchor_manager()
+        out = []
+        for k in KNOWN_KEYS:
+            w = mgr.window(k)
+            if w is None or w is self or not w.isVisible():
+                continue
+            r = card_rect(w)
+            out.append((float(r.r - r.l), float(r.b - r.t)))
+        return out
+
+    def _snapped_shape(self, w_px: float, h_px: float) -> tuple[float, float]:
+        """O canto livre gruda (a `SNAP_PX` px) na largura/altura dos vizinhos e no 16:9 de sempre."""
+        sizes = self._neighbor_card_sizes()
+        snapped_w = snapped_h = False
+        for ow, oh in sizes:
+            if not snapped_w and abs(w_px - ow) <= SNAP_PX:
+                w_px, snapped_w = ow, True
+            if not snapped_h and abs(h_px - oh) <= SNAP_PX:
+                h_px, snapped_h = oh, True
+        if not snapped_w and not snapped_h:
+            dw, dh = self.default_shape
+            if abs(h_px - w_px * dh / dw) <= SNAP_PX:
+                h_px = w_px * dh / dw
+        return w_px, h_px
+
+    # --- Aleatório / repetir só quando o player aceita ---
+
+    can_shuffle: bool = True
+    can_repeat: bool = True
+
+    def set_transport_caps(self, shuffle: bool, repeat: bool):
+        """
+        O player atual aceita mudar aleatório e repetir? Botão que não faz nada é pior que nenhum botão: sem suporte
+        (ex.: YouTube Music no navegador) eles somem com fade, e voltam quando um player que aceita assume.
+        """
+        shuffle, repeat = bool(shuffle), bool(repeat)
+        if (shuffle, repeat) == (self.can_shuffle, self.can_repeat):
+            return
+        self.can_shuffle, self.can_repeat = shuffle, repeat
+        if not (animations_enabled() and self.isVisible()):
+            self._transport_alpha = {"shuffle": float(shuffle), "repeat": float(repeat)}
+        if getattr(self, "hovered_btn", None) in ("shuffle", "repeat"):
+            self.hovered_btn = None
+        self._update_hitboxes()
+        self.update()
+
+    def transport_alpha(self, key: str) -> float:
+        """Opacidade do botão aleatório/repetir (some/aparece em ~250 ms quando o suporte do player muda)."""
+        return getattr(self, "_transport_alpha", {}).get(key, 1.0)
+
+    def _transport_tick(self, dt: float) -> bool:
+        alphas = getattr(self, "_transport_alpha", None)
+        if alphas is None:
+            alphas = self._transport_alpha = {"shuffle": 1.0, "repeat": 1.0}
+        changed = False
+        for key, on in (("shuffle", self.can_shuffle), ("repeat", self.can_repeat)):
+            want = 1.0 if on else 0.0
+            cur = alphas[key]
+            if cur == want:
+                continue
+            if not animations_enabled():
+                cur = want
+            else:
+                cur += (want - cur) * min(1.0, dt * 14.0)
+                if abs(cur - want) < 0.01:
+                    cur = want
+            alphas[key] = cur
+            changed = True
+        return changed
+
+    def _layout_tick(self) -> bool:
+        """True enquanto peças do layout livre ainda deslizam/aparecem depois de uma troca de faixa de tamanho."""
+        return self.FREE_SHAPE and self._layout_motion.busy()
 
     def get_resize_grip_margin(self) -> float:
         """
@@ -549,7 +887,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     def get_resize_grip_rect(self) -> QRectF:
         """Retorna a área de clique interativa para redimensionamento no canto inferior direito."""
         margin = self.get_resize_grip_margin()
-        grip_size = max(28.0, margin + 10.0)
+        grip_size = max(28.0, margin + 16.0)
         card = self.card_rect()
         return QRectF(card.right() - grip_size, card.bottom() - grip_size, grip_size, grip_size)
 
@@ -613,13 +951,23 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
                 self._is_resizing = True
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_scale = self.scale
+                self._resize_start_shape = self.card_shape()
                 return True
         return False
 
     def handle_resize_move(self, event) -> bool:
-        """Atualiza a escala de forma suave e proporcional ao mover o mouse durante resize."""
+        """
+        Canto arrastado. Formato livre: largura e altura seguem o ponteiro, cada uma por si (o texto não muda de
+        tamanho), e grudam no tamanho dos vizinhos e no 16:9. Sem formato livre: escala proporcional, como antes.
+        """
         if self._is_resizing and (event.buttons() & Qt.MouseButton.LeftButton):
             delta = event.globalPosition().toPoint() - self._resize_start_pos
+            if self.FREE_SHAPE:
+                s = float(self.scale) or 1.0
+                w0, h0 = self._resize_start_shape
+                w_px, h_px = self._snapped_shape(w0 * s + delta.x(), h0 * s + delta.y())
+                self.set_card_shape(w_px / s, h_px / s)
+                return True
             delta_scale = (delta.x() / self.canvas_w + delta.y() / self.canvas_h) / 2.0
             new_scale = max(self.MIN_SAFE_SCALE, min(self.MAX_SAFE_SCALE, self._resize_start_scale + delta_scale))
             self.set_scale(new_scale, save_preference=False)
@@ -647,6 +995,10 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         """Finaliza o redimensionamento e persiste a escala customizada."""
         if event.button() == Qt.MouseButton.LeftButton and self._is_resizing:
             self._is_resizing = False
+            if self.FREE_SHAPE:
+                config_manager.set_music_card_shape(self.card_shape(), self.SHAPE_KEY)
+                self.update()
+                return True
             config_manager.set_music_scale(round(self.scale, 4))
             self.scale_changed.emit(self.scale)
             self.update()
@@ -670,8 +1022,11 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         timer = getattr(self, "timer", None)
         if timer is not None:
             timer.stop()
-        if self.is_scale_animating():   # oculto não anima: assenta no tamanho final
-            self._scale_animator.finish()
+        anim = getattr(self, "_scale_animator", None)
+        if anim is not None and anim.is_active():   # oculto não anima: assenta no tamanho final
+            anim.finish()
+        if self.is_shape_animating():
+            self._shape_anim.finish()
         self._desktop_pin_hidden()
         super().hideEvent(event)
 
@@ -680,12 +1035,16 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
 
     def enterEvent(self, event):
         self._hovered = True
+        pos = event.position() if hasattr(event, "position") else QPointF(self.mapFromGlobal(QCursor.pos()))
+        self.handle_resize_hover(pos)
         self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
         self._resize_hovered = False
+        if getattr(self, "hovered_btn", None) is not None:
+            self.hovered_btn = None
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
         super().leaveEvent(event)
@@ -804,6 +1163,17 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         menu.addAction(act_close)
 
         menu.exec(event.globalPos())
+
+        # Ao fechar o menu de contexto, reavalia o cursor sobre o widget (ex.: se fechou sobre a alça de redimensionamento)
+        local_pos = QPointF(self.mapFromGlobal(QCursor.pos()))
+        self._resize_hovered = False
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if self.rect().contains(local_pos.toPoint()):
+            self._hovered = True
+            self.handle_resize_hover(local_pos)
+        else:
+            self._hovered = False
+        self.update()
 
     # --- Repetição ---
 

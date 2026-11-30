@@ -25,10 +25,18 @@ from app.core.colorimetry import (
 from app.ui_components.soundwave_visualizer import SoundWaveVisualizer
 from app.ui_components.crisp_icons import CrispIconsMixin
 from app.widgets.music.skins.base_skin import BaseMusicSkin
+from app.widgets.music.skins.free_cover_mixin import FreeCoverMixin
+from app.widgets.music.skins.idle_backdrop import (
+    current_idle_hub,
+    idle_backdrop_palette,
+    render_idle_card_border,
+    render_idle_dot_dual_aura,
+)
 from app.widgets.music.skins.track_motion import (
     MORPH, SETTLE, TrackMotionMixin, bump, clamp, ease_in_out, ease_out, smooth, span, spring,
 )
 from app.core.frame_clock import FrameTimer
+from app.core.widget_animator import animations_enabled
 
 # Dimensões nativas do canvas 16:9
 CANVAS_W = 960
@@ -36,7 +44,7 @@ CANVAS_H = 540
 SQUARE_PX = 640   # capa quadrada usada só durante a troca de faixa (os anéis giram/escalam um a um)
 
 
-class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
+class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
     """
     Skin Wide Ripple (inspirada em wide_ripple.html - Circle Cover Widget):
     - 4 círculos concêntricos da capa do álbum expandindo do centro (600px, 810px, 1020px, 1230px no canvas 960x540)
@@ -58,6 +66,8 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
     )
     CARD_RADIUS: float = 42.0
     TRACK_MOTION_SKIN = "ripple"
+    LAYOUT_SKIN = "ripple"     # formato livre (free_layout.py): anéis pelo tamanho do cartão, peças por faixa
+    USES_APP_IDLE_BACKDROP = True
     _fallback_square_pm: QPixmap | None = None
 
     def __init__(self, scale: float | None = None):
@@ -67,6 +77,8 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
         self.svg_next = QSvgRenderer(get_vinyl_asset("icon-next.svg"))
         self.soundwave = SoundWaveVisualizer()
         self._ripple_pixmap: QPixmap | None = None
+        self._ripple_src: QImage | None = None     # capa recortada no quadrado (fonte do fundo em qualquer formato)
+        self._ripple_shape: tuple[int, int] | None = None
         self._ripple_square: QPixmap | None = None
         self._init_track_motion()
 
@@ -95,42 +107,36 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._on_tick)  # iniciado/pausado pela base (show/hide)
 
-    def _update_hitboxes(self):
-        s = self.scale
-        self.rect_main = QRectF((842 - 54) * s, (256 - 54) * s, 108 * s, 108 * s)
-        self.rect_prev = QRectF(42 * s, 420 * s, 56 * s, 56 * s)
-        self.rect_bar_hit = QRectF(132 * s, 424 * s, 486 * s, 48 * s)
-        self.rect_next = QRectF(648 * s, 420 * s, 56 * s, 56 * s)
-        self.rect_shuffle = QRectF(738 * s, 420 * s, 56 * s, 56 * s)
-        self.rect_repeat = QRectF(828 * s, 420 * s, 56 * s, 56 * s)
+    @staticmethod
+    def _square_crop(img: QImage) -> QImage:
+        """Miniatura 16:9 com barras (comum no YouTube) ou capa alta: fica só o quadrado central."""
+        w, h = img.width(), img.height()
+        if w > h * 1.18:
+            return img.copy((w - h) // 2, 0, h, h)
+        if h > w * 1.18:
+            return img.copy(0, (h - w) // 2, w, w)
+        return img
 
     @classmethod
-    def _prepare_crisp_ripple(cls, img: QImage) -> QPixmap:
+    def _prepare_crisp_ripple(cls, img: QImage, shape: tuple[float, float] = (CANVAS_W, CANVAS_H)) -> QPixmap:
         """
-        Gera o fundo de ondas concêntricas (Ripple) em alta definição (960x540)
-        pré-escalando cada anel circular com SmoothTransformation da CPU.
+        Gera o fundo de ondas concêntricas (Ripple) em alta definição no formato `shape` do cartão (960x540 por padrão),
+        pré-escalando cada anel circular com SmoothTransformation da CPU. Os anéis crescem com a diagonal do cartão.
         """
-        w, h = img.width(), img.height()
-        # Se vier miniatura 16:9 com barras laterais (comum no YouTube), recorta o quadrado central
-        if w > h * 1.18:
-            side = h
-            x0 = (w - side) // 2
-            img = img.copy(x0, 0, side, side)
-        elif h > w * 1.18:
-            side = w
-            y0 = (h - side) // 2
-            img = img.copy(0, y0, side, side)
-
-        canvas = QImage(960, 540, QImage.Format.Format_ARGB32_Premultiplied)
+        img = cls._square_crop(img)
+        W, H = max(1, int(round(shape[0]))), max(1, int(round(shape[1])))
+        k = math.hypot(W, H) / math.hypot(CANVAS_W, CANVAS_H)
+        canvas = QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
         canvas.fill(QColor("#0b0b0d"))
 
         p = QPainter(canvas)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-        cx, cy = 480.0, 270.0
+        cx, cy = W / 2.0, H / 2.0
 
-        for diameter, shade_alpha, border_alpha, border_w in cls.RIPPLE_RINGS:
+        for base_d, shade_alpha, border_alpha, border_w in cls.RIPPLE_RINGS:
+            diameter = max(1, int(round(base_d * k)))
             scaled = img.scaled(
                 diameter,
                 diameter,
@@ -151,7 +157,7 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             p.drawImage(ring_rect, scaled, QRectF(sx, sy, diameter, diameter))
 
             if shade_alpha > 0:
-                p.fillRect(QRectF(0, 0, 960, 540), QColor(0, 0, 0, shade_alpha))
+                p.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, shade_alpha))
             p.restore()
 
             # Borda circular translúcida de cada onda
@@ -161,6 +167,13 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
 
         p.end()
         return QPixmap.fromImage(canvas)
+
+    def _shape_key(self) -> tuple[int, int]:
+        return int(round(self.canvas_w)), int(round(self.canvas_h))
+
+    def _shape_live(self) -> bool:
+        """O formato está mudando agora (canto arrastado ou mola): o fundo é desenhado ao vivo, sem refazer o cache."""
+        return self._is_resizing or self.is_shape_animating()
 
     @staticmethod
     def _prepare_square(img: QImage) -> QPixmap:
@@ -173,15 +186,18 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
 
     @classmethod
     def _fallback_square(cls) -> QPixmap:
-        """Sem capa: o fundo adaptativo padrão no lugar dela (feito uma vez)."""
-        if cls._fallback_square_pm is None:
+        """Sem capa: o fundo ocioso Dot-Matrix Dual Aura no lugar dela (em cache por tema/acento)."""
+        hub = current_idle_hub()
+        key = (hub.mode, hub.accent)
+        if getattr(cls, "_fallback_square_key", None) != key or cls._fallback_square_pm is None:
             pm = QPixmap(SQUARE_PX, SQUARE_PX)
             pm.fill(QColor("#0b0b0d"))
             p = QPainter(pm)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            render_adaptive_card_background(p, QRectF(0, 0, SQUARE_PX, SQUARE_PX), get_default_palette())
+            render_idle_dot_dual_aura(p, QRectF(0, 0, SQUARE_PX, SQUARE_PX), hub=hub, animate=False)
             p.end()
             cls._fallback_square_pm = pm
+            cls._fallback_square_key = key
         return cls._fallback_square_pm
 
     def _update_and_cache_cover(self, thumb_bytes: bytes) -> bool:
@@ -189,19 +205,29 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             self._last_thumb_bytes = thumb_bytes
             img = QImage.fromData(thumb_bytes)
             if not img.isNull():
+                had_cover = self.album_pixmap is not None and not self.album_pixmap.isNull()
                 self.album_pixmap = QPixmap.fromImage(img)
-                self._ripple_pixmap = self._prepare_crisp_ripple(img)
+                self._ripple_src = self._square_crop(img)
+                self._ripple_pixmap = self._prepare_crisp_ripple(self._ripple_src, self.card_shape())
+                self._ripple_shape = self._shape_key()
                 self._ripple_square = self._prepare_square(img)
                 self.target_palette = extract_palette_from_image(img)
+                self._on_cover_transition(had_cover, True)
                 self._note_cover_for_track()
                 return True
         elif not thumb_bytes and self._default_cover_due():
             if self._last_thumb_bytes:
+                had_cover = self.album_pixmap is not None and not self.album_pixmap.isNull()
+                exit_covers = {"ripple": self._ripple_pixmap} if self._ripple_pixmap is not None else None
+                self._idle_exit_provider = self.provider
                 self._last_thumb_bytes = b""
                 self.album_pixmap = None
                 self._ripple_pixmap = None
+                self._ripple_src = None
+                self._ripple_shape = None
                 self._ripple_square = None
                 self.target_palette = get_default_palette()
+                self._on_cover_transition(had_cover, False, exit_covers=exit_covers)
                 return True
         return False
 
@@ -264,9 +290,10 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
         diameter, shade_alpha, border_alpha, border_w = self.RIPPLE_RINGS[i]
         r_full = diameter / 2.0
         painter.save()
-        painter.translate(480.0, 270.0)
-        if sc != 1.0:
-            painter.scale(sc, sc)
+        painter.translate(self.canvas_w / 2.0, self.canvas_h / 2.0)   # anéis no centro, crescendo com a diagonal
+        k = sc * self._ring_k()
+        if k != 1.0:
+            painter.scale(k, k)
         path = QPainterPath()
         if shrink is not None:
             path.addEllipse(QPointF(0.0, 0.0), r_full, r_full)
@@ -294,10 +321,14 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             painter.drawEllipse(QPointF(0.0, 0.0), r_full, r_full)
         painter.restore()
 
+    def _ring_k(self) -> float:
+        """Os anéis crescem com a diagonal do cartão (1 no 16:9 de sempre)."""
+        return math.hypot(self.canvas_w, self.canvas_h) / math.hypot(CANVAS_W, CANVAS_H)
+
     def _draw_wavefront(self, painter: QPainter, radius: float, sc: float, alpha: float):
         painter.save()
-        painter.translate(480.0, 270.0)
-        painter.scale(sc, sc)
+        painter.translate(self.canvas_w / 2.0, self.canvas_h / 2.0)
+        painter.scale(sc * self._ring_k(), sc * self._ring_k())
         painter.setPen(QPen(QColor(255, 255, 255, int(255 * alpha)), 3.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(QPointF(0.0, 0.0), max(0.1, radius), max(0.1, radius))
@@ -348,49 +379,98 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
                 self._draw_ring(painter, old, i, sc=sc, rot=rot)
                 self._draw_ring(painter, new, i, sc=sc, rot=rot, alpha=sw, border=False)
 
-    def _draw_ripple_background(self, painter: QPainter, card_rect: QRectF):
-        """
-        Renderiza os 4 círculos concêntricos (Ripple) e aplica o gradiente escuro inferior
-        fiel ao wide_ripple.html: linear-gradient(to top, rgba(0,0,0,.85) 0%, rgba(0,0,0,.35) 38%, transparent 60%).
-        """
-        if self._motion.busy:
-            self._draw_motion_rings(painter, card_rect)
-        elif self._ripple_pixmap is not None and not self._ripple_pixmap.isNull():
-            painter.drawPixmap(
-                card_rect,
-                self._ripple_pixmap,
-                QRectF(0, 0, self._ripple_pixmap.width(), self._ripple_pixmap.height()),
-            )
-        else:
-            # Fallback com paleta adaptativa + anéis concêntricos estilizados quando não há capa
-            render_adaptive_card_background(painter, card_rect, self.current_palette)
-            cx, cy = card_rect.center().x(), card_rect.center().y()
-            for diameter, shade_alpha, border_alpha, border_w in self.RIPPLE_RINGS:
-                ring_rect = QRectF(cx - diameter / 2.0, cy - diameter / 2.0, diameter, diameter)
-                if shade_alpha > 0:
-                    painter.setPen(Qt.PenStyle.NoPen)
-                    painter.setBrush(QColor(0, 0, 0, int(shade_alpha * 0.45)))
-                    painter.drawEllipse(ring_rect)
-                painter.setPen(QPen(QColor(255, 255, 255, border_alpha), border_w))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(ring_rect)
-
-        # Vinheta lateral esquerda suave para leitura perfeita do título sobre o círculo central
-        c_dark = QColor(0, 0, 0, 115)
-        c_trans = QColor(0, 0, 0, 0)
-        left_grad = QLinearGradient(0.0, 0.0, 420.0, 0.0)
-        left_grad.setColorAt(0.0, c_dark)
-        left_grad.setColorAt(1.0, c_trans)
+    def _paint_ripple_vignettes(self, painter: QPainter, card_rect: QRectF):
+        """Vinhetas esquerda e inferior unificadas à camada da capa (nunca saltam separadas)."""
+        left_grad = QLinearGradient(0.0, 0.0, self._cur_layout.vals["left_grad"], 0.0)
+        left_grad.setColorAt(0.0, QColor(0, 0, 0, 115))
+        left_grad.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.fillRect(card_rect, left_grad)
 
-        # Gradiente vertical inferior idêntico ao wide_ripple.html:
-        # linear-gradient(to top, rgba(0,0,0,.85) 0%, rgba(0,0,0,.35) 38%, transparent 60%)
         bot_grad = QLinearGradient(0.0, card_rect.height(), 0.0, 0.0)
         bot_grad.setColorAt(0.00, QColor(0, 0, 0, 217))
         bot_grad.setColorAt(0.38, QColor(0, 0, 0, 89))
         bot_grad.setColorAt(0.60, QColor(0, 0, 0, 0))
         bot_grad.setColorAt(1.00, QColor(0, 0, 0, 0))
         painter.fillRect(card_rect, bot_grad)
+
+    def _paint_ripple_cover_layer(self, painter: QPainter, card_rect: QRectF, cover_pm: QPixmap | None):
+        if self._ripple_shape != self._shape_key() and not self._shape_live() and self._ripple_src is not None:
+            self._ripple_pixmap = self._prepare_crisp_ripple(self._ripple_src, self.card_shape())
+            self._ripple_shape = self._shape_key()
+            cover_pm = self._ripple_pixmap
+        if cover_pm is not None and not cover_pm.isNull() and (
+            self._ripple_shape == self._shape_key() or self._ripple_src is None
+        ):
+            painter.drawPixmap(card_rect, cover_pm, QRectF(0, 0, cover_pm.width(), cover_pm.height()))
+        else:
+            painter.fillRect(card_rect, QColor("#0b0b0d"))
+            square = self._ripple_square or self._fallback_square()
+            for i in range(len(self.RIPPLE_RINGS)):
+                self._draw_ring(painter, square, i)
+        self._paint_ripple_vignettes(painter, card_rect)
+
+    def _draw_ripple_background(self, painter: QPainter, card_rect: QRectF):
+        """
+        Renderiza os 4 círculos concêntricos (Ripple) e aplica o gradiente escuro inferior
+        unificado à camada da capa. Em Idle ↔ Capa, expande/recolhe uma onda circular a partir
+        do botão Play direto sobre o Dot-Matrix Dual Aura.
+        """
+        if self._motion.busy:
+            old_sq = self._motion.frm.covers.get("square")
+            new_sq = self._ripple_square
+            if (old_sq is not None and not old_sq.isNull()) or (new_sq is not None and not new_sq.isNull()):
+                self._draw_motion_rings(painter, card_rect)
+                self._paint_ripple_vignettes(painter, card_rect)
+                return
+
+        p, _ta, _tdy, _sc, _dark = self._idle_wave_state()
+        cover_pm = self._ripple_pixmap
+        if (cover_pm is None or cover_pm.isNull()) and getattr(self, "_idle_trans_active", False):
+            cover_pm = self._idle_exit_covers.get("ripple")
+        has_any_cover = (self._ripple_src is not None) or (cover_pm is not None and not cover_pm.isNull())
+
+        if p < 0.998 or not has_any_cover:
+            idle_pal = render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled())
+            cx, cy = card_rect.center().x(), card_rect.center().y()
+            k = self._ring_k()
+
+            # Sensação de camadas: 2º anel levemente mais escuro, 3º um pouco mais escuro, borda externa mais profunda
+            band_alphas = (28, 18, 9) if not idle_pal.is_dark else (52, 34, 18)
+            for idx, band_alpha in enumerate(band_alphas):
+                outer_d = self.RIPPLE_RINGS[idx][0] * k
+                inner_d = self.RIPPLE_RINGS[idx + 1][0] * k
+                band = QPainterPath()
+                band.setFillRule(Qt.FillRule.OddEvenFill)
+                if idx == 0:
+                    band.addRect(card_rect)
+                else:
+                    band.addEllipse(QRectF(cx - outer_d / 2.0, cy - outer_d / 2.0, outer_d, outer_d))
+                band.addEllipse(QRectF(cx - inner_d / 2.0, cy - inner_d / 2.0, inner_d, inner_d))
+                band_col = QColor(idle_pal.ring_shade)
+                band_col.setAlpha(band_alpha)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(band_col)
+                painter.drawPath(band)
+
+            for base_d, _shade_alpha, border_alpha, border_w in self.RIPPLE_RINGS:
+                diameter = base_d * k
+                ring_rect = QRectF(cx - diameter / 2.0, cy - diameter / 2.0, diameter, diameter)
+                ring_col = QColor(idle_pal.ring_border)
+                ring_col.setAlpha(int(border_alpha * (0.55 if not idle_pal.is_dark else 0.75)))
+                painter.setPen(QPen(ring_col, border_w))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(ring_rect)
+
+            if p > 0.002 and has_any_cover:
+                origin, _r = self._play_center()
+                max_r = math.hypot(card_rect.width(), card_rect.height())
+                painter.save()
+                self._clip_origin_wave(painter, origin, max_r, p)
+                self._paint_ripple_cover_layer(painter, card_rect, cover_pm)
+                painter.restore()
+            return
+
+        self._paint_ripple_cover_layer(painter, card_rect, cover_pm)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -400,72 +480,76 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
 
         painter.translate(self.art_margin, self.art_margin)   # o cartão começa depois da margem da janela
         painter.scale(self.scale, self.scale)
+        self._begin_layout_frame()   # peças no lugar da faixa do formato atual (free_layout.py)
 
-        # --- 1. Card Arredondado (960x540, radius 42 = 28px * 1.5) ---
-        card_rect = QRectF(0, 0, 960, 540)
+        # --- 1. Card Arredondado (formato livre; 960x540 de sempre, radius 42 = 28px * 1.5) ---
+        W, H = float(self.canvas_w), float(self.canvas_h)
+        card_rect = QRectF(0, 0, W, H)
         clip_path = QPainterPath()
         clip_path.addRoundedRect(card_rect, 42, 42)
         painter.setClipPath(clip_path)
 
         self._draw_ripple_background(painter, card_rect)
 
+        p, _ta, _tdy, _sc, _dark = self._idle_wave_state()
+        idle_pal = idle_backdrop_palette(current_idle_hub()) if p < 0.998 else None
+
         # Borda interna sutil de acabamento
-        painter.setPen(QPen(QColor(255, 255, 255, 28), 2.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(1, 1, 958, 538), 41, 41)
-
-        # --- 2. Badge Superior Esquerdo: Logo Monocromático ou Onda Sonora Animada ---
-        logo_x, logo_y, logo_s = 56.0, 52.0, 44.0
-        if self.provider in self.provider_renderers:
-            self.provider_renderers[self.provider].render(painter, QRectF(logo_x, logo_y, logo_s, logo_s))
+        if p < 0.5:
+            render_idle_card_border(painter, card_rect, 42.0)
         else:
-            self.soundwave.render(painter, QRectF(logo_x, logo_y, logo_s, logo_s), QColor(255, 255, 255, 245))
+            painter.setPen(QPen(QColor(255, 255, 255, 28), 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 41, 41)
 
-        # --- 3. Título da Música e Artista (Meio-Esquerda, fiel ao wide_ripple.html) ---
+        # --- 2. Badge Superior Esquerdo: Logo Monocromático ou Onda Sonora Animada (some no cartão baixo) ---
+        self._paint_logo(painter, idle_pal)
+
+        # --- 3. Título da Música e Artista (embaixo à esquerda, fiel ao wide_ripple.html) ---
         self._paint_track_text(painter)
 
         # --- 4. Botão Circular Flutuante Play/Pause à Direita ---
-        self._draw_floating_play_button(painter, QPointF(842.0, 256.0))
+        center, radius = self._play_center()
+        self._draw_floating_play_button(painter, center, radius)
 
-        # --- 5. Barra de Controles Inferior (y_center = 480) ---
-        self._draw_bottom_controls(painter, 480.0)
+        # --- 5. Barra de Controles Inferior ---
+        self._draw_bottom_controls(painter)
 
-    def _draw_title_line(self, painter: QPainter, text: str, alpha: float, dy: float):
-        font_title = get_ui_font(36, QFont.Weight.Bold)
-        font_title.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 99.0)
-        painter.save()
-        painter.setOpacity(alpha)
-        painter.setFont(font_title)
-        painter.setPen(QColor("#FFFFFF"))
-        elided = QFontMetrics(font_title).elidedText(text, Qt.TextElideMode.ElideRight, 690)
-        painter.drawText(QRectF(56, 336.0 + dy, 690, 46), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
-        painter.restore()
-
-    def _draw_artist_line(self, painter: QPainter, text: str, alpha: float, dy: float):
-        font_artist = get_ui_font(20, QFont.Weight.DemiBold)
-        font_artist.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 106.0)
-        painter.save()
-        painter.setOpacity(alpha)
-        painter.setFont(font_artist)
-        painter.setPen(QColor(255, 255, 255, 200))
-        elided = QFontMetrics(font_artist).elidedText(text.upper(), Qt.TextElideMode.ElideRight, 690)
-        painter.drawText(QRectF(56, 384.0 + dy, 690, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
-        painter.restore()
-
-    def _draw_floating_play_button(self, painter: QPainter, center: QPointF):
+    def _draw_floating_play_button(self, painter: QPainter, center: QPointF, base_r: float = 54.0):
         is_hover = (self.hovered_btn == "main")
         is_press = (self.pressed_btn == "main")
-        radius = 50.0 if is_press else (56.0 if is_hover else 54.0)
+        radius = base_r * (50.0 if is_press else (56.0 if is_hover else 54.0)) / 54.0
+        btn_t = self._idle_play_button_t()
+        hub = current_idle_hub()
+        is_light_app = not hub.is_dark
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 102))
-        painter.drawEllipse(QPointF(center.x(), center.y() + 8.0), radius, radius)
+        shadow_a = int(36 + (102 - 36) * btn_t) if is_light_app else 102
+        painter.setBrush(QColor(0, 0, 0, shadow_a))
+        painter.drawEllipse(QPointF(center.x(), center.y() + 8.0 * base_r / 54.0), radius, radius)
 
-        circle_color = QColor(255, 255, 255, 250) if is_hover else QColor(255, 255, 255, 235)
+        if is_light_app and btn_t < 0.998:
+            pal = idle_backdrop_palette(hub)
+            c0 = pal.accent.lighter(108) if is_hover else QColor(pal.accent)
+            c1 = QColor(255, 255, 255, 250) if is_hover else QColor(255, 255, 255, 235)
+            circle_color = QColor(
+                round(c0.red() + (c1.red() - c0.red()) * btn_t),
+                round(c0.green() + (c1.green() - c0.green()) * btn_t),
+                round(c0.blue() + (c1.blue() - c0.blue()) * btn_t),
+                round(c0.alpha() + (c1.alpha() - c0.alpha()) * btn_t),
+            )
+            i0, i1 = QColor(pal.ink), QColor("#111111")
+            icon_color = QColor(
+                round(i0.red() + (i1.red() - i0.red()) * btn_t),
+                round(i0.green() + (i1.green() - i0.green()) * btn_t),
+                round(i0.blue() + (i1.blue() - i0.blue()) * btn_t),
+            )
+        else:
+            circle_color = QColor(255, 255, 255, 250) if is_hover else QColor(255, 255, 255, 235)
+            icon_color = QColor("#111111")
+
         painter.setBrush(circle_color)
         painter.drawEllipse(center, radius, radius)
-
-        icon_color = QColor("#111111")
 
         if self.is_playing:
             bar_w, bar_h, gap = 6.5, 26.0, 9.0
@@ -482,73 +566,6 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             play_path.closeSubpath()
             painter.setBrush(icon_color)
             painter.drawPath(play_path)
-
-    def _draw_bottom_controls(self, painter: QPainter, cy: float):
-        # Atualiza verticalmente os retângulos de clique caso cy seja 480
-        s = self.scale
-        self.rect_prev = QRectF(42 * s, (cy - 28) * s, 56 * s, 56 * s)
-        self.rect_bar_hit = QRectF(132 * s, (cy - 24) * s, 486 * s, 48 * s)
-        self.rect_next = QRectF(648 * s, (cy - 28) * s, 56 * s, 56 * s)
-        self.rect_shuffle = QRectF(738 * s, (cy - 28) * s, 56 * s, 56 * s)
-        self.rect_repeat = QRectF(828 * s, (cy - 28) * s, 56 * s, 56 * s)
-
-        self._draw_skip_icon(painter, QPointF(70.0, cy), is_next=False, hovered=(self.hovered_btn == "prev"))
-
-        bar_x, bar_w, bar_h = 136.0, 478.0, 3.2
-        bar_y = cy - bar_h / 2.0
-        progress = self._shown_progress(self._live_progress())
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 76))
-        painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 1.6, 1.6)
-
-        fill_w = bar_w * progress
-        painter.setBrush(QColor("#FFFFFF"))
-        if fill_w > 0:
-            painter.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 1.6, 1.6)
-
-        tick_x = bar_x + fill_w
-        is_bar_active = (self.hovered_btn == "bar" or self.pressed_btn == "bar")
-        tick_w = 4.6 if is_bar_active else 3.2
-        tick_h = 20.0 if is_bar_active else 15.0
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.drawRoundedRect(QRectF(tick_x - tick_w / 2.0, cy - tick_h / 2.0, tick_w, tick_h), tick_w / 2.0, tick_w / 2.0)
-
-        self._draw_skip_icon(painter, QPointF(676.0, cy), is_next=True, hovered=(self.hovered_btn == "next"))
-        self._draw_shuffle_icon(painter, QPointF(766.0, cy), hovered=(self.hovered_btn == "shuffle"), active=self.is_shuffle)
-        self._draw_repeat_icon(painter, QPointF(856.0, cy), hovered=(self.hovered_btn == "repeat"), mode=self.repeat_mode)
-
-        self.paint_resize_grip(painter)
-
-    def _draw_skip_icon(self, painter: QPainter, center: QPointF, is_next: bool, hovered: bool):
-        painter.save()
-        if hovered:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 28))
-            painter.drawEllipse(center, 24.0, 24.0)
-
-        pen = QPen(QColor(255, 255, 255, 245 if hovered else 215), 2.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-
-        cx, cy = center.x(), center.y()
-        if not is_next:
-            painter.drawLine(QPointF(cx - 9.0, cy - 10.0), QPointF(cx - 9.0, cy + 10.0))
-            tri = QPainterPath()
-            tri.moveTo(cx + 9.0, cy - 10.0)
-            tri.lineTo(cx - 6.0, cy)
-            tri.lineTo(cx + 9.0, cy + 10.0)
-            tri.closeSubpath()
-            painter.drawPath(tri)
-        else:
-            tri = QPainterPath()
-            tri.moveTo(cx - 9.0, cy - 10.0)
-            tri.lineTo(cx + 6.0, cy)
-            tri.lineTo(cx - 9.0, cy + 10.0)
-            tri.closeSubpath()
-            painter.drawPath(tri)
-            painter.drawLine(QPointF(cx + 9.0, cy - 10.0), QPointF(cx + 9.0, cy + 10.0))
-        painter.restore()
 
     def _hit_test(self, pos):
         if self.rect_main.contains(pos):
@@ -645,9 +662,3 @@ class RippleSkin(CrispIconsMixin, TrackMotionMixin, BaseMusicSkin):
             self.update()
             if was_dragging_window:
                 self._on_window_drag_finished()
-
-    def _seek_to_x(self, x_widget: float):
-        bar_start = 136.0 * self.scale
-        bar_width = 478.0 * self.scale
-        ratio = max(0.0, min(1.0, (x_widget - bar_start) / bar_width))
-        self.current_time = ratio * self.duration

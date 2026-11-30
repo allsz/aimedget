@@ -802,7 +802,7 @@ class TestCityList(unittest.TestCase):
         self.assertEqual((btn.color_f, btn.glyph_f), (1.0, 0.0))      # na cor de destaque, sem o ✕
         self.assertAlmostEqual(btn.check_f, 1.0, places=2)            # check desenhado
         self.assertTrue(row.isVisible() and row.card.isVisible())     # ainda na pausa, antes de sair
-        self._pump(mod.PAUSE_S + mod.FADE_S + 1.0)
+        self._pump(mod.PAUSE_S + mod.CURTAIN_S + 0.25)
         self.assertFalse(cl.is_animating())
         self.assertNotIn(row, cl._rows + cl._leaving)
         self.assertEqual(cl._rows, survivors)                         # as outras linhas são as mesmas
@@ -811,14 +811,21 @@ class TestCityList(unittest.TestCase):
     def test_new_item_unfolds_in(self):
         from app.hub.components import city_list as mod
         cl = self._list()
+        siblings = list(cl._rows)
+        before_geo = [(r.y(), r.height()) for r in siblings]
+        drift = []
+        cl.frame.connect(lambda: drift.append([(r.y(), r.height()) for r in siblings]))
         cl.set_items([("a", "A", "x"), ("b", "B", ""), ("c", "C", "z"), ("d", "D", "w")])
         row = cl._rows[-1]
-        self.assertIsNotNone(row.graphicsEffect())                    # começa invisível e desfocada
+        self.assertFalse(row.card.mask().isEmpty())                   # cortina ativa no cartão real
         self.assertLess(row.height(), 5)
-        self._pump(mod.RISE_DELAY_S + mod.RISE_S + 0.2)
+        self._pump(mod.CURTAIN_S + 0.2)
+        self.assertTrue(row.card.mask().isEmpty())
         self.assertIsNone(row.graphicsEffect())
         self.assertIsNone(row.card.graphicsEffect())
         self.assertGreater(row.height(), 20)
+        for snap in drift:
+            self.assertEqual(snap, before_geo)                        # linhas acima nunca tremem
         cl.close()
 
     def test_without_windows_animations_everything_is_instant(self):

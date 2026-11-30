@@ -112,6 +112,9 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
                 repeat_signal = getattr(self.media_worker, "repeat_state_changed", None)
                 if repeat_signal is not None:
                     repeat_signal.disconnect(old_skin.on_repeat_state)
+                caps_signal = getattr(self.media_worker, "transport_caps_changed", None)
+                if caps_signal is not None:
+                    caps_signal.disconnect(old_skin.set_transport_caps)
                 old_skin.scale_changed.disconnect(self._on_skin_scale_changed)
                 old_skin.desktop_mode_changed.disconnect(self.set_desktop_mode)
             except Exception:
@@ -129,6 +132,10 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         if repeat_signal is not None:
             repeat_signal.connect(self.skin.on_repeat_state)
             self.skin.on_repeat_state(getattr(self.media_worker, "_last_repeat_ui", -1))
+        caps_signal = getattr(self.media_worker, "transport_caps_changed", None)
+        if caps_signal is not None:   # aleatório/repetir só aparecem se o player aceita mudá-los
+            caps_signal.connect(self.skin.set_transport_caps)
+        self.skin.set_transport_caps(*getattr(self.media_worker, "last_transport_caps", (True, True)))
         self.skin.scale_changed.connect(self._on_skin_scale_changed)
         self.skin.desktop_mode_changed.connect(self.set_desktop_mode)   # a skin nova já nasce na camada gravada
 
