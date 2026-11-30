@@ -48,6 +48,15 @@ def pytest_unconfigure(config):
     import sys
     sys.stdout.flush()
     sys.stderr.flush()
+    if sys.platform == "win32":
+        # os._exit ainda desmonta as DLLs (DLL_PROCESS_DETACH roda os destrutores estáticos do Qt) e, depois da suíte
+        # na tela, isso caía de vez em quando com o mesmo "access violation". TerminateProcess encerra sem desmontar.
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        k32.TerminateProcess(k32.GetCurrentProcess(), _exit_status)
     os._exit(_exit_status)
 
 
