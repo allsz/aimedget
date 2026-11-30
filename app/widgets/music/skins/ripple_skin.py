@@ -66,6 +66,8 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
     )
     CARD_RADIUS: float = 42.0
     TRACK_MOTION_SKIN = "ripple"
+    SHAPE_KEY = "card_shape_ripple"    # cada skin lembra o seu tamanho
+    LEGACY_SHAPE_KEY = "card_shape"
     LAYOUT_SKIN = "ripple"     # formato livre (free_layout.py): anéis pelo tamanho do cartão, peças por faixa
     USES_APP_IDLE_BACKDROP = True
     _fallback_square_pm: QPixmap | None = None

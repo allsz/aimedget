@@ -1,7 +1,7 @@
 from PySide6.QtCore import QObject, QRect, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 from app.core.config_manager import config_manager
-from app.core.widget_animator import AnimatedVisibilityMixin, swap_skin_windows
+from app.core.widget_animator import AnimatedVisibilityMixin, animations_enabled, swap_skin_windows
 from app.services.media_worker import WindowsMediaWorker
 from app.widgets.music.auto_open_guard import AutoOpenDismissal
 from app.widgets.music.skins.vinyl_skin import VinylMusicSkin
@@ -142,6 +142,16 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         if last_state is not None:
             self.skin.on_media_updated(*last_state)
 
+        # Cada skin lembra o seu tamanho. Na tela, a nova nasce do tamanho da antiga (o efeito de troca vê dois
+        # cartões iguais, nada é esticado) e depois vai ao dela re-arranjando ao vivo, como no canto do widget.
+        # Protótipo: mockups/skin-size-memory-switch.html ("Live settle").
+        settle_to = None
+        if old_skin is not None and was_visible and getattr(self.skin, "FREE_SHAPE", False) and animations_enabled():
+            settle_to = self.skin.card_shape()
+            r = old_skin.card_rect()
+            s = float(self.skin.scale) or 1.0
+            self.skin.set_card_shape(r.width() / s, r.height() / s)
+
         if old_pos is not None:
             self.skin.move_card_to(old_pos.x(), old_pos.y())
             if config_manager.is_music_position_remembered():
@@ -149,7 +159,15 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         else:
             self.restore_or_center_position()
 
-        swap_skin_windows(old_skin, self.skin, was_visible)
+        def _settle(skin=self.skin, target=settle_to):
+            if target is None or self.skin is not skin:
+                return
+            try:
+                skin.animate_shape_to(*target, save=False)
+            except RuntimeError:
+                pass
+
+        swap_skin_windows(old_skin, self.skin, was_visible, after=_settle)
 
         self.skin_changed.emit(skin_name)
 

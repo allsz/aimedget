@@ -97,6 +97,8 @@ if _config_manager is not None:
     _music_shape_store: dict = {}
     _config_manager.get_music_card_shape = lambda key="card_shape": _music_shape_store.get(key)
     _config_manager.set_music_card_shape = lambda shape, key="card_shape": _music_shape_store.__setitem__(key, shape)
+    _config_manager.get_music_group_side = lambda: _music_shape_store.get("group_side")
+    _config_manager.set_music_group_side = lambda side: _music_shape_store.__setitem__("group_side", side)
 
 # O Battery Widget nunca lê periféricos reais nos testes (HID/XInput da máquina): a leitura devolve lista vazia, e
 # os testes que precisam de dispositivos montam a lista à mão.

@@ -162,8 +162,9 @@ class ConfigManager:
 
     def get_music_card_shape(self, key: str = "card_shape") -> Optional[Tuple[float, float]]:
         """
-        Formato livre do cartão em unidades do desenho. `card_shape`: Vinil, Capa Completa e Ecos (960x540 = o 16:9
-        de sempre); `card_shape_stacked`: Capa Empilhada (980x480 de sempre).
+        Formato livre do cartão em unidades do desenho, um por skin (`card_shape_vinyl`, `card_shape_fullcover`,
+        `card_shape_ripple`, `card_shape_stacked`). `card_shape` é o antigo, dividido por Vinil, Capa Completa e Ecos:
+        só é lido enquanto a skin ainda não gravou o dela.
         """
         val = self._data.get("music_widget", {}).get(key)
         if isinstance(val, (list, tuple)) and len(val) >= 2:
@@ -177,6 +178,24 @@ class ConfigManager:
         """Grava o formato livre do cartão (None volta ao formato de sempre da skin)."""
         music_cfg = self._data.setdefault("music_widget", {})
         music_cfg[key] = None if shape is None else [round(float(shape[0]), 1), round(float(shape[1]), 1)]
+        self._save()
+
+    def get_music_group_side(self) -> Optional[Tuple[str, float]]:
+        """
+        O lado que o "Igualar tamanho" da ancoragem deu ao Music: ("w" | "h", px de tela). Vale para qualquer skin
+        enquanto o Music está num grupo, sem mexer no tamanho lembrado de cada uma.
+        """
+        val = self._data.get("music_widget", {}).get("group_side")
+        if isinstance(val, (list, tuple)) and len(val) >= 2 and val[0] in ("w", "h"):
+            try:
+                return str(val[0]), float(val[1])
+            except (ValueError, TypeError):
+                return None
+        return None
+
+    def set_music_group_side(self, side: Optional[Tuple[str, float]]):
+        music_cfg = self._data.setdefault("music_widget", {})
+        music_cfg["group_side"] = None if side is None else [str(side[0]), round(float(side[1]), 1)]
         self._save()
 
     def is_music_scale_auto(self) -> bool:

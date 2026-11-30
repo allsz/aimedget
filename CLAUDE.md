@@ -36,6 +36,13 @@ que estiverem secas.
   Protótipo `mockups/music-free-resize.html`. A Capa Empilhada também é livre (`stacked_layout`, formato gravado à
   parte em `card_shape_stacked`): a pilha de capas é um grupo escalado, e as figurinhas do tema "seguem a borda"
   (`theme_art.fit_stickers_to_card`); protótipo `mockups/stacked-cover-free-resize.html`.
+- **Tamanho por skin do Music:** cada skin lembra o seu (`SHAPE_KEY`: `card_shape_vinyl`/`_fullcover`/`_ripple`/
+  `_stacked`; o antigo `card_shape` só vale até a skin gravar o dela). Num grupo que igualou o tamanho, o lado do
+  grupo (`group_side`) vence em qualquer skin enquanto agrupado, sem gravar no tamanho lembrado; o canto do widget
+  apaga esse lado. Trocar de skin na tela = "Live settle": a nova nasce do tamanho da antiga (o efeito de "Troca de
+  skin" nunca estica foto) e, no fim do efeito, vai ao dela com `animate_shape_to` (`swap_skin_windows(after=...)`).
+  "Tamanho padrão" (menu Skins) só aparece com tamanho diferente do de sempre. Protótipo
+  `mockups/skin-size-memory-switch.html`.
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
 - **Respeite o Windows:** com `animations_enabled()` (app/core/widget_animator.py) falso, tudo acontece na hora.

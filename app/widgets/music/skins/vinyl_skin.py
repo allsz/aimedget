@@ -53,6 +53,8 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
     # Formato livre (free_layout.py): disco e braço são um grupo escalado pela altura; alto e estreito, o disco vai
     # para cima do texto; baixo, os botões viram uma fileira ao lado da barra
     FREE_SHAPE = True
+    SHAPE_KEY = "card_shape_vinyl"        # cada skin lembra o seu tamanho
+    LEGACY_SHAPE_KEY = "card_shape"
 
     def __init__(self, scale: float | None = None):
         super().__init__(CANVAS_W, CANVAS_H, scale=scale)

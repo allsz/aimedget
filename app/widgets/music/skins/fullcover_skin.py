@@ -58,6 +58,8 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
     TRACK_MOTION_SKIN = "fullcover"
     # Formato livre (free_layout.py): a capa cobre o cartão em qualquer formato, as peças vão por faixa
     LAYOUT_SKIN = "fullcover"
+    SHAPE_KEY = "card_shape_fullcover"    # cada skin lembra o seu tamanho
+    LEGACY_SHAPE_KEY = "card_shape"
     TITLE_WEIGHT = QFont.Weight.DemiBold
     TITLE_SPACING = 99.0
     TITLE_BOX_H = 48.0

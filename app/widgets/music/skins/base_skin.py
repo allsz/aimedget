@@ -277,9 +277,11 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._playhead_key = key
         return True
 
-    # Formato livre (free_layout.py): Vinil, Capa Completa e Ecos ligam. A Capa Empilhada segue proporcional.
+    # Formato livre (free_layout.py). Cada skin lembra o seu (`SHAPE_KEY`): trocar de skin traz o tamanho dela.
+    # `LEGACY_SHAPE_KEY`: o formato antigo, dividido por Vinil, Capa Completa e Ecos, vale até a skin gravar o dela.
     FREE_SHAPE: bool = False
-    SHAPE_KEY: str = "card_shape"   # onde o formato é gravado (a Capa Empilhada tem o dela)
+    SHAPE_KEY: str = "card_shape"
+    LEGACY_SHAPE_KEY: str | None = None
 
     def __init__(self, base_width: int, base_height: int, scale: float | None = None):
         super().__init__()
@@ -287,12 +289,11 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self.default_shape = (float(base_width), float(base_height))
         self.canvas_w = base_width
         self.canvas_h = base_height
+        self.scale = scale if scale is not None else config_manager.get_effective_music_scale()
         if self.FREE_SHAPE:
-            saved = config_manager.get_music_card_shape(self.SHAPE_KEY)
-            self.canvas_w, self.canvas_h = self._fit_shape(*(saved or self.default_shape))
+            self.canvas_w, self.canvas_h = self._fit_shape(*self.wanted_shape())
         self._layout_motion = LayoutMotion()
         self._shape_anim = None
-        self.scale = scale if scale is not None else config_manager.get_effective_music_scale()
         # Margem transparente (px, nos 4 lados) em volta do cartão: a folga fixa do brilho de ancorado e, em skins com
         # figurinhas que passam da borda, o que elas pedirem a mais (ver _effective_art_margin)
         self.art_margin = self.ANCHOR_GLOW_ROOM
@@ -721,6 +722,51 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         """Largura e altura do cartão no desenho (960x540 = o 16:9 de antes)."""
         return float(self.canvas_w), float(self.canvas_h)
 
+    def remembered_shape(self) -> tuple[float, float]:
+        """O tamanho que esta skin lembra (o do canto do widget), ou o de sempre dela."""
+        saved = config_manager.get_music_card_shape(self.SHAPE_KEY)
+        if saved is None and self.LEGACY_SHAPE_KEY:
+            saved = config_manager.get_music_card_shape(self.LEGACY_SHAPE_KEY)
+        return saved or self.default_shape
+
+    def wanted_shape(self) -> tuple[float, float]:
+        """
+        O formato em que a skin deve ficar: o lembrado, mas, com o Music num grupo que igualou o tamanho, o lado do
+        grupo vence (só enquanto agrupado; o lembrado não muda). Fora de grupo o registro do lado é esquecido.
+        """
+        w, h = self.remembered_shape()
+        side = config_manager.get_music_group_side()
+        if side is None:
+            return w, h
+        if not self._in_anchor_group():
+            config_manager.set_music_group_side(None)
+            return w, h
+        s = float(self.scale) or 1.0
+        return (side[1] / s, h) if side[0] == "w" else (w, side[1] / s)
+
+    def _in_anchor_group(self) -> bool:
+        try:
+            return len(anchor_manager().group_of(self.ANCHOR_KEY).keys()) > 1
+        except Exception:
+            return False
+
+    def has_custom_shape(self) -> bool:
+        """O tamanho lembrado difere do de sempre (o menu só oferece "Tamanho padrão" nesse caso)."""
+        if not self.FREE_SHAPE:
+            return False
+        w, h = self._fit_shape(*self.remembered_shape())
+        dw, dh = self._fit_shape(*self.default_shape)
+        return abs(w - dw) > 0.5 or abs(h - dh) > 0.5
+
+    def reset_card_shape(self):
+        """"Tamanho padrão": esquece o tamanho desta skin e volta ao de sempre com a mola (num grupo, o lado dele fica)."""
+        if not self.FREE_SHAPE:
+            return
+        # Com formato antigo dividido, grava o de sempre (None faria o antigo voltar a valer)
+        config_manager.set_music_card_shape(tuple(self.default_shape) if self.LEGACY_SHAPE_KEY else None,
+                                            self.SHAPE_KEY)
+        self.animate_shape_to(*self.wanted_shape(), save=False)
+
     def set_card_shape(self, w: float, h: float, save: bool = False):
         """Aplica o formato na hora: janela, áreas de clique e vizinhos ancorados acompanham."""
         if not self.FREE_SHAPE:
@@ -785,16 +831,20 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             else:
                 self.set_scale(scale, save_preference=True)
             return
+        # O lado do grupo vale para todas as skins enquanto o Music está agrupado; o tamanho lembrado de cada skin
+        # não muda (ver wanted_shape)
         s = float(self.scale) or 1.0
         w, h = self.card_shape()
         if target_w is not None:
             w = float(target_w) / s
+            config_manager.set_music_group_side(("w", float(target_w)))
         if target_h is not None:
             h = float(target_h) / s
+            config_manager.set_music_group_side(("h", float(target_h)))
         if animate:
-            self.animate_shape_to(w, h)
+            self.animate_shape_to(w, h, save=False)
         else:
-            self.set_card_shape(w, h, save=True)
+            self.set_card_shape(w, h)
 
     def _neighbor_card_sizes(self) -> list[tuple[float, float]]:
         """Largura e altura (px de tela) dos outros widgets visíveis: o canto gruda nelas ao redimensionar."""
@@ -997,6 +1047,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             self._is_resizing = False
             if self.FREE_SHAPE:
                 config_manager.set_music_card_shape(self.card_shape(), self.SHAPE_KEY)
+                config_manager.set_music_group_side(None)   # o canto é escolha do usuário: o lado do grupo sai
                 self.update()
                 return True
             config_manager.set_music_scale(round(self.scale, 4))
@@ -1136,6 +1187,10 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             skins_menu.addAction(act)
 
         skins_menu.addSeparator()
+        if self.has_custom_shape():   # só aparece quando há o que desfazer
+            act_reset = QAction(t("menu_reset_size"), self)
+            act_reset.triggered.connect(self.reset_card_shape)
+            skins_menu.addAction(act_reset)
         act_manage = QAction(t("menu_manage_skins"), self)
         act_manage.triggered.connect(self.manage_skins_requested.emit)
         skins_menu.addAction(act_manage)

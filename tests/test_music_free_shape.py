@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QMouseEvent, QPixmap
 from PySide6.QtWidgets import QApplication
 
@@ -36,12 +36,21 @@ def _mouse(skin, kind, local: QPointF, global_pos: QPointF, buttons=Qt.MouseButt
      QEvent.Type.MouseButtonRelease: skin.mouseReleaseEvent}[kind](ev)
 
 
+SHAPE_KEYS = ("card_shape", "card_shape_vinyl", "card_shape_fullcover", "card_shape_ripple", "card_shape_stacked")
+
+
+def _clear_shapes():
+    for key in SHAPE_KEYS:
+        config_manager.set_music_card_shape(None, key)
+    config_manager.set_music_group_side(None)
+
+
 class FreeShapeBase(unittest.TestCase):
     def setUp(self):
-        config_manager.set_music_card_shape(None)
+        _clear_shapes()
 
     def tearDown(self):
-        config_manager.set_music_card_shape(None)
+        _clear_shapes()
 
 
 class DefaultShapeKeepsTheOldLayout(FreeShapeBase):
@@ -171,7 +180,7 @@ class GripResize(FreeShapeBase):
     def test_corner_changes_width_and_height_independently_without_touching_the_scale(self):
         for cls in FREE:
             with self.subTest(skin=cls.__name__):
-                config_manager.set_music_card_shape(None)
+                _clear_shapes()
                 skin = cls(scale=0.5)
                 grip = skin.get_resize_grip_rect().center()
                 g0 = QPointF(1000, 1000)
@@ -185,7 +194,7 @@ class GripResize(FreeShapeBase):
                 self.assertAlmostEqual(w, 960 + 120, places=3)
                 self.assertAlmostEqual(h, 540 - 80, places=3)
                 self.assertEqual(skin.width(), skin._window_size()[0])
-                self.assertEqual(config_manager.get_music_card_shape(), (w, h))   # gravado ao soltar
+                self.assertEqual(config_manager.get_music_card_shape(cls.SHAPE_KEY), (w, h))   # gravado ao soltar
                 skin.close()
 
     def test_corner_snaps_to_a_neighbor_width_and_to_16_9(self):
@@ -213,7 +222,8 @@ class GripResize(FreeShapeBase):
         self.assertEqual(skin.card_shape(), (600.0, 600.0))
         self.assertAlmostEqual(skin.scale, 0.5)
         self.assertEqual(config_manager.get_music_card_shape("card_shape_stacked"), (600.0, 600.0))
-        self.assertIsNone(config_manager.get_music_card_shape())   # o formato das outras skins não muda
+        for key in SHAPE_KEYS[:-1]:
+            self.assertIsNone(config_manager.get_music_card_shape(key))   # o formato das outras skins não muda
         skin.close()
         config_manager.set_music_card_shape(None, "card_shape_stacked")
 
@@ -226,7 +236,8 @@ class MatchSize(FreeShapeBase):
         self.assertAlmostEqual(skin.scale, 0.5)
         skin.match_card_size(target_h=200.0)
         self.assertEqual(skin.card_shape(), (600.0, 400.0))
-        self.assertEqual(config_manager.get_music_card_shape(), (600.0, 400.0))
+        self.assertIsNone(config_manager.get_music_card_shape(FullCoverSkin.SHAPE_KEY))   # o lembrado não muda
+        self.assertEqual(config_manager.get_music_group_side(), ("h", 200.0))            # o lado do grupo, sim
         skin.close()
 
     def test_match_animates_through_intermediate_shapes_and_ends_clean(self):
@@ -495,6 +506,198 @@ class Persistence(FreeShapeBase):
         thumb = specs._get_headless("ripple", lambda: RippleSkin)
         self.assertEqual(thumb.card_shape(), (960.0, 540.0))
         specs._cached_instances.pop("ripple", None)
+
+
+class PerSkinMemory(FreeShapeBase):
+    """Cada skin lembra o seu tamanho (mockups/skin-size-memory-switch.html)."""
+
+    def _grip_drag(self, skin, dx, dy):
+        grip = skin.get_resize_grip_rect().center()
+        g0 = QPointF(1000, 1000)
+        with mock.patch.object(skin, "_neighbor_card_sizes", return_value=[]):
+            _mouse(skin, QEvent.Type.MouseButtonPress, grip, g0)
+            _mouse(skin, QEvent.Type.MouseMove, grip, g0 + QPointF(dx, dy))
+            _mouse(skin, QEvent.Type.MouseButtonRelease, grip, g0 + QPointF(dx, dy), Qt.MouseButton.NoButton)
+
+    def test_each_skin_remembers_its_own_size(self):
+        ripple = RippleSkin(scale=0.5)
+        self._grip_drag(ripple, 60, -40)
+        self.assertEqual(config_manager.get_music_card_shape("card_shape_ripple"), (1080.0, 460.0))
+        ripple.close()
+        for cls in (FullCoverSkin, VinylMusicSkin, CapaEmpilhadaSkin):
+            with self.subTest(skin=cls.__name__):
+                other = cls(scale=0.5)
+                self.assertEqual(other.card_shape(), other._fit_shape(*other.default_shape))
+                other.close()
+        again = RippleSkin(scale=0.5)
+        self.assertEqual(again.card_shape(), (1080.0, 460.0))   # voltou a ela: o tamanho dela
+        again.close()
+
+    def test_the_old_shared_shape_counts_until_the_skin_saves_its_own(self):
+        config_manager.set_music_card_shape((700.0, 420.0), "card_shape")
+        skin = FullCoverSkin(scale=0.5)
+        self.assertEqual(skin.card_shape(), (700.0, 420.0))
+        skin.close()
+        config_manager.set_music_card_shape((800.0, 450.0), "card_shape_fullcover")
+        skin = FullCoverSkin(scale=0.5)
+        self.assertEqual(skin.card_shape(), (800.0, 450.0))
+        skin.close()
+        stacked = CapaEmpilhadaSkin(scale=0.5)
+        self.assertEqual(stacked.card_shape(), (980.0, 480.0))   # a Capa Empilhada nunca dividiu o antigo
+        stacked.close()
+
+    def test_group_side_wins_only_while_grouped(self):
+        ripple = RippleSkin(scale=0.5)
+        ripple.match_card_size(target_h=200.0)
+        ripple.close()
+        with mock.patch.object(VinylMusicSkin, "_in_anchor_group", return_value=True):
+            vinyl = VinylMusicSkin(scale=0.5)
+        self.assertEqual(vinyl.card_shape(), fl.vinyl_fit_shape(960.0, 400.0))   # altura do grupo, largura dela
+        self.assertIsNone(config_manager.get_music_card_shape(VinylMusicSkin.SHAPE_KEY))
+        vinyl.close()
+        with mock.patch.object(VinylMusicSkin, "_in_anchor_group", return_value=False):
+            vinyl = VinylMusicSkin(scale=0.5)
+        self.assertEqual(vinyl.card_shape(), (960.0, 540.0))    # fora do grupo: a dela
+        self.assertIsNone(config_manager.get_music_group_side())   # e o registro velho sai
+        vinyl.close()
+
+    def test_corner_drag_drops_the_group_side(self):
+        config_manager.set_music_group_side(("h", 200.0))
+        with mock.patch.object(RippleSkin, "_in_anchor_group", return_value=True):
+            skin = RippleSkin(scale=0.5)
+            self.assertEqual(skin.card_shape(), (960.0, 400.0))
+            self._grip_drag(skin, 20, 20)
+        self.assertIsNone(config_manager.get_music_group_side())
+        self.assertEqual(config_manager.get_music_card_shape("card_shape_ripple"), (1000.0, 440.0))
+        skin.close()
+
+    def test_default_size_resets_only_this_skin(self):
+        config_manager.set_music_card_shape((700.0, 420.0), "card_shape")      # antigo, dividido
+        config_manager.set_music_card_shape((600.0, 600.0), "card_shape_stacked")
+        skin = FullCoverSkin(scale=0.5)
+        self.assertTrue(skin.has_custom_shape())
+        skin.reset_card_shape()   # oculta: na hora
+        self.assertEqual(skin.card_shape(), (960.0, 540.0))
+        self.assertFalse(skin.has_custom_shape())
+        skin.close()
+        reopened = FullCoverSkin(scale=0.5)
+        self.assertEqual(reopened.card_shape(), (960.0, 540.0))   # o antigo não volta a valer
+        reopened.close()
+        ripple = RippleSkin(scale=0.5)
+        self.assertEqual(ripple.card_shape(), (700.0, 420.0))     # as outras seguem como estavam
+        ripple.close()
+        stacked = CapaEmpilhadaSkin(scale=0.5)
+        self.assertTrue(stacked.has_custom_shape())
+        stacked.close()
+
+    def test_default_size_animates_when_shown(self):
+        config_manager.set_music_card_shape((700.0, 300.0), "card_shape_ripple")
+        skin = RippleSkin(scale=0.5)
+        skin.show()
+        _app.processEvents()
+        with mock.patch(ANIM, return_value=True):
+            skin.reset_card_shape()
+            self.assertTrue(skin.is_shape_animating())
+            self.assertEqual(skin.card_shape(), (700.0, 300.0))   # não pulou
+            end = time.perf_counter() + 3.0
+            while skin.is_shape_animating() and time.perf_counter() < end:
+                _app.processEvents()
+                time.sleep(0.004)
+        self.assertEqual(skin.card_shape(), (960.0, 540.0))
+        skin.close()
+
+
+class _FakeWorker(QObject):
+    media_updated = Signal(str, str, bool, float, float, object, str)
+    _last_is_playing = False
+    _last_title = ""
+
+    def send_command(self, *a):
+        pass
+
+
+class SkinSwitchSettle(FreeShapeBase):
+    """Trocar de skin na tela: a nova nasce do tamanho da antiga e vai ao dela ao vivo ("Live settle")."""
+
+    def setUp(self):
+        super().setUp()
+        import os
+        import tempfile
+        self._cfg = (config_manager.config_path, config_manager._data)
+        config_manager.config_path = os.path.join(tempfile.mkdtemp(), "cfg.json")
+        config_manager._data = config_manager._default_config()
+        config_manager.set_skin_switch_effect("fade")
+        config_manager.set_music_card_shape((1300.0, 700.0), "card_shape_vinyl")
+        self._patches = [mock.patch(p, return_value=True) for p in (
+            ANIM, "app.widgets.music.music_controller.animations_enabled",
+            "app.core.widget_animator.animations_enabled")]
+        for p in self._patches:
+            p.start()
+        from app.widgets.music.music_controller import MusicWidgetController
+        from PySide6.QtTest import QTest
+        self.ctrl = MusicWidgetController(skin_name="ripple", media_worker=_FakeWorker())
+        self.ctrl.skin.move(300, 200)
+        self.ctrl.show()
+        QTest.qWait(300)
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+        try:
+            self.ctrl.skin.close()
+        except RuntimeError:
+            pass
+        config_manager.config_path, config_manager._data = self._cfg
+        super().tearDown()
+
+    def _settle(self, skin, timeout=3.0):
+        sizes = []
+        end = time.perf_counter() + timeout
+        while (skin.is_shape_animating() or not sizes) and time.perf_counter() < end:
+            _app.processEvents()
+            sizes.append(skin.card_shape())
+            time.sleep(0.004)
+        return sizes
+
+    def test_new_skin_grows_from_the_old_size_to_its_own(self):
+        old = self.ctrl.skin
+        self.assertEqual(old.card_shape(), (960.0, 540.0))
+        self.ctrl.set_skin("vinyl")
+        new = self.ctrl.skin
+        self.assertIsNot(new, old)
+        self.assertTrue(new.is_shape_animating())
+        sizes = self._settle(new)
+        self.assertEqual(new.card_shape(), (1300.0, 700.0))
+        self.assertLess(sizes[0][0], 1000.0)                        # começou perto do tamanho da antiga
+        self.assertGreater(len({round(w) for w, _h in sizes}), 5)   # passou por quadros intermediários
+        heights = [h for _w, h in sizes]
+        self.assertEqual(heights, sorted(heights))                  # só cresce: sem dente
+        self.assertEqual(config_manager.get_music_card_shape("card_shape_vinyl"), (1300.0, 700.0))
+
+    def test_effect_sees_two_equal_cards_and_the_size_moves_after_it(self):
+        config_manager.set_skin_switch_effect("morph")
+        self.ctrl.set_skin("vinyl")
+        new = self.ctrl.skin
+        overlay = new._skin_switch_overlay
+        self.assertIsNotNone(overlay)
+        self.assertEqual(overlay.old.size, overlay.new.size)       # nada é esticado no efeito
+        self.assertFalse(new.is_shape_animating())
+        overlay.finish()
+        self.assertTrue(new.is_shape_animating())
+        self._settle(new)
+        self.assertEqual(new.card_shape(), (1300.0, 700.0))
+
+    def test_without_animations_the_new_skin_opens_at_its_size(self):
+        for p in self._patches:
+            p.stop()
+        self._patches = [mock.patch(p, return_value=False) for p in (
+            ANIM, "app.widgets.music.music_controller.animations_enabled",
+            "app.core.widget_animator.animations_enabled")]
+        for p in self._patches:
+            p.start()
+        self.ctrl.set_skin("vinyl")
+        self.assertFalse(self.ctrl.skin.is_shape_animating())
+        self.assertEqual(self.ctrl.skin.card_shape(), (1300.0, 700.0))
 
 
 if __name__ == "__main__":
