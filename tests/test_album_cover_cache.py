@@ -59,7 +59,19 @@ class AlbumCoverCacheTest(unittest.TestCase):
             if title is None:
                 return _Resp(json.dumps({"data": []}).encode())
             alb_id, cover = self.catalog[title]
-            return _Resp(json.dumps({"data": [{"album": {"id": alb_id, "cover_big": cover}}]}).encode())
+            return _Resp(
+                json.dumps(
+                    {
+                        "data": [
+                            {
+                                "title": title,
+                                "artist": {"name": "Chris Brown"},
+                                "album": {"id": alb_id, "cover_big": cover},
+                            }
+                        ]
+                    }
+                ).encode()
+            )
 
         def fake_download(url):
             self.downloads.append(url)
@@ -211,14 +223,27 @@ class AlbumCoverCacheTest(unittest.TestCase):
         self.assertEqual(got, _img("https://cdn/itunes/600x600bb.jpg"))
 
     def test_instrumental_request_still_matches_instrumental_result(self):
-        score_requested = mw._score_cover_candidate(
-            "Go Crazy (Instrumental)", "Chris Brown", "Go Crazy (Instrumental)", "Chris Brown"
+        # (faixa pedida, artista pedido, título do candidato, artistas do candidato): 0.0 = rejeitado
+        score_requested = mw._match_candidate(
+            "Go Crazy (Instrumental)", "Chris Brown", "Go Crazy (Instrumental)", ["Chris Brown"]
         )
-        score_unrequested = mw._score_cover_candidate(
-            "Go Crazy (Instrumental)", "Instrumental Legends", "Go Crazy", "Chris Brown"
+        score_unrequested = mw._match_candidate(
+            "Go Crazy", "Chris Brown", "Go Crazy (Instrumental)", ["Instrumental Legends"]
         )
-        self.assertGreater(score_requested, 5)
-        self.assertLess(score_unrequested, -4)
+        self.assertGreater(score_requested, 0.9)
+        self.assertEqual(score_unrequested, 0.0)
+
+    def test_unrequested_variant_loses_to_the_original(self):
+        original = mw._match_candidate("Go Crazy", "Chris Brown", "Go Crazy", ["Chris Brown"])
+        remix = mw._match_candidate("Go Crazy", "Chris Brown", "Go Crazy (Remix)", ["Chris Brown"])
+        self.assertGreater(original, remix)
+        self.assertGreater(remix, 0.0)   # variação não pedida perde, mas não é descartada
+
+    def test_collab_artist_split_is_the_same_for_query_and_candidates(self):
+        self.assertEqual(mw._split_artists("Chris Brown e Young Thug"), ["Chris Brown", "Young Thug"])
+        self.assertEqual(mw._split_artists("Bad Bunny y Jhay Cortez"), ["Bad Bunny", "Jhay Cortez"])
+        self.assertEqual(mw._split_artists("Metro Boomin x Future"), ["Metro Boomin", "Future"])
+        self.assertGreaterEqual(mw._artist_similarity("Chris Brown e Young Thug", ["Chris Brown"]), 1.0)
 
 
 if __name__ == "__main__":

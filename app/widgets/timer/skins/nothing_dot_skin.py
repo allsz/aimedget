@@ -279,9 +279,11 @@ def paint_nothing_dot_timer(
     close_hovered: bool = False,
     grip_alpha: int = 0,
     blink_off: bool = False,
+    grip_ink=None,
 ):
     """
     Renderiza a skin Nothing Dot do Timer em `rect` (compartilhada entre o widget vivo e as miniaturas do Hub).
+    `grip_ink`: a `GripInk` do widget vivo (cor da alça pelo fundo); sem ela (miniatura) a alça não aparece.
     Lê o mesmo `TimerState` da skin Padrão: hover/clique dos botões (`hovered_btn`/`pressed_btn`, com "reset" sendo
     a grade), segmento sob o mouse, número clicado e Play apagado. Só o desenho muda.
     """
@@ -470,11 +472,11 @@ def paint_nothing_dot_timer(
         p.drawLine(QPointF(cc.x() + arm, cc.y() - arm), QPointF(cc.x() - arm, cc.y() + arm))
 
     # 8. Indicador de redimensionamento no canto inferior direito (3 pontos), quando e como na Padrão
-    if grip_alpha > 0:
-        from app.ui_components.resize_grip import paint_resize_dots
-        paint_resize_dots(
-            p, card.right() - 8.0 * scale, card.bottom() - 8.0 * scale,
-            QColor(colors["chassis_fg"]), alpha=grip_alpha, scale=scale, radius=1.2, spacing=3.6,
+    if grip_alpha > 0 and grip_ink is not None:
+        from app.ui_components.resize_grip import paint_resize_grip
+        paint_resize_grip(
+            p, grip_ink, card.right() - 8.0 * scale, card.bottom() - 8.0 * scale,
+            alpha=grip_alpha, scale=scale, radius=1.2, spacing=3.6,
         )
 
     p.restore()
@@ -642,5 +644,6 @@ class NothingDotTimerSkin(WindowsTimerSkin):
             close_hovered=self._close_hovered,
             grip_alpha=grip,
             blink_off=(int(now * 2.0) % 2) == 1,
+            grip_ink=self._grip_ink,
         )
         p.end()

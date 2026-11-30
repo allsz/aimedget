@@ -148,3 +148,15 @@ if _battery_service is not None:
     # A função real fica guardada para os testes que a exercitam com as fontes simuladas
     _battery_service.real_read_all_sources = _battery_service.read_all_sources
     _battery_service.read_all_sources = lambda: []
+
+# O modo claro/escuro do WINDOWS nunca vem do PC nos testes: o visual embutido "Windows" do mixer e do flyout de
+# Caps/Num Lock (`default_theme()`) e o modo "Sistema" do app seguem o registro, e a suíte dava resultados diferentes
+# num PC claro e num escuro. Fica fixo em escuro (o DEFAULT_THEME); os testes do modo claro trocam com mock.patch.
+try:
+    from app.hub import theme as _hub_theme
+except ModuleNotFoundError:
+    _hub_theme = None
+
+if _hub_theme is not None:
+    _hub_theme.real_get_windows_system_theme = _hub_theme.get_windows_system_theme
+    _hub_theme.get_windows_system_theme = lambda: "dark"

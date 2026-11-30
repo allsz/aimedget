@@ -29,7 +29,7 @@ from app.core.show_desktop_watcher import show_desktop_watcher
 from app.core.typography import init_app_font
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
 from app.core.frame_clock import FrameTimer
-from app.ui_components.resize_grip import paint_resize_dots
+from app.ui_components.resize_grip import GripInk, paint_resize_grip
 from app.core.theme_crossfade import (
     DURATION_MS as THEME_FADE_MS,
     SHRINK as THEME_FADE_SHRINK,
@@ -219,6 +219,7 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._dragged = False
         self._resize_start: Optional[tuple] = None
         self._grip_hovered = False
+        self._grip_ink = GripInk(self)   # cor da alça pelo fundo do próprio cartão (ui_components/resize_grip.py)
         self._hovered = False
         self.scale_auto = False        # True: o tamanho acompanha a resolução da tela (o controlador liga)
         self._scale_animator = ScaleAnimator(self, self.set_scale, tolerance=0.003)
@@ -720,13 +721,6 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
             self._paint_grip(p, rect)
         p.end()
 
-    def _grip_color(self) -> QColor:
-        try:
-            from app.core.app_theme import current_hub_theme
-            return QColor(255, 255, 255) if current_hub_theme().is_dark else QColor(36, 36, 40)
-        except Exception:
-            return QColor(255, 255, 255)
-
     def _paint_grip(self, p: QPainter, rect: QRectF):
         s = self._render_scale()
         alpha = 240 if (self._grip_hovered or self._resize_start is not None) else 145
@@ -734,7 +728,7 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         p.save()
         p.translate(rect.topLeft())
         p.scale(s, s)
-        paint_resize_dots(p, self._card_w - margin, self._card_h - margin, self._grip_color(), alpha=alpha)
+        paint_resize_grip(p, self._grip_ink, self._card_w - margin, self._card_h - margin, alpha=alpha)
         p.restore()
 
     # --- Mouse ---
