@@ -6,6 +6,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+### Corrigido
+- Music: a transição de cor do cartão agora termina. Antes ela podia travar perto da cor da capa, e o widget
+  continuava redesenhando em todo quadro, mesmo pausado (o Vinil pausado gastava quase um núcleo inteiro; agora ~7%).
+- Music (Vinil): o disco gira a partir de uma imagem em cache em vez de redesenhar o vetor a cada quadro, com o mesmo
+  visual. Tocando, o consumo de CPU caiu cerca de um terço.
+
 ## [1.2.0] - 2026-11-29
 
 ### Adicionado
