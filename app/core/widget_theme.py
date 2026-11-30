@@ -13,7 +13,17 @@ from dataclasses import replace
 
 from app.core.theme_art import Sticker, issue_scope, overflow_margins, report_issue
 
-MAX_ART_MARGIN = 48   # px: limite da margem transparente em volta do cartão (figurinhas além disso são cortadas)
+MAX_ART_MARGIN = 48   # px LÓGICOS do tema: o quanto uma figurinha pode passar do cartão (além disso é cortada)
+
+
+def _capped_margin(reach_logical: float, k: float, free: float) -> int:
+    """
+    `reach_logical` (px do tema) vira px de tela com `k`, menos a folga `free` que a janela já tem. O limite também é
+    em px do tema: em px de tela ele crescia menos que a arte, e com o texto grande (Capa Empilhada acima de ~0,92) a
+    própria janela cortava a figurinha. Agora o que cabe no limite cabe em qualquer escala.
+    """
+    reach = min(reach_logical, MAX_ART_MARGIN) * k - free
+    return int(max(0, math.ceil(reach)))
 
 
 def art_margin_px(stickers, card_w: float, card_h: float, k: float = 1.0, free: float = 0.0) -> int:
@@ -24,8 +34,7 @@ def art_margin_px(stickers, card_w: float, card_h: float, k: float = 1.0, free: 
     """
     if not stickers:
         return 0
-    reach = max(overflow_margins(stickers, None, card_w, card_h)) * k - free
-    return int(min(MAX_ART_MARGIN, max(0, math.ceil(reach))))
+    return _capped_margin(max(overflow_margins(stickers, None, card_w, card_h)), k, free)
 
 
 def reserved_art_margin(loader, card_w: float, card_h: float, k: float = 1.0, free: float = 0.0) -> int:
@@ -37,8 +46,7 @@ def reserved_art_margin(loader, card_w: float, card_h: float, k: float = 1.0, fr
     Todo widget com temas de figurinhas que passam da borda deve usar o maior entre `art_margin_px` (o tema de agora) e
     isto, e testar com `tools/blink_probe.py theme <widget>` (há um teste nativo por widget).
     """
-    reach = loader.max_sticker_overflow(card_w, card_h) * k - free
-    return int(min(MAX_ART_MARGIN, max(0, math.ceil(reach))))
+    return _capped_margin(loader.max_sticker_overflow(card_w, card_h), k, free)
 
 
 def drop_unsupported(changes: dict, label: str) -> dict:

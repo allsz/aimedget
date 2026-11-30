@@ -2,8 +2,13 @@
 EdgeFit - o widget (ou o grupo) nunca vai para onde não há tela.
 
 Protótipos e valores escolhidos:
-- `mockups/widget-offscreen-pullback.html`: widget SOZINHO solto fora da tela. Regra "Espiar" (fica se pelo menos
-  PEEK_MIN px dele estão numa tela, em cada eixo); senão volta para dentro com a mola SLIDE.
+- `mockups/widget-offscreen-pullback.html`: widget SOZINHO solto fora da tela volta para dentro com a mola SLIDE.
+  A regra "Espiar" (ficava com PEEK_MIN px numa tela) foi trocada pela do grupo: o widget sozinho também fica
+  inteiro num monitor só, o que tem mais dele, nunca na divisa de dois.
+- `mockups/widget-edge-stop-resize.html`: o canto que redimensiona para na borda com o "Freio antes da borda"
+  (`brake`): nos últimos BRAKE_PX o canto anda cada vez menos e para exatamente no limite.
+- Tudo é medido pela EXTENSÃO VISUAL (cartão + pixels opacos das figurinhas do tema, `overhang`), não pelo cartão:
+  a folga da borda conta a partir do último pixel visível.
 - `mockups/widget-stack-edge-aware.html`: GRUPO. Regra "Inverter lado e virar o eixo", custos padrão, movimento
   "Giro em torno do clicado" (`pivot_point`, mola PIVOT_SPRING).
 
@@ -34,7 +39,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from app.core import anchor_geometry as geo
 from app.core.anchor_geometry import Rect
 
-PEEK_MIN = 50.0              # px: um widget solto com menos que isso numa tela (em algum eixo) volta para dentro
+BRAKE_PX = 60.0              # px: o canto que redimensiona começa a frear a esta distância do limite
 REF_WEIGHT = 3.0             # o clicado se mexer surpreende mais que os vizinhos se mexerem
 AXIS_COST = 120.0            # px equivalentes: virar o eixo da fila
 MIRROR_COST = 40.0           # px equivalentes: o clicado ir para a outra ponta da fila
@@ -43,6 +48,26 @@ EDGE_MARGIN = 4.0            # px: o mínimo de folga da borda para quem o EdgeF
 _EPS = 0.5                   # px: sobra de arredondamento que não conta como "fora"
 
 Pos = Tuple[float, float]
+Overhang = Tuple[float, float, float, float]   # px que a arte passa do cartão: (esquerda, cima, direita, baixo)
+NO_OVERHANG: Overhang = (0.0, 0.0, 0.0, 0.0)
+
+
+def grow(r: Rect, ov: Optional[Overhang]) -> Rect:
+    """O cartão `r` com o que a arte dele passa da borda (a extensão visual)."""
+    if not ov:
+        return r
+    return Rect(r.l - ov[0], r.t - ov[1], r.r + ov[2], r.b + ov[3])
+
+
+def brake(want: float, limit: float, zone: float = BRAKE_PX) -> float:
+    """
+    "Freio antes da borda": até `limit - zone` o valor segue o pedido; dali em diante anda cada vez menos e encosta em
+    `limit` sem nunca passar (a mesma inclinação na entrada do freio, sem degrau). A menos de meio px, vale o limite.
+    """
+    if want <= limit - zone:
+        return want
+    v = limit - zone * math.exp(-(want - (limit - zone)) / zone)
+    return limit if limit - v < 0.5 else v
 
 
 # --- Cobertura -----------------------------------------------------------------------------------------------------
@@ -76,14 +101,9 @@ def all_covered(rects: Iterable[Rect], areas: Sequence[Rect]) -> bool:
     return all(covered(r, areas) for r in rects)
 
 
-def peek_ok(r: Rect, screens: Sequence[Rect]) -> bool:
-    """Widget solto: um pedaço que dá para pegar (PEEK_MIN px em cada eixo) está em alguma tela?"""
-    for s in screens:
-        w = min(r.r, s.r) - max(r.l, s.l)
-        h = min(r.b, s.b) - max(r.t, s.t)
-        if w > 0 and h > 0 and w >= min(r.w, PEEK_MIN) and h >= min(r.h, PEEK_MIN):
-            return True
-    return False
+def inside(r: Rect, area: Rect) -> bool:
+    """`r` inteiro dentro de `area` (sobra de arredondamento não conta)."""
+    return r.l >= area.l - _EPS and r.t >= area.t - _EPS and r.r <= area.r + _EPS and r.b <= area.b + _EPS
 
 
 def nearest_area(box: Rect, areas: Sequence[Rect]) -> Optional[Rect]:
@@ -186,7 +206,8 @@ class Candidate:
 def solve(*, mode: str, ref: str, order: Sequence[str], sizes: Dict[str, Tuple[float, float]],
           start: Dict[str, Pos], areas: Sequence[Rect], axis: str, ai: int, gap: float,
           tree: Optional[geo.Tree] = None, absent: Iterable[str] = (),
-          chain_ok: bool = True, margin: float = EDGE_MARGIN) -> Tuple[Optional[Candidate], List[Candidate]]:
+          chain_ok: bool = True, margin: float = EDGE_MARGIN,
+          overhang: Optional[Dict[str, Overhang]] = None) -> Tuple[Optional[Candidate], List[Candidate]]:
     """
     Escolhe onde o grupo fica.
     - mode 'align': `axis` é o eixo PEDIDO (menu); `order` é a fila com o clicado (`ref`).
@@ -194,10 +215,16 @@ def solve(*, mode: str, ref: str, order: Sequence[str], sizes: Dict[str, Tuple[f
       refazer a fila (grade: só empurrar).
     `start`: canto de cada membro presente e visível agora (`ref` incluído). `absent`: membros sem lugar (escondidos).
     `margin`: folga da borda para as correções (`edge_margin` da folga do grupo).
+    `overhang`: o que a arte de cada membro passa do cartão; a borda é julgada pela extensão visual.
     """
     if ref not in start or not areas:
         return None, []
     absent = set(absent)
+    ovs = overhang or {}
+
+    def box(k: str, p: Pos) -> Rect:
+        return grow(Rect.of(*p, *sizes[k]), ovs.get(k))
+
     inner = [inset(a, margin) for a in areas]     # correções terminam a `margin` px das bordas
     present = [k for k in order if k in start]
     others = [k for k in order if k != ref]
@@ -227,9 +254,9 @@ def solve(*, mode: str, ref: str, order: Sequence[str], sizes: Dict[str, Tuple[f
             pos = {k: lay[k] for k in present}
         fits = True
         if an == "shift":
-            dx, dy, fits = fit_shift([Rect.of(*pos[k], *sizes[k]) for k in present], bounds)
+            dx, dy, fits = fit_shift([box(k, pos[k]) for k in present], bounds)
             pos = {k: (x + dx, y + dy) for k, (x, y) in pos.items()}
-        ok = fits and all_covered((Rect.of(*pos[k], *sizes[k]) for k in present), bounds)
+        ok = fits and all_covered((box(k, pos[k]) for k in present), bounds)
         disp = cost = 0.0
         for k in present:
             d = math.hypot(pos[k][0] - start[k][0], pos[k][1] - start[k][1])

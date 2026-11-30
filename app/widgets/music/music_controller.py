@@ -163,7 +163,9 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
             if target is None or self.skin is not skin:
                 return
             try:
-                skin.animate_shape_to(*target, save=False)
+                # Vai ao tamanho dela, mas só até onde as figurinhas cabem no monitor (o lembrado não muda)
+                skin.animate_shape_to(*skin.screen_fit_shape(*target), save=False)
+                skin.schedule_screen_fit()
             except RuntimeError:
                 pass
 

@@ -6,6 +6,15 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+### Alterado
+- Widgets na borda da tela: as **figurinhas do tema contam**. Ao soltar perto da borda (ou fora dela), o widget volta
+  até a figurinha mais de fora ficar à folga da borda, em vez de só o cartão.
+- Um widget sozinho **não fica mais na divisa de dois monitores**: como os grupos, vai inteiro para o monitor que tem
+  mais dele, com a mesma mola de volta.
+- Music: o canto que redimensiona **freia e para na borda** do monitor, sem cortar figurinhas. Um tamanho lembrado
+  maior que o monitor (trocar de skin, outro monitor, texto maior, outro tema) é mostrado menor, sem apagar o
+  tamanho lembrado.
+
 ### Corrigido
 - Music: a transição de cor do cartão agora termina. Antes ela podia travar perto da cor da capa, e o widget
   continuava redesenhando em todo quadro, mesmo pausado (o Vinil pausado gastava quase um núcleo inteiro; agora ~7%).

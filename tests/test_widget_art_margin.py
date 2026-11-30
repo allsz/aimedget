@@ -52,6 +52,14 @@ class MarginMathTests(unittest.TestCase):
     def test_margin_is_capped(self):
         self.assertEqual(art_margin_px((_sticker(x=0, y=-500, width=200),), 148, 148), MAX_ART_MARGIN)
 
+    def test_cap_is_in_theme_px_and_grows_with_the_scale(self):
+        # o limite em px de tela cortava a figurinha com o texto grande: agora ele escala junto com a arte
+        huge = (_sticker(x=0, y=-500, width=200),)
+        self.assertEqual(art_margin_px(huge, 148, 148, k=2.0), 2 * MAX_ART_MARGIN)
+        self.assertEqual(art_margin_px(huge, 148, 148, k=2.0, free=8), 2 * MAX_ART_MARGIN - 8)
+        under = art_margin_px((_sticker(),), 148, 148)   # dentro do limite: só a escala multiplica
+        self.assertGreaterEqual(art_margin_px((_sticker(),), 148, 148, k=3.0), 3 * (under - 1))
+
 
 class _Isolated(unittest.TestCase):
     def setUp(self):

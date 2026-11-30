@@ -333,6 +333,7 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         img = self.album_pixmap.toImage() if self.album_pixmap is not None else None
         self.target_pastel_theme = self._palette_for(img)
         self._apply_art_margin()   # figurinhas novas podem pedir (ou dispensar) a margem em volta do cartão
+        self.schedule_screen_fit()   # e podem passar mais da borda: o cartão volta para dentro se precisar
         self.update()
 
     def showEvent(self, event):

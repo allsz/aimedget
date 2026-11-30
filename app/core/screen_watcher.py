@@ -503,6 +503,11 @@ class ScreenWatcher(QObject):
             return
         anchors = {k for k in self._placements if k not in provisional}
         self._mgr.relocate(target_of, screens, anchors=anchors)
+        # Monitor novo (ou outro, menor): quem tem formato livre encolhe até as figurinhas caberem (sem gravar)
+        for _key, w in self._mgr.screen_windows():
+            fit = getattr(w, "schedule_screen_fit", None)
+            if fit is not None:
+                fit()
 
     # --- Diagnóstico ---
 

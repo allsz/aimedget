@@ -55,10 +55,49 @@ def test_covered_uses_the_union_of_screens_and_sees_the_holes():
     assert ef.covered(Rect.of(1800, 400, 300, 200), offset)
 
 
-def test_peek_keeps_a_widget_you_can_still_grab():
-    assert ef.peek_ok(Rect.of(MON2.r - 60, 100, 300, 200), [MON1, MON2])          # 60 px: dá para pegar
-    assert not ef.peek_ok(Rect.of(MON2.r - 30, 100, 300, 200), [MON1, MON2])      # 30 px: volta
-    assert not ef.peek_ok(Rect.of(MON2.r + 40, 100, 300, 200), [MON1, MON2])
+def test_inside_is_one_area_whole():
+    assert ef.inside(Rect.of(10, 10, 300, 200), _avail(MON1))
+    assert not ef.inside(Rect.of(1800, 100, 300, 200), _avail(MON1))      # na divisa: não está inteiro em nenhum
+    assert not ef.inside(Rect.of(1800, 100, 300, 200), _avail(MON2))
+
+
+def test_grow_adds_what_the_art_sticks_out():
+    r = ef.grow(Rect.of(100, 100, 200, 100), (31, 25, 26, 26))
+    assert (r.l, r.t, r.r, r.b) == (69, 75, 326, 226)
+    assert ef.grow(r, None) == r
+
+
+def test_brake_follows_then_slows_and_never_passes_the_limit():
+    lim, z = 1000.0, ef.BRAKE_PX
+    assert ef.brake(800.0, lim) == 800.0                                   # longe do limite: segue o ponteiro
+    assert ef.brake(lim - z, lim) == pytest.approx(lim - z)                # entra no freio sem degrau
+    seq = [ef.brake(lim - z + d, lim) for d in range(0, 2000, 5)]
+    assert all(b >= a for a, b in zip(seq, seq[1:]))                       # sempre anda para o mesmo lado
+    assert all(v <= lim for v in seq)                                      # nunca passa
+    assert seq[-1] == lim                                                  # e encosta exatamente no limite
+    eps = 0.01                                                             # mesma inclinação dos dois lados
+    assert (ef.brake(lim - z + eps, lim) - ef.brake(lim - z, lim)) / eps == pytest.approx(1.0, abs=1e-3)
+
+
+def test_brake_slows_down_inside_the_zone():
+    lim = 500.0
+    step_out = ef.brake(lim - 100, lim) - ef.brake(lim - 110, lim)        # fora do freio: 10 px andam 10
+    step_in = ef.brake(lim + 30, lim) - ef.brake(lim + 20, lim)           # dentro: andam bem menos
+    assert step_out == pytest.approx(10.0)
+    assert 0 < step_in < 3.0                                               # ~e^(−80/60)·10 ≈ 2.4
+
+
+def test_solve_judges_the_edge_by_the_stickers_too():
+    pos = _stack(MON2.r - 400, 100)                                        # o cartão encosta na borda; a arte passa
+    ov ={"music": (31, 25, 26, 26), "timer": (0, 0, 0, 0), "weather": (0, 0, 0, 0)}
+    plain, _ = ef.solve(mode="drop", ref="music", order=ORDER, sizes=SIZES, start=pos, areas=[_avail(MON2)],
+                        axis="y", ai=0, gap=10, tree=ef.chain_tree(ORDER, "y", 0, 10))
+    assert plain.pos["music"] == pos["music"]                              # o cartão cabe: sem figurinhas, fica
+    art, _ = ef.solve(mode="drop", ref="music", order=ORDER, sizes=SIZES, start=pos, areas=[_avail(MON2)],
+                      axis="y", ai=0, gap=10, tree=ef.chain_tree(ORDER, "y", 0, 10), overhang=ov)
+    right = art.pos["music"][0] + SIZES["music"][0] + 26                   # o último pixel da figurinha
+    assert right == pytest.approx(_avail(MON2).r - ef.EDGE_MARGIN, abs=0.5)
+    assert all(ef.covered(ef.grow(Rect.of(*art.pos[k], *SIZES[k]), ov[k]), [_avail(MON2)]) for k in ORDER)
 
 
 def test_align_that_fits_is_exactly_the_old_behaviour():
@@ -344,10 +383,62 @@ def test_a_lone_widget_comes_back_with_the_slider_gap_from_both_corner_edges(env
     assert _rect(a).b == pytest.approx(area.b - edge, abs=1)
 
 
-def test_a_lone_widget_left_peeking_stays_put(env):
+def test_a_lone_widget_left_peeking_comes_back_whole(env):
+    """Sem o "Espiar": mesmo com 80 px na tela, o widget sozinho volta inteiro, como o grupo."""
     a = env.make("weather", 3000, 200)
-    _drop(env.mgr, a, MON2.r - 80 - 3000, 0)                            # 80 px na tela: dá para pegar
-    assert _rect(a).l == pytest.approx(MON2.r - 80, abs=1)
+    _drop(env.mgr, a, MON2.r - 80 - 3000, 0)
+    area = _avail(MON2)
+    assert _rect(a).r == pytest.approx(area.r - 10, abs=1)              # folga padrão (10) da borda
+    assert ef.inside(_rect(a), area)
+
+
+@pytest.mark.parametrize("on_left, mon", [(0.3, MON2), (0.7, MON1)])
+def test_a_lone_widget_on_the_seam_goes_to_the_monitor_with_most_of_it(env, on_left, mon):
+    """Não para na divisa (como o grupo): vai inteiro para o monitor que tem mais dele."""
+    a = env.make("weather", 1000, 200)
+    w = _rect(a).w
+    _drop(env.mgr, a, (MON1.r - w * on_left) - 1000, 0)
+    assert ef.inside(_rect(a), _avail(mon))
+    if mon is MON2:
+        assert _rect(a).l == pytest.approx(MON2.l + 10, abs=1)
+    else:
+        assert _rect(a).r == pytest.approx(MON1.r - 10, abs=1)
+
+
+def test_a_lone_widget_that_fits_is_judged_by_the_real_edge(env):
+    a = env.make("weather", MON2.r - 302, 200)                          # 2 px da borda: cabe, não mexe
+    before = _rect(a)
+    _drop(env.mgr, a, 0, 0)
+    assert (_rect(a).l, _rect(a).t) == (before.l, before.t)
+
+
+def test_a_lone_widget_with_stickers_keeps_the_last_pixel_off_the_edge(env, monkeypatch):
+    ov = (31.0, 25.0, 26.0, 26.0)
+    monkeypatch.setattr(am, "visual_overhang", lambda w: ov)
+    env.store["align_prefs"] = {"gap": 4}
+    a = env.make("weather", 3000, 200)
+    _drop(env.mgr, a, (MON2.r - _rect(a).w) - 3000, 0)                  # o cartão encosta; as figurinhas passam
+    assert _rect(a).r + ov[2] == pytest.approx(_avail(MON2).r - 4, abs=1)
+    _drop(env.mgr, a, 0, (_avail(MON2).b - _rect(a).b) - 5)             # encostado na barra de tarefas
+    assert _rect(a).b + ov[3] == pytest.approx(_avail(MON2).b - 4, abs=1)
+
+
+def test_keep_on_screen_after_a_change_that_is_not_a_drag(env, monkeypatch):
+    a = env.make("weather", MON2.r - 310, 200)                          # cabe, a 10 px da borda
+    env.mgr.keep_on_screen(a)
+    assert _rect(a).l == pytest.approx(MON2.r - 310, abs=1)
+    monkeypatch.setattr(am, "visual_overhang", lambda w: (0.0, 0.0, 40.0, 0.0))   # tema novo: figurinha passa
+    env.mgr.keep_on_screen(a)
+    assert _rect(a).r + 40 == pytest.approx(_avail(MON2).r - 10, abs=1)
+
+
+def test_max_card_size_leaves_room_for_the_stickers(env, monkeypatch):
+    monkeypatch.setattr(am, "visual_overhang", lambda w: (31.0, 25.0, 26.0, 26.0))
+    env.store["align_prefs"] = {"gap": 4}
+    a = env.make("weather", 2200, 200)
+    w, h = env.mgr.max_card_size(a)
+    assert w == pytest.approx(MON2.w - 8 - 57)
+    assert h == pytest.approx(MON2.h - TASK - 8 - 51)
 
 
 def test_dropping_a_lone_widget_without_animations_is_instant(env):
