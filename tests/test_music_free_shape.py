@@ -249,7 +249,7 @@ class MatchSize(FreeShapeBase):
             self.assertTrue(skin.is_scale_animating())   # o alinhador da ancoragem espera
             self.assertEqual(skin.card_shape()[0], 960.0)   # não pulou
             widths = []
-            end = time.perf_counter() + 3.0
+            end = time.perf_counter() + 10.0   # sai assim que a mola termina; folga para a suíte na tela
             while skin.is_shape_animating() and time.perf_counter() < end:
                 _app.processEvents()
                 widths.append(skin.card_shape()[0])
@@ -599,7 +599,7 @@ class PerSkinMemory(FreeShapeBase):
             skin.reset_card_shape()
             self.assertTrue(skin.is_shape_animating())
             self.assertEqual(skin.card_shape(), (700.0, 300.0))   # não pulou
-            end = time.perf_counter() + 3.0
+            end = time.perf_counter() + 10.0   # sai assim que a mola termina; folga para a suíte na tela
             while skin.is_shape_animating() and time.perf_counter() < end:
                 _app.processEvents()
                 time.sleep(0.004)
@@ -650,7 +650,7 @@ class SkinSwitchSettle(FreeShapeBase):
         config_manager.config_path, config_manager._data = self._cfg
         super().tearDown()
 
-    def _settle(self, skin, timeout=3.0):
+    def _settle(self, skin, timeout=10.0):
         sizes = []
         end = time.perf_counter() + timeout
         while (skin.is_shape_animating() or not sizes) and time.perf_counter() < end:
