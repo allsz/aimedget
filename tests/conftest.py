@@ -24,6 +24,34 @@ if not NATIVE:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+def _keep_precise_timers():
+    """
+    O Windows 11 deixa de honrar timers de 1 ms num processo cujas janelas estão todas escondidas ou cobertas: os
+    timers de 8 ms passam a bater a cada ~31 ms, com rajadas de recuperação. Na suíte na tela, depois de centenas de
+    testes, toda janela de teste está escondida, e os testes de ritmo e de mola falhavam ao acaso. No app real isso
+    só pega widgets que ninguém está vendo (os visíveis batem no ritmo pedido). Aqui o processo pede para não ser
+    estrangulado (PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION).
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _State(ctypes.Structure):
+        _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.SetProcessInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        state = _State(1, 0x4, 0)   # versão 1; controla IGNORE_TIMER_RESOLUTION; estado 0 = não ignorar
+        k32.SetProcessInformation(k32.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state))
+    except (AttributeError, OSError):
+        pass
+
+
+if NATIVE and os.name == "nt":
+    _keep_precise_timers()
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "native: precisa de janelas reais do Windows (roda com AIMEDGET_NATIVE_TESTS=1)")
 

@@ -160,6 +160,66 @@ class AlbumCoverCacheTest(unittest.TestCase):
         # Mesmo nome de álbum, artistas diferentes: chaves diferentes
         self.assertNotEqual(mw.album_tag_key("Greatest Hits", "A"), mw.album_tag_key("Greatest Hits", "B"))
 
+    def test_skips_karaoke_and_picks_matching_artist_for_localized_collab(self):
+        deezer_payload = {
+            "data": [
+                {
+                    "title": "Go Crazy (In the Style Chris Brown & Young Thug) [Karaoke Version]",
+                    "artist": {"name": "Instrumental Legends"},
+                    "album": {"id": 999, "cover_big": "https://cdn/karaoke.jpg"},
+                },
+                {
+                    "title": "Go Crazy",
+                    "artist": {"name": "Chris Brown"},
+                    "album": {"id": 555, "cover_big": "https://cdn/slime_and_b.jpg"},
+                },
+            ]
+        }
+
+        def fake_urlopen(req, timeout=None):
+            return _Resp(json.dumps(deezer_payload).encode())
+
+        with mock.patch.object(mw.urllib.request, "urlopen", fake_urlopen):
+            got = mw.fetch_online_album_art("Go Crazy", "Chris Brown e Young Thug")
+
+        self.assertEqual(got, _img("https://cdn/slime_and_b.jpg"))
+
+    def test_falls_back_to_itunes_when_deezer_only_has_karaoke(self):
+        def fake_urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else req
+            if "api.deezer.com" in url:
+                return _Resp(json.dumps({
+                    "data": [{
+                        "title": "Go Crazy [Karaoke Version]",
+                        "artist": {"name": "Instrumental Legends"},
+                        "album": {"id": 999, "cover_big": "https://cdn/karaoke.jpg"},
+                    }]
+                }).encode())
+            return _Resp(json.dumps({
+                "resultCount": 1,
+                "results": [{
+                    "trackName": "Go Crazy",
+                    "artistName": "Chris Brown & Young Thug",
+                    "collectionId": 777,
+                    "artworkUrl100": "https://cdn/itunes/100x100bb.jpg",
+                }],
+            }).encode())
+
+        with mock.patch.object(mw.urllib.request, "urlopen", fake_urlopen):
+            got = mw.fetch_online_album_art("Go Crazy", "Chris Brown e Young Thug")
+
+        self.assertEqual(got, _img("https://cdn/itunes/600x600bb.jpg"))
+
+    def test_instrumental_request_still_matches_instrumental_result(self):
+        score_requested = mw._score_cover_candidate(
+            "Go Crazy (Instrumental)", "Chris Brown", "Go Crazy (Instrumental)", "Chris Brown"
+        )
+        score_unrequested = mw._score_cover_candidate(
+            "Go Crazy (Instrumental)", "Instrumental Legends", "Go Crazy", "Chris Brown"
+        )
+        self.assertGreater(score_requested, 5)
+        self.assertLess(score_unrequested, -4)
+
 
 if __name__ == "__main__":
     unittest.main()

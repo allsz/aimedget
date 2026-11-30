@@ -87,8 +87,9 @@ class FreeCoverMixin:
     # --- Layout ---
 
     def _layout(self) -> Layout:
+        grip = self.get_resize_grip_rect().width() / max(float(self.scale), 0.01)   # a alça em unidades do desenho
         return cover_layout(float(self.canvas_w), float(self.canvas_h), self.LAYOUT_SKIN,
-                            shuffle=self.can_shuffle, repeat=self.can_repeat)
+                            shuffle=self.can_shuffle, repeat=self.can_repeat, grip=grip)
 
     def _begin_layout_frame(self) -> Layout:
         """Uma vez por pintura: as peças andam para a faixa do formato atual (com animações, deslizando)."""

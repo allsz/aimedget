@@ -6,9 +6,51 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [1.2.0] - 2026-11-29
+
+### Adicionado
+- Music: **formato livre** em todas as skins (Vinil, Capa Completa, Ecos e Capa Empilhada). Largura e altura do
+  cartão são independentes, e as peças deslizam para o layout do novo formato. "Igualar tamanho" na ancoragem
+  iguala um lado do grupo.
+- Music: **cada skin lembra o seu tamanho**. Ao trocar de skin, a nova abre do tamanho da antiga e assenta no dela
+  com uma mola. O menu Skins ganhou **Tamanho padrão**, que só aparece quando o tamanho foi alterado.
+- Music: **troca de faixa animada** (Ecos, Capa Completa e Vinil): capa, título, artista, barra de progresso e braço
+  do vinil se movem juntos. Quatro efeitos por skin no menu **Troca de faixa** (padrões: Girar, Zoom e Salto da
+  agulha).
+- Music: fundo animado quando nada está tocando; Embaralhar e Repetir somem quando o player não aceita esses comandos.
+- **Troca de skin** (Hub, Visão geral): um efeito único para todos os widgets, com oito opções (padrão: Mola).
+  Também há uma transição própria na troca de visual do Mixer de volume.
+- Timer: o **modo** (Temporizador, Cronômetro, Alarme) troca com a mesma animação do Clima (os números sobem e
+  aparecem), e **Ctrl+roda** alterna entre os modos.
+- Clima: **Ctrl+roda** alterna entre a previsão diária e por hora.
+- Hub: a lista de cidades desliza quando a ordem muda por fora (ex.: Padrão nas pastas monitoradas).
+- Widgets e grupos nunca ficam fora da tela: se sobrar menos de 50 px visíveis, voltam para dentro com uma mola e
+  respeitam a folga do alinhador.
+
+### Alterado
+- Timer: a skin Nothing Dot agora se comporta como a skin padrão (formato de hora, números digitáveis, rolagem,
+  Tab, varredura no clique, fechar e redimensionar).
+- Rolagem do Hub mais suave, e a faixa da barra de rolagem fica sempre reservada: as páginas não "pulam" mais de
+  largura quando passam a caber (ou não) na janela.
+- Os widgets reservam a margem das figurinhas dos temas desde o início, então trocar de tema não redimensiona mais a
+  janela nem faz o cartão pular um quadro.
+
 ### Corrigido
 - Widgets fixados na área de trabalho não piscam mais por cima dos apps ao clicar num widget ou no desktop. Antes,
   todos os widgets fixados (não só o clicado) subiam por um ou dois quadros e depois voltavam.
+- Music: capas online certas em parcerias com separador localizado (ex.: "Chris Brown e Young Thug"). Antes, a busca
+  podia trazer uma faixa de karaokê. A busca online também não disputa mais com a miniatura do próprio player.
+- Music: na Capa Completa e em Ecos, o botão de pular faixa não fica mais por baixo da alça de redimensionar em
+  cartões baixos: a barra de progresso encolhe um pouco e a fileira de controles anda para a esquerda.
+- Music: na Capa Empilhada, a mãozinha de puxar a capa volta ao passar de novo pela capa depois de soltá-la fora
+  dela ou de fechar o menu.
+- Music: o cursor acompanha o que está sob o mouse (alça diagonal, dedo, mão aberta/fechada, seta) mesmo depois do
+  menu de contexto, de trocar de skin ou de redimensionar. Antes, a alça podia ficar sem o cursor de redimensionar.
+- Troca de skin não deixa mais o cartão descoberto por 1 ou 2 quadros, e a troca rápida do Mixer não pisca nem
+  treme.
+- Hub: o recolher da galeria de Tema visual tem cantos arredondados desde o início e o título não é mais cortado
+  no meio. Arrastar cidades não trava mais (um arrasto cujo botão foi solto fora do alcance é encerrado), e o cartão
+  arrastado não tem mais o quadrado cinza atrás.
 
 ## [1.1.4] - 2026-11-27
 

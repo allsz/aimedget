@@ -8,7 +8,8 @@ por um único app, o **Hub**.
 
 - **Music Player** — widget que mostra e controla o que está tocando (Spotify, navegador, qualquer player que apareça
   nos controles de mídia do Windows). Quatro skins: Vinil Retrô, Capa Completa, Ecos da Capa e Capa Empilhada.
-  Capa em alta resolução, volume do player pela roda do mouse e posição/escala que se adaptam à tela.
+  Capa em alta resolução, volume do player pela roda do mouse, formato livre (cada skin lembra o seu tamanho) e
+  troca de faixa animada.
 - **Volume & mixer** — substitui o flyout de volume do Windows: volume geral, volume e mudo por aplicativo e saída
   ou entrada de áudio diferente para cada app.
 - **Caps / Num Lock** — indicador na tela ao alternar Caps Lock e Num Lock.

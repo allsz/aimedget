@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from PySide6.QtCore import QObject, Signal
@@ -412,6 +413,79 @@ def _resolve_album(album_key: str, cover_url: str, track_key: str, tag_key: str)
     return data
 
 
+_ARTIST_SPLIT_RE = re.compile(r"\s*(?:[;,/&]|\b(?:e|y|and|et|feat\.?|ft\.?|featuring)\b)\s*", re.IGNORECASE)
+_COVER_SPAM_MARKERS = ("karaoke", "instrumental", "in the style", "tribute", "lullaby", "8-bit", "ringtone")
+_COVER_VARIANT_MARKERS = ("remix", "sped up", "slowed", "acoustic", "live")
+
+
+def _norm_search_text(text: str) -> str:
+    """Normaliza texto para comparação tolerante a acentos, caixa e pontuação."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    ascii_like = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", " ", ascii_like.lower()).strip()
+
+
+def _split_artists(artist: str) -> list[str]:
+    """Separa colaborações localizadas ('Chris Brown e Young Thug', 'A & B', 'A, B') mantendo a ordem."""
+    parts = [p.strip() for p in _ARTIST_SPLIT_RE.split(artist or "") if p.strip()]
+    return parts or ([artist.strip()] if (artist or "").strip() else [])
+
+
+def _score_cover_candidate(cand_title: str, cand_artist: str, want_title: str, want_artist: str) -> int:
+    """
+    Pontua um resultado de busca (Deezer / iTunes) contra a faixa pedida.
+    Sinais: correspondência de artista, proximidade do título e penalidade para versões não pedidas (karaoke, etc.).
+    """
+    ct = _norm_search_text(cand_title)
+    ca = _norm_search_text(cand_artist)
+    wt = _norm_search_text(want_title)
+    wa_parts = [_norm_search_text(p) for p in _split_artists(want_artist) if _norm_search_text(p)]
+    score = 0
+
+    if ca and wa_parts:
+        if any(ca == p for p in wa_parts):
+            score += 6
+        elif any(p in ca or ca in p for p in wa_parts):
+            score += 4
+        else:
+            score -= 5
+
+    if ct and wt:
+        if ct == wt:
+            score += 4
+        elif ct.startswith(wt) or wt in ct:
+            score += 2
+        else:
+            score -= 3
+
+    want_all = f"{wt} {' '.join(wa_parts)}"
+    cand_all = f"{ct} {ca}"
+    for marker in _COVER_SPAM_MARKERS:
+        if marker in cand_all and marker not in want_all:
+            score -= 6
+    for marker in _COVER_VARIANT_MARKERS:
+        if marker in cand_all and marker not in want_all:
+            score -= 2
+    return score
+
+
+def _pick_best_candidate(items: list[dict], get_meta, want_title: str, want_artist: str) -> dict | None:
+    """Escolhe o melhor candidato da lista ou None se todos forem claramente errados (ex.: só karaoke)."""
+    if not items:
+        return None
+    best_item = None
+    best_score = -10**9
+    for item in items:
+        ct, ca = get_meta(item)
+        sc = _score_cover_candidate(ct, ca, want_title, want_artist)
+        if sc > best_score:
+            best_score = sc
+            best_item = item
+    return best_item if best_score >= -4 else None
+
+
 def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
     """
     Busca automaticamente a capa oficial otimizada para o tamanho do widget (500x500 / 600x600)
@@ -430,19 +504,26 @@ def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
     if clean_artist.lower() in ("artista desconhecido", "o que vamos ouvir hoje?", "md studio"):
         clean_artist = ""
 
-    query = f"{clean_title} {clean_artist}".strip()
+    primary_artist = _split_artists(clean_artist)[0] if clean_artist else ""
+    query = f"{clean_title} {primary_artist}".strip()
     if not query:
         return b""
 
     # 1. Deezer API (cover_big = 500x500px -> ~12x mais leve e nitidez 100% idêntica no widget)
     try:
-        url = f"https://api.deezer.com/search?q={urllib.parse.quote(query)}&limit=3"
+        url = f"https://api.deezer.com/search?q={urllib.parse.quote(query)}&limit=5"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             data = json.loads(resp.read().decode())
             items = data.get("data", [])
-            if items:
-                album_obj = items[0].get("album", {})
+            best = _pick_best_candidate(
+                items,
+                lambda it: (it.get("title", ""), (it.get("artist") or {}).get("name", "")),
+                clean_title,
+                clean_artist,
+            )
+            if best:
+                album_obj = best.get("album", {})
                 cover_url = (
                     album_obj.get("cover_big")
                     or album_obj.get("cover_medium")
@@ -459,16 +540,22 @@ def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
 
     # 2. iTunes Search API (600x600bb)
     try:
-        url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=3"
+        url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=5"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             data = json.loads(resp.read().decode())
-            if data.get("resultCount", 0) > 0:
-                first = data["results"][0]
-                art_100 = first.get("artworkUrl100", "")
+            results = data.get("results", [])
+            best = _pick_best_candidate(
+                results,
+                lambda it: (it.get("trackName", ""), it.get("artistName", "")),
+                clean_title,
+                clean_artist,
+            )
+            if best:
+                art_100 = best.get("artworkUrl100", "")
                 if art_100:
                     cover_url = art_100.replace("100x100bb", "600x600bb")
-                    album_key = f"itunes:{first.get('collectionId') or cover_url}"
+                    album_key = f"itunes:{best.get('collectionId') or cover_url}"
                     img_bytes = _resolve_album(album_key, cover_url, track_key, tag_key)
                     if img_bytes:
                         return img_bytes
@@ -1160,9 +1247,8 @@ class WindowsMediaWorker(QObject):
                             self._hd_cover_locked = True
                             confirm_cover(track_key, known)
                         else:
-                            # Retém suavemente a capa atual na tela até que a nova (GSMTC ou online) esteja pronta
+                            # Retém suavemente a capa atual na tela; checa o GSMTC antes de disparar busca online
                             self._hd_cover_locked = False
-                            self._trigger_hd_fetch_async(track_key, title, artist, tag_key)
 
                     # 2. Monitora o GSMTC para usar a capa nativa do player imediatamente se for quadrada/nítida
                     if not self._hd_cover_locked:
@@ -1191,6 +1277,8 @@ class WindowsMediaWorker(QObject):
                                         store_album_cover(tag_key, raw_gsmtc, aliases=(track_key,))
                                     else:
                                         _save_cover_to_disk(track_key, raw_gsmtc)
+                        if not self._hd_cover_locked:
+                            self._trigger_hd_fetch_async(track_key, title, artist, tag_key)
 
                     # Posição/duração ainda da faixa anterior (Firefox): segura em "desconhecida" até chegar a nova
                     tl_sig = timeline_signature(tl)

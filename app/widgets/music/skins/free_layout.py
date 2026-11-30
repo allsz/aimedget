@@ -72,11 +72,16 @@ ROW_SLOTS = (90.0, 76.0, 64.0)   # espaço entre os ícones da fileira de baixo,
 BAR_MIN = 160.0                  # a barra encolhe até isto antes de um ícone sair da fileira
 
 
-def _bottom_row(W: float, pad: float, slots: tuple, extras: list) -> tuple[dict, float, float, float, bool]:
+ICON_REACH = 26.0   # do centro de um ícone da fileira até a borda dele, com um respiro
+
+
+def _bottom_row(W: float, pad: float, slots: tuple, extras: list,
+                right_limit: float | None = None) -> tuple[dict, float, float, float, bool]:
     """
     Fileira de baixo: anterior | barra | próxima [aleatório] [repetir]. Primeiro aperta o espaço entre os ícones e
     encolhe a barra; só quando a barra ficaria menor que `BAR_MIN` os extras saem. Devolve (centros, x0 e x1 da barra,
-    espaço usado, se os extras cabem).
+    espaço usado, se os extras cabem). `right_limit`: centro mais à direita que um ícone pode ter (a alça de
+    redimensionar fica ali): a fileira anda para a esquerda e a barra encolhe, em vez de disputar o canto.
     """
     prev_x = pad + 14.0
     x0 = prev_x + 66.0
@@ -84,10 +89,12 @@ def _bottom_row(W: float, pad: float, slots: tuple, extras: list) -> tuple[dict,
     def place(slot: float, keys: list) -> tuple[dict, float]:
         pos = {"prev": prev_x}
         cur = W - pad - 48.0
+        if right_limit is not None:
+            cur = min(cur, right_limit)
         for key in reversed(keys):
             pos[key] = cur
             cur -= slot
-        pos["next"] = cur if keys else W - pad - 14.0
+        pos["next"] = cur if keys else (W - pad - 14.0 if right_limit is None else min(W - pad - 14.0, right_limit))
         return pos, pos["next"] - 62.0
 
     if extras:
@@ -102,10 +109,13 @@ def _bottom_row(W: float, pad: float, slots: tuple, extras: list) -> tuple[dict,
     return pos, x0, x1, slots[0], False
 
 
-def cover_layout(W: float, H: float, skin: str, shuffle: bool = True, repeat: bool = True) -> Layout:
+def cover_layout(W: float, H: float, skin: str, shuffle: bool = True, repeat: bool = True,
+                 grip: float = 0.0) -> Layout:
     """
     Ecos (`ripple`) e Capa Completa (`fullcover`): texto embaixo à esquerda, play à direita, fileira de controles.
     `shuffle`/`repeat` False: o player não aceita mudá-los, os botões não entram na fileira.
+    `grip`: lado da alça de redimensionar no desenho (0 = ignora). Se a fileira de baixo passa pela altura dela, o
+    último ícone fica à esquerda da alça.
     """
     tier = "roomy" if H >= 440 else "regular" if H >= 300 else "compact"
     pad = clamp(H * 0.104, 30.0, 56.0)
@@ -129,14 +139,16 @@ def cover_layout(W: float, H: float, skin: str, shuffle: bool = True, repeat: bo
     play_y = H * (0.40 if tier == "compact" else 256.0 / 540.0)
     slots = ROW_SLOTS[1:] if tier == "compact" else ROW_SLOTS
     extras = [k for k, on in (("shuffle", shuffle), ("repeat", repeat)) if on]
-    row, x0, x1, _slot, fits = _bottom_row(W, pad, slots, extras)
+    right_limit = W - grip - ICON_REACH if grip > 0 and bar_y + ICON_REACH > H - grip else None
+    row, x0, x1, _slot, fits = _bottom_row(W, pad, slots, extras, right_limit)
     wide = fits or not extras
     text_w = _text_width(W, pad, bar_y - d_title - title_px * 0.7, play_x, play_y, r)
     lay = Layout(f"{tier}{'' if wide else ' narrow'}")
+    edge = W - pad - 48.0 if right_limit is None else min(W - pad - 48.0, right_limit)
     if "shuffle" not in row:   # sem suporte: some no lugar de sempre (ou onde estava)
-        row["shuffle"] = W - pad - 48.0 - slots[0]
+        row["shuffle"] = edge - slots[0]
     if "repeat" not in row:
-        row["repeat"] = W - pad - 48.0
+        row["repeat"] = edge
     lay.boxes = {
         "logo": Box(pad, pad - 4.0, 44.0, 44.0, logo_on),
         "title": Box(pad, bar_y - d_title, text_w, float(title_px)),

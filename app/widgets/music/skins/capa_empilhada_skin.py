@@ -1669,14 +1669,16 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
             return
 
         hit = self._hit_test(pos)
+        # O cursor acompanha o alvo a cada movimento (não só quando ele muda): soltar a capa fora dela ou fechar o menu
+        # de contexto zera o cursor sem zerar o hover, e a mãozinha não voltava sozinha.
+        if hit == "cover":
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        elif hit:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         if hit != self.hovered_btn:
             self.hovered_btn = hit
-            if hit == "cover":
-                self.setCursor(Qt.CursorShape.OpenHandCursor)
-            elif hit:
-                self.setCursor(Qt.CursorShape.PointingHandCursor)
-            else:
-                self.setCursor(Qt.CursorShape.ArrowCursor)
             self.update()
 
     def mouseReleaseEvent(self, event):
@@ -1693,6 +1695,7 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
                 self._is_dragging_cover = False
                 self._cover_drag_dx_canvas = 0.0
                 self.setCursor(Qt.CursorShape.OpenHandCursor if hit == "cover" else Qt.CursorShape.ArrowCursor)
+                self.hovered_btn = hit
 
                 if dx_canvas <= -self.SWIPE_THRESHOLD_CANVAS:
                     # Puxou a capa para a ESQUERDA -> Ativa animação de Zoom/Fade + avanço da pilha e pula a música
