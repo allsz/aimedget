@@ -1091,8 +1091,10 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         s = float(self.scale) or 1.0
         return self._fit_shape(min(w, size[0] / s), min(h, size[1] / s))
 
-    def schedule_screen_fit(self):
+    def schedule_screen_fit(self, area=None):
         """Pede uma conferência de borda assim que o tamanho, a arte ou o monitor pararem de mudar."""
+        if area is not None:
+            self._preferred_screen_area = area
         timer = getattr(self, "_screen_fit_timer", None)
         if timer is None:
             from PySide6.QtCore import QTimer
@@ -1120,7 +1122,9 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
                 self.animate_shape_to(fw, fh, save=False)
                 self.schedule_screen_fit()     # termina de encolher; a próxima conferência só desliza
                 return
-        anchor_manager().keep_on_screen(self)
+        area = getattr(self, "_preferred_screen_area", None)
+        self._preferred_screen_area = None
+        anchor_manager().keep_on_screen(self, area=area)
 
     def handle_resize_move(self, event) -> bool:
         """

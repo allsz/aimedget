@@ -86,12 +86,16 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         config_manager.set_active_skin(skin_name)
         old_skin = self.skin
         old_pos = None
+        old_area = None
         was_visible = False
         last_state = None
 
         if old_skin is not None:
             old_pos = old_skin.card_origin()   # posição do CARTÃO: a skin nova pode ter margem diferente
             was_visible = self._is_shown()
+            if was_visible:
+                from app.core.anchor_manager import anchor_manager
+                old_area = anchor_manager().screen_area_of(old_skin)
             last_state = (
                 old_skin.title_text,
                 old_skin.artist_text,
@@ -159,13 +163,22 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         else:
             self.restore_or_center_position()
 
-        def _settle(skin=self.skin, target=settle_to):
-            if target is None or self.skin is not skin:
+        def _settle(skin=self.skin, target=settle_to, area=old_area):
+            if self.skin is not skin:
                 return
             try:
-                # Vai ao tamanho dela, mas só até onde as figurinhas cabem no monitor (o lembrado não muda)
-                skin.animate_shape_to(*skin.screen_fit_shape(*target), save=False)
-                skin.schedule_screen_fit()
+                from app.core.anchor_manager import anchor_manager
+                if target is None:
+                    if area is not None:
+                        anchor_manager().keep_on_screen(skin, area=area)
+                    return
+                # Vai ao tamanho dela, mas só até onde as figurinhas cabem no monitor (o lembrado não muda).
+                # Já inicia o deslize para dentro do monitor original em paralelo com o crescimento.
+                fit_w, fit_h = skin.screen_fit_shape(*target)
+                skin.animate_shape_to(fit_w, fit_h, save=False)
+                s = float(skin.scale) or 1.0
+                anchor_manager().keep_on_screen(skin, area=area, target_size=(fit_w * s, fit_h * s))
+                skin.schedule_screen_fit(area=area)
             except RuntimeError:
                 pass
 

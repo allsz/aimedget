@@ -244,3 +244,62 @@ def test_a_size_that_fits_is_left_alone(env):
     before = (skin.card_origin(), skin.card_shape())
     skin._run_screen_fit()
     assert (skin.card_origin(), skin.card_shape()) == before
+
+
+def test_skin_switch_from_narrow_to_wide_near_seam_slides_inward_on_original_monitor(env, monkeypatch):
+    """Trocar de uma skin estreita perto da divisa entre monitores para uma bem mais larga desliza de volta para o
+    monitor original em paralelo com o crescimento (nunca trava na divisa nem pula para o outro monitor)."""
+    from app.core import widget_animator as wa
+    from app.widgets.music import music_controller as mc
+
+    monkeypatch.setattr(wa, "animations_enabled", lambda: env.state["anim"])
+    monkeypatch.setattr(mc, "animations_enabled", lambda: env.state["anim"])
+
+    # Capa Empilhada estreita (300 px) perto da borda direita do PRIMARY (0..2560); Ripple bem mais largo (700 px)
+    config_manager.set_music_card_shape((300.0 / 0.45, 360.0 / 0.45), "card_shape_stacked")
+    config_manager.set_music_card_shape((700.0 / 0.45, 360.0 / 0.45), "card_shape_ripple")
+
+    class _DummyMedia:
+        class _Sig:
+            def connect(self, *_a): pass
+            def disconnect(self, *_a): pass
+        media_updated = _Sig()
+        def send_command(self, *_a): pass
+
+    ctrl = mc.MusicWidgetController(skin_name="capa_empilhada", media_worker=_DummyMedia())
+    try:
+        ctrl.skin.timer.stop()
+        ctrl.skin.set_scale(0.45, save_preference=False)
+        ctrl.skin.move_card_to(PRIMARY.r - 360, 400)                    # inteiro no PRIMARY, perto da divisa
+        ctrl.skin.show()
+        QApplication.processEvents()
+        assert ef.inside(_vis(ctrl.skin), _avail(PRIMARY))
+
+        env.state["anim"] = True
+        ctrl.set_skin("ripple")
+        # Conclui o overlay da troca de skin se estiver rodando para acionar `_settle` imediatamente
+        overlay = getattr(ctrl.skin, "_skin_switch_overlay", None)
+        if overlay is not None:
+            overlay.finish()
+        QApplication.processEvents()
+
+        assert am.anchor_manager()._slide is not None
+        assert am.anchor_manager()._clock.isActive()                    # deslize para dentro já começou em paralelo
+
+        for _ in range(150):
+            QTest.qWait(16)
+            if (not ctrl.skin.is_shape_animating()
+                    and am.anchor_manager()._slide is None
+                    and not getattr(ctrl.skin, "_screen_fit_timer", None).isActive()):
+                break
+
+        assert not ctrl.skin.is_shape_animating()
+        assert am.anchor_manager()._slide is None
+        vis = _vis(ctrl.skin)
+        assert ef.inside(vis, _avail(PRIMARY))                          # ficou no PRIMARY (não travou nem pulou)
+        assert vis.r == pytest.approx(_avail(PRIMARY).r - MARGIN, abs=2.0)
+    finally:
+        if ctrl.skin is not None:
+            ctrl.skin.hide()
+            ctrl.skin.deleteLater()
+        QApplication.processEvents()

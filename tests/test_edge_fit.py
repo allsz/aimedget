@@ -432,6 +432,27 @@ def test_keep_on_screen_after_a_change_that_is_not_a_drag(env, monkeypatch):
     assert _rect(a).r + 40 == pytest.approx(_avail(MON2).r - 10, abs=1)
 
 
+def test_keep_on_screen_animated_wakes_clock_and_slides_back(env):
+    a = env.make("weather", MON1.r - 180, 200)                          # atravessando a divisa MON1/MON2
+    env.state["anim"] = True
+    env.mgr.keep_on_screen(a)
+    assert env.mgr._slide is not None
+    assert env.mgr._clock.isActive()                                    # o relógio acordou sozinho (não travou)
+    for _ in range(120):
+        QTest.qWait(16)
+        if env.mgr._slide is None:
+            break
+    assert env.mgr._slide is None
+    assert ef.inside(_rect(a), _avail(MON1))
+    assert _rect(a).r == pytest.approx(_avail(MON1).r - 10, abs=1)
+
+
+def test_keep_on_screen_pins_to_preferred_area_even_when_more_than_half_crosses_seam(env):
+    a = env.make("weather", MON1.r - 210, 200)                          # 210 px no MON1
+    env.mgr.keep_on_screen(a, area=_avail(MON1), target_size=(500.0, 262.0))   # 290 px cairiam no MON2
+    assert _rect(a).l + 500.0 == pytest.approx(_avail(MON1).r - 10, abs=1)     # voltou para MON1, não pulou pro MON2
+
+
 def test_max_card_size_leaves_room_for_the_stickers(env, monkeypatch):
     monkeypatch.setattr(am, "visual_overhang", lambda w: (31.0, 25.0, 26.0, 26.0))
     env.store["align_prefs"] = {"gap": 4}
