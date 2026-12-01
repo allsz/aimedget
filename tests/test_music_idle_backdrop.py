@@ -160,6 +160,7 @@ def test_idle_to_cover_transition_never_flashes_blue_palette(cls):
             skin._idle_blend_tick(1.0 / 60.0)
         assert skin._idle_trans_p == pytest.approx(1.0)
         assert skin._idle_trans_active is False
+    skin.close()
     skin.deleteLater()
 
 
