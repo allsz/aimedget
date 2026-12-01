@@ -826,6 +826,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             return
         w, h = self._fit_shape(w, h)
         if abs(w - self.canvas_w) < 0.01 and abs(h - self.canvas_h) < 0.01:
+            self.canvas_w, self.canvas_h = w, h
             if save:
                 config_manager.set_music_card_shape((w, h), self.SHAPE_KEY)
             return
