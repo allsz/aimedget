@@ -68,10 +68,15 @@ class _FlyoutPair(unittest.TestCase):
         self.stack = osd_anchor.OsdStack(self.caps, self.mixer)
 
     def tearDown(self):
-        self.mixer._anim_timer.stop()
-        self.caps._anim_timer.stop()
-        self.mixer.hide()
-        self.caps.hide()
+        from PySide6.QtCore import QTimer
+        for w in (self.mixer, self.caps):
+            for timer in w.findChildren(QTimer):
+                timer.stop()
+            w._anim_timer.stop()
+            w.hide()
+            w.close()
+            w.deleteLater()
+        QApplication.processEvents()
 
     def anchor(self, a: str, mixer: str | None = None):
         self.stack.set_anchors(a, mixer or a)
