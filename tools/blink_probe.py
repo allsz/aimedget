@@ -202,6 +202,7 @@ def run(effects: list[str], rounds: int, verbose: bool = True):
     """Devolve (autoteste ok, {efeito: (trocas que piscaram, trocas com o centro descoberto no meio)})."""
     app = QApplication.instance() or QApplication(sys.argv)
     from app.core import desktop_layer, skin_switch, widget_animator
+    from app.core.anchor_manager import anchor_manager
     from app.core.config_manager import config_manager
     from app.widgets.timer.skins.nothing_dot_skin import NothingDotTimerSkin
     from app.widgets.timer.skins.windows_skin import WindowsTimerSkin
@@ -212,6 +213,7 @@ def run(effects: list[str], rounds: int, verbose: bool = True):
         mock.patch.object(config_manager, "get_widget_desktop_mode", return_value=False),   # sempre no topo
         mock.patch.object(widget_animator, "animations_enabled", return_value=True),
         mock.patch.object(config_manager, "save_timer_position", return_value=None),
+        mock.patch.object(anchor_manager(), "register", return_value=None),
     ]
     for p in patches:
         p.start()
@@ -346,6 +348,7 @@ def run_theme(kind: str, rounds: int = 8, verbose: bool = True):
 
     app = QApplication.instance() or QApplication(sys.argv)
     from app.core import desktop_layer, widget_animator
+    from app.core.anchor_manager import anchor_manager
     from app.core.config_manager import config_manager
     from app.core.theme_crossfade import theme_crossfade
 
@@ -357,6 +360,7 @@ def run_theme(kind: str, rounds: int = 8, verbose: bool = True):
     patches = [
         mock.patch.object(config_manager, "get_widget_desktop_mode", return_value=False),
         mock.patch.object(widget_animator, "animations_enabled", return_value=True),
+        mock.patch.object(anchor_manager(), "register", return_value=None),
     ]
     for p in patches:
         p.start()
