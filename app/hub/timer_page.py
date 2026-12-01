@@ -432,15 +432,21 @@ class TimerPage(BaseHubPage):
         """A skin ativa aceita temas visuais? (Skins com arte própria, vindas de pacotes, não aceitam.)"""
         return skin_supports_themes(init_timer_skin_specs(), skin_key or self.bridge.timer_controller.active_skin_name)
 
-    def _sync_theme_picker_kind(self, skin_key: str):
+    def _sync_theme_picker_kind(self, skin_key: str) -> bool:
         is_nothing = (skin_key == "nothing_dot")
+        changed = (not self.nothing_theme_picker.isHidden()) != is_nothing
         self.theme_picker.setVisible(not is_nothing)
         self.nothing_theme_picker.setVisible(is_nothing)
+        return changed
 
     def _on_active_timer_skin_changed(self, skin_key: str):
-        """Mostra a galeria de temas certa para a skin ativa (Windows ou Nothing Dot)."""
-        self._sync_theme_picker_kind(skin_key)
-        self.theme_section.set_open(self._active_skin_supports_themes(skin_key))
+        """Mostra a galeria de temas certa para a skin ativa (Windows ou Nothing Dot).
+        Ao recolher para uma skin sem temas, mantém a galeria atual intacta até fechar — senão a foto do
+        recolhimento trocava para a outra galeria e dava um salto de altura antes de encolher."""
+        supports = self._active_skin_supports_themes(skin_key)
+        if supports and self._sync_theme_picker_kind(skin_key):
+            self.theme_section.invalidate_snapshot()
+        self.theme_section.set_open(supports)
 
     def _on_skin_selected(self, skin_key: str):
         if skin_key in self.bridge.timer_controller.available_skins():
