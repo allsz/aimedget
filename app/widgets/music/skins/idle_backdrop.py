@@ -198,7 +198,7 @@ def render_idle_dot_dual_aura(
     Desenha o fundo ocioso "Dot-Matrix Dual Aura" dentro de `card_rect` (já recortado).
 
     Camadas:
-    1. Base neutra do `HubTheme` (`#FFFFFF` Light, `#202020` Dark, `#000000` OLED).
+    1. Base neutra do `HubTheme` (`#FFFFFF` Light, `#202020` Dark, `#101012` OLED).
     2. Lavagem suave fixa nos cantos (quente no topo-direito, fria na base-esquerda).
     3. Dois orbes pré-renderizados (`QPixmap`) orbitando lentamente (18 s) quando `animate=True`.
     4. Grade sutil de micro-pontos (`QBrush` em ladrilho) sobre toda a superfície.

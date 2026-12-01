@@ -50,7 +50,7 @@ def test_only_three_skins_opt_in_to_app_idle_backdrop():
     [
         (THEME_LIGHT, "#ffffff"),
         (THEME_DARK, "#202020"),
-        (THEME_TRUE_DARK, "#000000"),
+        (THEME_TRUE_DARK, "#101012"),
     ],
 )
 def test_idle_backdrop_reacts_to_light_dark_and_oled(hub_theme, expected_base_hex):

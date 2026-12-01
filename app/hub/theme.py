@@ -74,24 +74,24 @@ THEME_DARK = HubTheme(
     hover="#2A2A2A",
 )
 
-# True Dark (OLED) - preto absoluto, profundidade por bordas finas em vez de cinza chapado
+# True Dark (OLED) - tons de preto em camadas (obsidian/grafite profundo), separando sidebar, fundo e cards
 THEME_TRUE_DARK = HubTheme(
     mode="true_dark",
     is_dark=True,
-    bg="#000000",         # Preto absoluto
-    sidebar_bg="#000000", # Sidebar separada apenas pela borda
-    panel="#0A0A0A",      # Cards quase pretos, elevação mínima
-    panel2="#141414",     # Controles secundários, chips e item ativo
-    line="#232323",       # Bordas e divisores ultra-sutis
-    text="#FFFFFF",
-    body="#D4D4D4",
-    mute="#8A8A8A",       # ~6:1 sobre #000000
+    bg="#101012",         # Preto obsidian suave para o fundo principal
+    sidebar_bg="#0A0A0C", # Sidebar mais profunda para ancorar a navegação
+    panel="#17171A",      # Cards elevados em tom de preto grafite
+    panel2="#202024",     # Controles secundários, chips e item ativo
+    line="#26262B",       # Bordas e divisores finos e nítidos
+    text="#F5F5F7",
+    body="#D4D4D9",
+    mute="#86868F",       # Contraste confortável sobre #101012 e #17171A
     accent="#FFA336",
     accent_hover="#FF9419",
     ink="#1A1305",
-    stage_bg="#050505",
-    menu_bg="#000000",    # Menu herda o preto puro
-    hover="#161616",
+    stage_bg="#0C0C0E",
+    menu_bg="#141417",    # Menus de contexto em camada intermediária
+    hover="#25252A",
 )
 
 THEME_MODES = ("system", "light", "dark", "true_dark")
