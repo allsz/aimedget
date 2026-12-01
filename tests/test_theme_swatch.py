@@ -64,6 +64,40 @@ class TestThemeSwatch(unittest.TestCase):
         self.assertEqual(group.button("true_dark").property("selected"), "true")
         self.assertEqual(group.button("dark").property("selected"), "false")
 
+    def test_fan_and_bloom_hover_and_select_pop(self):
+        group = ThemeSwatchGroup(
+            [("light", "Light"), ("dark", "Dark"), ("true_dark", "OLED"), ("system", "System")],
+            on_pick=lambda _: None,
+            theme=THEME_DARK,
+            selected="light",
+        )
+        self.assertEqual([s.key for s in group._slots], ["light", "dark", "true_dark", "system"])
+
+        # Selecting OLED pops it in place without reordering the stack
+        group.set_selected("true_dark", animated=True)
+        self.assertEqual([s.key for s in group._slots], ["light", "dark", "true_dark", "system"])
+        self.assertTrue(group._timer.isActive())
+        self.assertLess(group._slots[2].k.x, 1.0)
+
+        # Hovering slot 1 lifts it, fans neighbors sideways, and tilts them outward
+        group._on_hover_changed("dark", True)
+        self.assertLess(group._slots[1].y.t, 0.0)
+        self.assertGreater(group._slots[1].k.t, 1.0)
+        self.assertLess(group._slots[0].lean.t, 0.0)
+        self.assertLess(group._slots[0].rot.t, 0.0)
+        self.assertGreater(group._slots[2].lean.t, 0.0)
+        self.assertGreater(group._slots[2].rot.t, 0.0)
+
+        # Release hover and step springs to rest
+        group._on_hover_changed("dark", False)
+        for _ in range(180):
+            if not group._timer.isActive():
+                break
+            group._last_t -= 0.016
+            group._tick()
+        self.assertFalse(group._timer.isActive())
+        self.assertAlmostEqual(group._slots[0].rot.x, 0.0, places=2)
+
     def test_general_page_swatches_and_compact_copy(self):
         orig = i18n.current_language
         try:
