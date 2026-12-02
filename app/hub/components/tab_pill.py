@@ -300,7 +300,7 @@ class PillButton(QPushButton):
             painter.setBrush(fill)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
         resting = QColor(self._theme.text if hovered else self._theme.body)
-        painter.setPen(_mix(resting, QColor(self._theme.bg), cover))
+        painter.setPen(_mix(resting, QColor(self._theme.chip_ink), cover))
         painter.setFont(self.font())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
 
@@ -318,11 +318,11 @@ class ChipGroup(QWidget):
             layout.setContentsMargins(3, 3, 3, 3)
             layout.setSpacing(2)
             self.setFixedHeight(36)
-            self._pill = TabPill(self, vertical=False, color=theme.text, radius=7.0, outline=None)
+            self._pill = TabPill(self, vertical=False, color=theme.chip_on, radius=7.0, outline=None)
         else:
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(6)
-            self._pill = TabPill(self, vertical=False, color=theme.text, radius=6.0, outline=theme.line)
+            self._pill = TabPill(self, vertical=False, color=theme.chip_on, radius=6.0, outline=theme.line)
         self._buttons: dict = {}
         for key, text in chips:
             btn = PillButton(text, lambda: self._pill, theme, self)
@@ -372,7 +372,7 @@ class ChipGroup(QWidget):
 
     def set_theme(self, theme: HubTheme):
         self._theme = theme
-        self._pill.set_colors(theme.text, None if self._segmented else theme.line)
+        self._pill.set_colors(theme.chip_on, None if self._segmented else theme.line)
         for btn in self._buttons.values():
             btn.set_theme(theme)
         if self._segmented:

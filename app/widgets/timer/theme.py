@@ -72,7 +72,10 @@ class TimerTheme:
         """As cores do app com as do tema por cima."""
         if not self.colors:
             return hub
-        return replace(hub, **{field: color.name(QColor.NameFormat.HexArgb) for field, color in self.colors})
+        changes = {field: color.name(QColor.NameFormat.HexArgb) for field, color in self.colors}
+        if "panel" in changes:   # o fundo escolhido pelo tema vence a regra do app (HubTheme.widget_bg)
+            changes["own_widget_bg"] = changes["panel"]
+        return replace(hub, **changes)
 
 
 DEFAULT_THEME = TimerTheme()

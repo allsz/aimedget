@@ -9,19 +9,22 @@ from app.core.i18n import i18n, t
 from app.core.version import __version__
 from app.services.updater_service import UpdateInfo, is_installed_build, updater_service
 from app.hub.components.accent_entry import AccentEntryRow
+from app.hub.components.autumn_options import AutumnOptions, SageOptions, ThemeOptionsStack
 from app.hub.components.tab_pill import ChipGroup
 from app.hub.components.theme_swatch import ThemeSwatchGroup
 from app.hub.components.hue_slider import MARGIN as SLIDER_MARGIN, HueSlider
 from app.hub.components.theme_import_dialog import warning_color
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.theme import (
+    AUTUMN,
     DEFAULT_ACCENT_HUE,
     HubTheme,
-    THEME_DARK,
-    THEME_LAVENDER,
+    SAGE,
     THEME_LIGHT,
+    default_accent,
     derive_accent,
     fit_accent,
+    has_own_accent,
     hue_of,
     parse_color,
 )
@@ -40,6 +43,9 @@ class GeneralPage(BaseHubPage):
         on_theme_change=None,
         on_language_change=None,
         on_accent_change=None,
+        on_autumn_mode=None,
+        on_autumn_backdrop=None,
+        on_sage_mode=None,
         current_pref: str = "system",
         current_lang: str | None = None,
         theme: HubTheme = THEME_LIGHT,
@@ -54,6 +60,9 @@ class GeneralPage(BaseHubPage):
         self._on_theme_change = on_theme_change
         self._on_language_change = on_language_change
         self._on_accent_change = on_accent_change
+        self._on_autumn_mode = on_autumn_mode
+        self._on_autumn_backdrop = on_autumn_backdrop
+        self._on_sage_mode = on_sage_mode
         self._current_pref = current_pref
         self._current_lang = current_lang or config_manager.get_language("pt")
         self._build_settings()
@@ -142,6 +151,8 @@ class GeneralPage(BaseHubPage):
             ("lavender", "gen_theme_lavender"),
             ("dark", "gen_theme_dark"),
             ("true_dark", "gen_theme_true_dark"),
+            (AUTUMN, "gen_theme_autumn"),
+            (SAGE, "gen_theme_sage"),
             ("system", "gen_theme_system"),
         ]
         self._theme_group = ThemeSwatchGroup(
@@ -152,7 +163,27 @@ class GeneralPage(BaseHubPage):
         )
         self._theme_chips = self._theme_group.buttons
         row3.addWidget(self._theme_group, alignment=Qt.AlignmentFlag.AlignVCenter)
-        c_layout.addLayout(row3)
+        # As opções do Outono e da Sálvia se abrem logo abaixo; o vão até elas fica DENTRO da seção, para fechar junto
+        theme_box = QVBoxLayout()
+        theme_box.setSpacing(0)
+        theme_box.addLayout(row3)
+        self.autumn_options = AutumnOptions(
+            mode=config_manager.get_autumn_mode(),
+            backdrop=config_manager.get_autumn_backdrop(),
+            on_mode=self._set_autumn_mode,
+            on_backdrop=self._set_autumn_backdrop,
+            theme=self._theme,
+            opened=self._current_pref == AUTUMN,
+        )
+        self.sage_options = SageOptions(
+            mode=config_manager.get_sage_mode(),
+            on_mode=self._set_sage_mode,
+            theme=self._theme,
+            opened=self._current_pref == SAGE,
+        )
+        self.theme_options = ThemeOptionsStack({AUTUMN: self.autumn_options, SAGE: self.sage_options})
+        theme_box.addWidget(self.theme_options)
+        c_layout.addLayout(theme_box)
 
         sep3 = QFrame()
         sep3.setFrameShape(QFrame.Shape.HLine)
@@ -430,21 +461,39 @@ class GeneralPage(BaseHubPage):
         self._theme_group.set_selected(mode)
         if self._on_theme_change:
             self._on_theme_change(mode)
+        # Depois de trocar o tema: as peças da seção são fotografadas já nas cores novas
+        self.theme_options.set_open(mode)
+
+    def _set_sage_mode(self, mode: str):
+        if self._on_sage_mode:
+            self._on_sage_mode(mode)
+
+    def _set_autumn_mode(self, mode: str):
+        if self._on_autumn_mode:
+            self._on_autumn_mode(mode)
+
+    def _set_autumn_backdrop(self, backdrop: str):
+        if self._on_autumn_backdrop:
+            self._on_autumn_backdrop(backdrop)
+
+    def use_accent(self, accent):
+        """A cor de destaque guardada mudou por fora (o Outono tem a dele): o seletor e o campo acompanham."""
+        self._accent_spec = accent
+        if accent is not None:   # sem cor própria, set_theme já leva o seletor ao matiz do tema
+            self.hue_slider.set_hue(hue_of(accent) if isinstance(accent, str) else accent, animated=True)
+        self._set_accent_invalid(False)
 
     # --- Cor de destaque ---
 
     def _default_accent(self, theme: HubTheme | None = None) -> str:
-        """Cor de destaque padrão do modo atual (lavanda em Lavanda; âmbar nos demais modos)."""
-        th = theme or self._theme
-        if th.mode == "lavender":
-            return THEME_LAVENDER.accent
-        return (THEME_DARK if th.is_dark else THEME_LIGHT).accent
+        """Cor de destaque padrão do tema atual (Lavanda, Outono e Sálvia têm a própria; âmbar nos demais)."""
+        return default_accent(theme or self._theme)
 
     def _default_hue(self, theme: HubTheme | None = None) -> int:
         """Matiz padrão do modo atual para posicionar o seletor."""
         th = theme or self._theme
-        if th.mode == "lavender":
-            return hue_of(THEME_LAVENDER.accent)
+        if has_own_accent(th):
+            return hue_of(default_accent(th))
         return DEFAULT_ACCENT_HUE
 
     def _shown_accent(self) -> str:
@@ -589,6 +638,7 @@ class GeneralPage(BaseHubPage):
         if hasattr(self, "_theme_modes"):
             for mode_key, i18n_key in self._theme_modes:
                 self._theme_group.set_label(mode_key, t(i18n_key))
+            self.theme_options.retranslate_ui()
         if hasattr(self, "_lang_chips"):
             from app.core.i18n import i18n
             self._current_lang = i18n.current_language
@@ -649,4 +699,5 @@ class GeneralPage(BaseHubPage):
                 }}
             """)
         self._theme_group.set_theme(theme)
+        self.theme_options.set_theme(theme)
         self._lang_group.set_theme(theme)

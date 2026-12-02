@@ -57,10 +57,10 @@ def _alpha(hex_color: str, alpha: int) -> QColor:
 
 @lru_cache(maxsize=16)
 def nothing_theme_from_hub(hub: HubTheme) -> NothingDotTheme:
-    """As cores do app na linguagem Nothing: fundo do app (off-white no claro), texto e destaque do Hub; pontos
+    """As cores do app na linguagem Nothing: fundo dos widgets do app, texto e destaque do Hub; pontos
     apagados no tom do texto."""
     return NothingDotTheme(
-        card_bg=QColor(hub.bg),
+        card_bg=QColor(hub.widget_bg),
         border=QColor(hub.line),
         text=QColor(hub.text),
         muted_text=_alpha(hub.text, 145),

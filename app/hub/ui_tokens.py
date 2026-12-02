@@ -22,6 +22,9 @@ BADGE_GAP = 6          # entre um título e o "?" (HelpBadge) ao lado
 # Botões
 CHIP_GAP = 8           # entre chips/botões lado a lado
 
+# Miniaturas
+THUMB_GAP = 14         # entre as duas meias janelas do fundo (opções do tema Outono)
+
 # Listas empilhadas (cidades, pastas)
 STACK_GAP = 10         # entre itens empilhados de um cartão de lista (lista, botão, busca)
 LIST_ROW_GAP = 6       # folga sob cada linha da lista; fica dentro da linha para fechar junto com ela

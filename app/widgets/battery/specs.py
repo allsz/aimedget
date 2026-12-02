@@ -10,6 +10,7 @@ from app.core.preview_registry import WidgetSpec, get_widget_spec, register_widg
 from app.services.battery.models import KIND_CONTROLLER, KIND_KEYBOARD, KIND_MOUSE, BatteryDevice
 from app.widgets.battery import layout as lay
 from app.widgets.battery.card_painter import (
+    PALETTES,
     THEME_BLACK,
     THEME_DARK,
     THEME_LAVENDER,
@@ -44,6 +45,8 @@ def paint_battery(p: QPainter, rect: QRectF, state=None, theme=None):
     mode = getattr(theme, "mode", None)
     if mode == "true_dark":
         card_mode = THEME_BLACK
+    elif mode in PALETTES:
+        card_mode = mode
     elif mode == "lavender":
         card_mode = THEME_LAVENDER
     elif theme is not None and not getattr(theme, "is_dark", True):

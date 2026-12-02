@@ -393,7 +393,7 @@ class HubAccentFlowTests(unittest.TestCase):
         for r in hub._wipe_carved_rects():
             live = live.subtracted(QRegion(r))
         buttons = hub.page_gen._theme_group.buttons
-        self.assertEqual(len(buttons), 5)
+        self.assertEqual(len(buttons), 7)
         for key, b in buttons.items():
             rect = QRect(b.mapTo(hub.shell, QPoint(0, 0)), b.size())
             self.assertFalse(live.intersects(rect), key)

@@ -153,7 +153,7 @@ def paint_windows_timer(
     )
 
     # 2. Superfície do Card Fluent (Tons do Hub)
-    bg_color = QColor(theme.panel)
+    bg_color = QColor(theme.widget_bg)
     p.setBrush(QBrush(bg_color))
     p.setPen(Qt.PenStyle.NoPen)
     p.drawRoundedRect(card, CORNER_RADIUS, CORNER_RADIUS)

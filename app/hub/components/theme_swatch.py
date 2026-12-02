@@ -6,6 +6,7 @@ Cada opção é um círculo preenchido com a cor de fundo real do modo correspon
 - Escuro: THEME_DARK.bg
 - OLED: THEME_TRUE_DARK.bg
 - Sistema: metade Claro (canto superior esquerdo) e metade Escuro (canto inferior direito) em diagonal 50/50.
+- Outono (e os três modos dele): o pôr do sol em degradê, de cima para baixo.
 
 Física Fan & Bloom (280ms):
 - Círculos sobrepostos em pilha horizontal com recorte na cor do card.
@@ -18,9 +19,10 @@ import time
 from typing import Callable, Iterable, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
+from app.hub.components.dot_field import surface_color
 from app.hub.components.tab_pill import Blend
 from app.hub.theme import HubTheme, THEME_DARK, THEME_LIGHT, THEME_TRUE_DARK
 
@@ -40,6 +42,18 @@ LEAN_AMP = 11.0
 ROT_AMP = 7.0
 SCALE_HOVER = 1.14
 SCALE_PRESS = 0.94
+
+
+# Degradês (posição, cor) dos círculos do Outono e da Sálvia, do alto para a base
+GRADIENT_FILLS = {
+    "autumn": ((0.0, "#24160F"), (0.30, "#5D2E1C"), (0.55, "#A45631"), (0.78, "#D38D5C"), (1.0, "#EAC08C")),
+    "autumn_light": ((0.20, "#FFF8EC"), (0.60, "#F3D6AE"), (1.0, "#D99B68")),
+    "autumn_dark": ((0.10, "#24160F"), (0.40, "#5D2E1C"), (0.70, "#A45631"), (1.0, "#EAC08C")),
+    "autumn_oled": ((0.35, "#000000"), (0.60, "#24160F"), (1.0, "#A45631")),
+    "sage": ((0.0, "#F2F4F2"), (0.45, "#B9C6B7"), (1.0, "#576E54")),
+    "sage_light": ((0.30, "#F2F4F2"), (1.0, "#B9C6B7")),
+    "sage_dark": ((0.25, "#172016"), (1.0, "#576E54")),
+}
 
 
 @dataclass
@@ -160,9 +174,9 @@ class ThemeSwatchButton(QAbstractButton):
         return r.adjusted(-expand, -expand, expand, expand)
 
     def _inner_border_color(self) -> QColor:
-        if self._mode in ("light", "lavender"):
+        if self._mode in ("light", "lavender", "autumn_light", "sage", "sage_light"):
             return QColor(0, 0, 0, 44)
-        if self._mode in ("dark", "true_dark"):
+        if self._mode in ("dark", "true_dark", "autumn", "autumn_dark", "autumn_oled", "sage_dark"):
             return QColor(255, 255, 255, 62) if self._theme.is_dark else QColor(0, 0, 0, 40)
         return QColor(255, 255, 255, 56) if self._theme.is_dark else QColor(0, 0, 0, 48)
 
@@ -186,7 +200,7 @@ class ThemeSwatchButton(QAbstractButton):
 
         # 0. Recorte circular na cor da superfície do card (separa círculos sobrepostos)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(self._theme.panel))
+        p.setBrush(surface_color(self, self._theme))
         p.drawEllipse(cutout)
 
         # 1. Anel externo de seleção / foco / hover
@@ -230,6 +244,12 @@ class ThemeSwatchButton(QAbstractButton):
             p.drawRect(swatch)
         elif self._mode == "true_dark":
             p.setBrush(QColor(THEME_TRUE_DARK.bg))
+            p.drawRect(swatch)
+        elif self._mode in GRADIENT_FILLS:
+            grad = QLinearGradient(swatch.topLeft(), swatch.bottomLeft())
+            for pos, color in GRADIENT_FILLS[self._mode]:
+                grad.setColorAt(pos, QColor(color))
+            p.setBrush(grad)
             p.drawRect(swatch)
         else:
             # Sistema: 50% Claro (canto superior esquerdo) + 50% Escuro (canto inferior direito) em diagonal

@@ -43,7 +43,7 @@ def _mix(a: str, b: str, amount: float, alpha: int = 255) -> QColor:
 @lru_cache(maxsize=16)
 def mixer_theme_from_hub(hub: HubTheme) -> MixerTheme:
     return MixerTheme(
-        card_bg=_c(hub.panel, 248),
+        card_bg=_c(hub.widget_bg, 248),
         border=_c(hub.line),
         text=_c(hub.text),
         muted_text=_c(hub.mute),
@@ -52,7 +52,7 @@ def mixer_theme_from_hub(hub: HubTheme) -> MixerTheme:
         thumb=_c(hub.accent),
         thumb_outer=_c(hub.panel2),
         thumb_border=_c(hub.line),
-        track_inactive=_mix(hub.mute, hub.panel, 0.45),
+        track_inactive=_mix(hub.mute, hub.widget_bg, 0.45),
         button_bg=_c(hub.panel2),
         button_hover=_mix(hub.panel2, hub.text, 0.07),
         button_pressed=_mix(hub.panel2, hub.bg, 0.6),
@@ -60,7 +60,7 @@ def mixer_theme_from_hub(hub: HubTheme) -> MixerTheme:
         divider=_c(hub.line),
         on_accent=_c(hub.ink),
         switch_on=_c(hub.accent),
-        drawer_bg=_mix(hub.panel, hub.text, 0.04, 250),
+        drawer_bg=_mix(hub.widget_bg, hub.text, 0.04, 250),
         drawer_border=_c(hub.line),
         tabs_bg=_c(hub.panel2, 220),
         tabs_border=_c(hub.line),
@@ -70,7 +70,7 @@ def mixer_theme_from_hub(hub: HubTheme) -> MixerTheme:
 @lru_cache(maxsize=16)
 def keylock_theme_from_hub(hub: HubTheme) -> KeyLockTheme:
     return KeyLockTheme(
-        card_bg=_c(hub.panel, 248),
+        card_bg=_c(hub.widget_bg, 248),
         border=_c(hub.line),
         text=_c(hub.text),
         icon=_c(hub.text),

@@ -112,9 +112,9 @@ class TimerPaintTests(_Isolated):
         self.assertEqual(img.pixelColor(30, 140).name(), "#00ff00")          # canto de baixo do cartão
         self.assertEqual(img.pixelColor(2, 2).alpha(), 0)                     # fora do cartão: transparente
 
-    def test_without_art_the_card_is_the_app_panel(self):
+    def test_without_art_the_card_is_the_app_widget_color(self):
         img = self.render(THEME_DARK, None)
-        self.assertEqual(img.pixelColor(30, 140).name(), QColor(THEME_DARK.panel).name())
+        self.assertEqual(img.pixelColor(30, 140).name(), QColor(THEME_DARK.widget_bg).name())
 
     def test_live_skin_uses_theme_colors_on_top_of_the_app(self):
         self.install(timer_theme.loader, "lav", {"card_bg": "#f3ecff"})

@@ -305,7 +305,7 @@ class PreviewCard(QWidget):
         # Fundo sutil do palco para destacar o widget
         stage_path = QPainterPath()
         stage_path.addRoundedRect(stage_rect, card_radius - 2.0, card_radius - 2.0)
-        p.fillPath(stage_path, QColor(self._theme.panel))
+        p.fillPath(stage_path, QColor(self._theme.widget_inset))
 
         # Obtenção / Atualização do Pixmap em Cache
         dpr = self.devicePixelRatioF()

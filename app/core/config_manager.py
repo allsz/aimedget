@@ -512,27 +512,62 @@ class ConfigManager:
             hub_cfg["last_theme_dir"] = str(path)
             self._save()
 
+    def get_autumn_mode(self) -> str:
+        """Modo do tema Outono: 'light', 'dark' (padrão) ou 'true_dark'."""
+        value = self._data.get("hub", {}).get("autumn_mode")
+        return value if value in ("light", "dark", "true_dark") else "dark"
+
+    def set_autumn_mode(self, mode: str):
+        self._data.setdefault("hub", {})["autumn_mode"] = str(mode)
+        self._save()
+
+    def get_autumn_backdrop(self) -> str:
+        """Fundo do tema Outono: 'full' (Destacado, padrão) ou 'night' (Discreto)."""
+        value = self._data.get("hub", {}).get("autumn_backdrop")
+        return value if value in ("full", "night") else "full"
+
+    def set_autumn_backdrop(self, backdrop: str):
+        self._data.setdefault("hub", {})["autumn_backdrop"] = str(backdrop)
+        self._save()
+
+    def get_sage_mode(self) -> str:
+        """Modo do tema Sálvia: 'light' (padrão) ou 'dark'."""
+        value = self._data.get("hub", {}).get("sage_mode")
+        return value if value in ("light", "dark") else "light"
+
+    def set_sage_mode(self, mode: str):
+        self._data.setdefault("hub", {})["sage_mode"] = str(mode)
+        self._save()
+
+    def _accent_prefix(self) -> str:
+        """Outono e Sálvia guardam a própria cor de destaque: a 1ª vez usam a do tema, uma troca feita neles fica neles,
+        e sair devolve a cor que os outros temas usam."""
+        theme = self._data.get("hub", {}).get("theme")
+        return f"{theme}_" if theme in ("autumn", "sage") else ""
+
     def get_hub_accent(self):
-        """Cor de destaque escolhida: '#RRGGBB' (cor exata), int 0-359 (matiz) ou None (âmbar padrão do app)."""
+        """Cor de destaque do tema em uso: '#RRGGBB' (cor exata), int 0-359 (matiz) ou None (a própria do tema)."""
         hub_cfg = self._data.get("hub", {})
-        color = hub_cfg.get("accent_color")
+        prefix = self._accent_prefix()
+        color = hub_cfg.get(prefix + "accent_color")
         if isinstance(color, str):
             import re
             if re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
                 return color.upper()
-        value = hub_cfg.get("accent_hue")
+        value = hub_cfg.get(prefix + "accent_hue")
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         return int(value) % 360
 
     def set_hub_accent(self, accent):
         hub_cfg = self._data.setdefault("hub", {})
-        hub_cfg.pop("accent_hue", None)
-        hub_cfg.pop("accent_color", None)
+        prefix = self._accent_prefix()
+        hub_cfg.pop(prefix + "accent_hue", None)
+        hub_cfg.pop(prefix + "accent_color", None)
         if isinstance(accent, str):
-            hub_cfg["accent_color"] = accent.upper()
+            hub_cfg[prefix + "accent_color"] = accent.upper()
         elif accent is not None:
-            hub_cfg["accent_hue"] = int(accent) % 360
+            hub_cfg[prefix + "accent_hue"] = int(accent) % 360
         self._save()
 
     def get_language(self, default: str = "pt") -> str:

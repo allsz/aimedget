@@ -51,12 +51,12 @@ class NavItemButton(QPushButton):
     def set_active(self, active: bool, theme: HubTheme):
         self.setProperty("active", "true" if active else "false")
         if active:
-            self.lbl_title.setStyleSheet(f"color: {theme.text}; font-size: 13.5px; font-weight: 600;")
+            self.lbl_title.setStyleSheet(f"color: {theme.pill_ink or theme.text}; font-size: 13.5px; font-weight: 600;")
             self.badge.setStyleSheet(
                 f"background-color: {theme.accent}; color: {theme.ink}; border-radius: 4px; font-size: 10.5px; font-weight: 600;"
             )
         else:
-            self.lbl_title.setStyleSheet(f"color: {theme.mute}; font-size: 13.5px; font-weight: 400;")
+            self.lbl_title.setStyleSheet(f"color: {theme.nav or theme.mute}; font-size: 13.5px; font-weight: 400;")
             self.badge.setStyleSheet(
                 f"background-color: {theme.panel2}; color: {theme.mute}; border-radius: 4px; font-size: 10.5px; font-weight: 500;"
             )
@@ -106,7 +106,7 @@ class HubSidebar(QWidget):
         layout.addWidget(brand)
 
         # Pílula que desliza (eixo Y) atrás do item ativo; o fundo do item ativo no QSS é transparente
-        self._pill = TabPill(self, vertical=True, color=self._theme.panel2, radius=6.0)
+        self._pill = TabPill(self, vertical=True, color=self._theme.pill or self._theme.panel2, radius=6.0)
 
         # Lista de itens
         for key, i18n_key in self.NAV_ITEMS:
@@ -142,6 +142,6 @@ class HubSidebar(QWidget):
 
     def update_theme(self, theme: HubTheme):
         self._theme = theme
-        self._pill.set_colors(theme.panel2)
+        self._pill.set_colors(theme.pill or theme.panel2)
         for k, btn in self._buttons.items():
             btn.set_active(k == self._current_page, self._theme)

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from app.core.config_manager import config_manager
 from app.core.i18n import t
-from app.core.theme_crossfade import mode_crossfade, theme_crossfade
+from app.core.theme_crossfade import SplitFold, mode_crossfade
 from app.core.widget_animator import animations_enabled
 from app.core.version import __version__
 from app.hub.components.message_dialog import confirm
@@ -401,6 +401,7 @@ class AimedgetHubWindow(QMainWindow):
     def _build_ui(self):
         # Importados aqui (e não no topo): na partida minimizada o Hub só é montado depois, e estes módulos pesam
         # cerca de 0,4 s de import
+        from app.hub.components.dot_field import DotField
         from app.hub.components.page_transition import PageTransition
         from app.hub.components.sidebar import HubSidebar
         from app.hub.pages import GeneralPage, LockKeysPage, MusicPage, OverviewPage, TimerPage, VolumePage
@@ -427,6 +428,9 @@ class AimedgetHubWindow(QMainWindow):
         main_layout.addWidget(self.stack, stretch=1)
         self._page_transition = PageTransition(self.stack)
 
+        # Fundo vivo do tema Outono, atrás de tudo (oculto nos outros temas)
+        self.dot_field = DotField(self.shell, self.sidebar, self.stack)
+
         # Instanciar as páginas
         self.page_overview = OverviewPage(theme=self._current_theme, parent=self.stack)
         self.page_overview.customize_requested.connect(self._on_customize_requested)
@@ -443,6 +447,9 @@ class AimedgetHubWindow(QMainWindow):
             on_theme_change=self._change_theme_mode,
             on_language_change=self._change_language,
             on_accent_change=self._change_accent,
+            on_autumn_mode=self._change_autumn_mode,
+            on_autumn_backdrop=self._change_autumn_backdrop,
+            on_sage_mode=self._change_sage_mode,
             current_pref=self._theme_preference,
             current_lang=config_manager.get_language("pt"),
             theme=self._current_theme,
@@ -500,6 +507,7 @@ class AimedgetHubWindow(QMainWindow):
         if page_key not in self._page_map:
             return
         self.stack.setCurrentIndex(self._page_map[page_key])
+        self.dot_field.rescan()
 
     def _on_customize_requested(self, widget_id: str):
         target_map = {
@@ -544,7 +552,42 @@ class AimedgetHubWindow(QMainWindow):
         self._stop_wipe()
         self._theme_preference = mode
         config_manager.set_hub_theme(mode)
-        self._switch_mode_animated(resolve_theme(mode))
+        self._use_theme_accent()
+        page = self.page_gen   # as opções do tema abrem ou fecham por baixo da dissolvência
+        fold = SplitFold(self.shell, page.content_widget, page.theme_options) if page.isVisible() else None
+        self._switch_mode_animated(resolve_theme(mode), fold)
+        self.page_gen.accent_entry.set_reset_shown(self._pending_accent is not None)
+
+    def _use_theme_accent(self):
+        """Outono e Sálvia guardam a própria cor de destaque (a 1ª vez é a do tema); os outros temas dividem a mesma."""
+        accent = config_manager.get_hub_accent()
+        if accent == self._pending_accent:
+            return
+        self._accent_timer.stop()
+        self._pending_accent = accent
+        self.page_gen.use_accent(accent)
+        self._refresh_icons()
+
+    def _change_autumn_mode(self, mode: str):
+        if mode == config_manager.get_autumn_mode():
+            return
+        self._stop_wipe()
+        config_manager.set_autumn_mode(mode)
+        self._switch_mode_animated(resolve_theme(self._theme_preference))
+
+    def _change_sage_mode(self, mode: str):
+        if mode == config_manager.get_sage_mode():
+            return
+        self._stop_wipe()
+        config_manager.set_sage_mode(mode)
+        self._switch_mode_animated(resolve_theme(self._theme_preference))
+
+    def _change_autumn_backdrop(self, backdrop: str):
+        if backdrop == config_manager.get_autumn_backdrop():
+            return
+        self._stop_wipe()
+        config_manager.set_autumn_backdrop(backdrop)
+        self._switch_mode_animated(resolve_theme(self._theme_preference))
 
     def _on_system_color_scheme_changed(self, *_args):
         """O Windows trocou de claro/escuro: no modo "Sistema", o Hub e os widgets que seguem o app trocam juntos,
@@ -580,12 +623,12 @@ class AimedgetHubWindow(QMainWindow):
             self.page_overview.refresh_flyout_cards()
         get_service_bridge().on_windows_mode_changed()
 
-    def _switch_mode_animated(self, resolved: HubTheme):
+    def _switch_mode_animated(self, resolved: HubTheme, fold: SplitFold | None = None):
         """Claro/escuro: a janela dissolve em 300 ms (curva in-out) e a barra de título nativa muda de cor junto,
         quadro a quadro, com a mesma curva (protótipo mockups/theme-mode-transition.html, variante C)."""
         hwnd = int(self.winId())
-        start = self._titlebar_hex or self._current_theme.bg
-        target = resolved.bg
+        start = self._titlebar_hex or self._current_theme.titlebar
+        target = resolved.titlebar
         dark_sent = [None]
 
         def _titlebar(e: float):
@@ -598,7 +641,7 @@ class AimedgetHubWindow(QMainWindow):
                 set_dark_frame(hwnd, want_dark)
 
         self._current_theme_before_mode = self._current_theme
-        with mode_crossfade(self.shell, on_progress=_titlebar):
+        with mode_crossfade(self.shell, on_progress=_titlebar, split=fold):
             self._apply_theme(resolved, titlebar=False)
             get_service_bridge().on_theme_changed(resolved)
             self._refresh_windows_looks()   # o Windows pode ter trocado de modo junto (app em "Sistema")
@@ -639,10 +682,11 @@ class AimedgetHubWindow(QMainWindow):
     def _wipe_carved_rects(self) -> list[QRect]:
         """Os círculos de tema (claro/escuro/preto/sistema) ficam acima do seletor, e a margem do seletor invade o
         pé deles: sem isto só o arco de baixo do anel mudava de cor na hora e o resto esperava a onda."""
-        group = getattr(self.page_gen, "_theme_group", None)
-        if group is None or not group.isVisible():
-            return []
-        return [QRect(group.mapTo(self.shell, QPoint(0, 0)), group.size())]
+        rects = []
+        for w in (getattr(self.page_gen, "_theme_group", None), getattr(self.page_gen, "theme_options", None)):
+            if w is not None and w.isVisible():
+                rects.append(QRect(w.mapTo(self.shell, QPoint(0, 0)), w.size()))
+        return rects
 
     def _apply_accent_theme(self, resolved: HubTheme, animate: bool):
         """Aplica a cor nova. Animado: foto da janela antiga, troca por baixo e a cor nova é "pintada" da esquerda
@@ -701,6 +745,7 @@ class AimedgetHubWindow(QMainWindow):
         self.page_storage.set_theme(theme)
         self.page_battery.set_theme(theme)
         self.page_gen.set_theme(theme)
+        self.dot_field.set_theme(theme)
 
         # Atualiza a paleta do menu do Tray em tempo real
         if hasattr(self, "tray_icon") and self.tray_icon:
@@ -709,11 +754,11 @@ class AimedgetHubWindow(QMainWindow):
         if not titlebar:
             return
         # Aplica a cor na barra nativa e garante os cantos arredondados nativos do Windows 11
-        self._titlebar_hex = theme.bg
+        self._titlebar_hex = theme.titlebar
         apply_windows_dwm_titlebar(
             hwnd=int(self.winId()),
-            bg_hex=theme.bg,
-            text_hex=theme.bg,   # texto do título = cor da barra: invisível na janela, mas o nome aparece no preview da taskbar
+            bg_hex=theme.titlebar,
+            text_hex=theme.titlebar,   # texto do título = cor da barra: invisível na janela, mas o nome aparece no preview da taskbar
             is_dark=theme.is_dark,
         )
 

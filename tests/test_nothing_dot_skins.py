@@ -322,7 +322,7 @@ class TestNothingDotSkins(unittest.TestCase):
         for hub in (with_accent(THEME_DARK, "#33AAFF"), with_accent(THEME_LIGHT, "#22BB66")):
             self.assertIs(resolve_nothing_theme(DEFAULT_NOTHING_THEME, hub), DEFAULT_NOTHING_THEME)
             nt = resolve_nothing_theme(APP_NOTHING_THEME, hub)
-            self.assertEqual(nt.card_bg.name().lower(), hub.bg.lower())   # off-white do app no modo claro
+            self.assertEqual(nt.card_bg.name().lower(), hub.widget_bg.lower())
             self.assertEqual(nt.accent.name().lower(), hub.accent.lower())
             self.assertEqual(nt.dot_on.name().lower(), hub.text.lower())
 
@@ -333,7 +333,7 @@ class TestNothingDotSkins(unittest.TestCase):
             paint_performance_card(p, QRectF(0, 0, 300, 262), mock_state(skin_id=SKIN_NOTHING_DOT),
                                    nothing_theme=APP_NOTHING_THEME, hub_theme=hub)
             p.end()
-            self.assertEqual(img.pixelColor(150, 200).name().lower(), hub.bg.lower())
+            self.assertEqual(img.pixelColor(150, 200).name().lower(), hub.widget_bg.lower())
 
         # O widget vivo guarda a aparência do app e relê depois de invalidar
         perf_theme.invalidate_live_hub_theme()
@@ -358,8 +358,8 @@ class TestNothingDotSkins(unittest.TestCase):
         for hub in (with_accent(THEME_DARK, "#33AAFF"), with_accent(THEME_LIGHT, "#22BB66")):
             c_app = _resolve_nothing_colors(hub, timer_theme.app_timer_theme())
             c_def = _resolve_nothing_colors(hub, timer_theme.DEFAULT_THEME)
-            self.assertEqual(c_app["card_bg"].name().lower(), hub.bg.lower())
-            self.assertEqual(c_app["screen_top"].name().lower(), hub.panel.lower())   # tela branca no claro
+            self.assertEqual(c_app["card_bg"].name().lower(), hub.widget_bg.lower())
+            self.assertEqual(c_app["screen_top"].name().lower(), hub.widget_inset.lower())
             self.assertEqual(c_app["digit_on"].name().lower(), hub.text.lower())
             self.assertEqual(c_app["home_dot"].name().lower(), hub.text.lower())   # visível também no chassi claro
             self.assertEqual(c_def["card_bg"].name().lower(), "#141414")
@@ -374,9 +374,9 @@ class TestNothingDotSkins(unittest.TestCase):
             card = QRectF(SHADOW_PAD, SHADOW_PAD, 164 - 2 * SHADOW_PAD, 164 - 2 * SHADOW_PAD)
             screen, play, _grille = _card_layout(card)
             y = int((screen.bottom() + play.top()) / 2)
-            self.assertEqual(img.pixelColor(82, y).name().lower(), hub.bg.lower())
+            self.assertEqual(img.pixelColor(82, y).name().lower(), hub.widget_bg.lower())
             self.assertEqual(img.pixelColor(int(screen.left() + 6), int(screen.bottom() - 6)).name().lower(),
-                             hub.panel.lower())
+                             hub.widget_inset.lower())
 
     def test_weather_app_theme_follows_app_background_and_accent(self):
         from app.core.nothing_theme import APP_NOTHING_THEME
@@ -399,7 +399,7 @@ class TestNothingDotSkins(unittest.TestCase):
                        PREVIEW_NOW, nothing_theme=APP_NOTHING_THEME, hub_theme=hub)
             p.end()
             # Fundo do app num canto livre do cartão
-            self.assertEqual(img.pixelColor(150, 8).name().lower(), hub.bg.lower())
+            self.assertEqual(img.pixelColor(150, 8).name().lower(), hub.widget_bg.lower())
             # Algum ponto no tom do texto do app (ícones e temperatura legíveis também no claro)
             text = QColor(hub.text)
             found = any(

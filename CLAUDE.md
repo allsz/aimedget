@@ -33,6 +33,15 @@ que estiverem secas.
   (manual ou seguindo o Windows) = `mode_crossfade` (300 ms, in-out, sem encolher; cartões flutuantes:
   `begin_skin_crossfade(MODE_DURATION_MS, mode_switch=True)`), com a barra de título nativa do Hub mudando de cor
   junto, quadro a quadro (`app/core/theme_crossfade.py`, protótipo `mockups/theme-mode-transition.html`, variante C).
+- **Tema Outono (fundo de losangos):** `app/hub/components/dot_field.py` (reação "Parting grass": 420 ms, alcance
+  120 px, rampas em `app/hub/backdrop.py`). Com `theme.backdrop`, o QSS deixa `HubCard`/`StageCard` transparentes e o
+  campo pinta o fundo deles: um cartão novo só precisa da classe. Cor sólida igual à do cartão (recortes) vem de
+  `surface_color(widget, theme)`, nunca de `theme.panel`; barra de título, de `theme.titlebar`. Pontos parados = zero
+  quadros. As opções (`autumn_options.py`) abrem com "Pour" (420 ms, reversível) e a dissolvência da troca acompanha
+  a dobra (`SplitFold`). O Outono guarda a própria cor de destaque (`_accent_prefix`). Protótipos
+  `mockups/autumn-ridge-theme.html` e `mockups/autumn-theme-options.html`. **Sálvia** (`SAGE_THEMES`, fundo liso, cores
+  escolhidas em `mockups/sage-theme.html`) só tem a linha Modo; trocar entre os dois fecha uma seção com a curva
+  espelhada enquanto a outra abre (`ThemeOptionsStack`), para a altura não tremer.
 - **Troca de visual do mixer:** não usa a foto do `theme_crossfade`. 200 ms, mola MORPH 320/20 no cartão; se algum dos
   dois visuais tem figurinhas, "Encolhe e salta" (elas se recolhem, depois saem da borda), senão só a mola de morph
   (`app/widgets/volume_mixer/skin_transition.py`, protótipo `mockups/skin-switch-transition.html`). A janela guarda a folga
@@ -87,6 +96,14 @@ O app adota redação minimalista e precisa (veja a skill completa em `.agents/s
 - **Um dono por vão:** o espaço entre dois itens pertence ao layout pai. Um item não põe margem em volta de si. Exceção:
   vão que abre/fecha junto com o item (`Fold`, linhas da `CityList`) fica dentro dele, e o vizinho desconta (ex.:
   `STACK_GAP - LIST_ROW_GAP`).
+
+## Cor dos widgets (obrigatório)
+
+Todo widget que segue o app pinta o fundo com `theme.widget_bg` (escuro = `bg`, claro = `panel`), nunca com `bg` ou
+`panel` direto. Área rebaixada dentro dele e palco das miniaturas usam o outro tom, `theme.widget_inset`. A cor de
+cartão de um tema do usuário vence (`own_widget_bg`). Widget novo entra em
+`test_every_widget_uses_the_theme_widget_color` (`tests/test_autumn_theme.py`). Ficam de fora os visuais próprios
+(Weather azul/vidro/Midnight) e os estilos do Windows.
 
 ## Armadilhas do Qt já encontradas
 

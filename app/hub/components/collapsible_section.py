@@ -98,7 +98,7 @@ class CollapsibleSection(QWidget):
             # recalibra _progress para continuar da altura atual na tela sem salto.
             nat_h = self._natural_height(self._width_for_measure())
             if nat_h > 0:
-                self._progress = max(0.0, min(1.0, cur_h / nat_h))
+                self._progress = self._progress_at(cur_h / nat_h)
         # Guarda o ponto de partida ANTES de mexer na animação: setStartValue/setEndValue emitem valueChanged, que
         # atualizava _progress para o valor final e deixava a abertura com 1 ms (a galeria "aparecia" sem animar).
         start = self._progress
@@ -109,7 +109,7 @@ class CollapsibleSection(QWidget):
         self._anim.setEndValue(end)
         self._anim.blockSignals(False)
         # Abre com cauda longa (OutQuint: arranca e assenta devagar); fecha mais enxuto
-        self._anim.setEasingCurve(QEasingCurve.Type.OutQuint if opened else QEasingCurve.Type.InOutCubic)
+        self._anim.setEasingCurve(self._curve(opened))
         self._anim.setDuration(max(1, int(DURATION_MS * abs(end - start))))
         self._anim.start()
 
@@ -123,8 +123,21 @@ class CollapsibleSection(QWidget):
             h = self._content.sizeHint().height()
         return max(h, self._content.minimumSizeHint().height()) + self._gap
 
+    # Uma seção com outro movimento troca só estes três (ver components/autumn_options.py)
+
+    def _curve(self, opened: bool) -> QEasingCurve.Type:
+        return QEasingCurve.Type.OutQuint if opened else QEasingCurve.Type.InOutCubic
+
+    def _height_fraction(self) -> float:
+        """Quanto da altura natural a seção mostra no progresso atual."""
+        return self._progress
+
+    def _progress_at(self, fraction: float) -> float:
+        """O progresso em que a seção mostra essa fração da altura (retomar uma animação no meio)."""
+        return max(0.0, min(1.0, fraction))
+
     def _current_height(self, width: int) -> int:
-        return int(round(self._natural_height(width) * self._progress))
+        return int(round(self._natural_height(width) * self._height_fraction()))
 
     def sizeHint(self) -> QSize:
         return QSize(max(self._content.sizeHint().width(), 1), self._current_height(self._width_for_measure()))

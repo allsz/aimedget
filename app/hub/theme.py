@@ -13,12 +13,13 @@ from dataclasses import dataclass, replace
 import colorsys
 import winreg
 
+from app.hub.backdrop import BACKDROPS, FULL, ramp_for
 from app.core.contrast import contrast_ratio  # noqa: F401  (reexportado: as páginas e os testes importam daqui)
 
 
 @dataclass(frozen=True)
 class HubTheme:
-    mode: str        # 'light', 'dark' ou 'true_dark'
+    mode: str        # 'light', 'lavender', 'dark', 'true_dark', 'autumn_light/_dark/_oled' ou 'sage_light/_dark'
     is_dark: bool
     bg: str          # Fundo geral da aplicação
     sidebar_bg: str  # Fundo da barra lateral
@@ -34,6 +35,38 @@ class HubTheme:
     stage_bg: str    # Palco das miniaturas de preview
     menu_bg: str     # Fundo de menus de contexto (QMenu)
     hover: str       # Realce de itens em menus e listas
+    backdrop: str = ""   # Fundo vivo (degradê e pontos) do Hub: "full", "night" ou "" (fundo liso)
+    pill: str = ""       # Fundo do item ativo na barra lateral ("" = panel2)
+    pill_ink: str = ""   # Texto do item ativo ("" = text)
+    nav: str = ""        # Texto dos outros itens da barra lateral ("" = mute)
+    switch_off: str = "" # Trilho do interruptor desligado ("" = line)
+    own_widget_bg: str = ""   # Fundo de widget posto por um tema do usuário ("" = a regra de `widget_bg`)
+
+    @property
+    def widget_bg(self) -> str:
+        """Fundo de TODO widget que segue o app: o do app nos temas escuros e o dos cartões nos claros, ou seja, o
+        escuro mais escuro e o claro mais claro do tema."""
+        return self.own_widget_bg or (self.bg if self.is_dark else self.panel)
+
+    @property
+    def widget_inset(self) -> str:
+        """O outro tom: áreas rebaixadas dentro do widget e o palco das miniaturas, para o widget aparecer sobre ele."""
+        return self.panel if self.is_dark else self.bg
+
+    @property
+    def titlebar(self) -> str:
+        """Cor da barra de título nativa: continua o topo do degradê, ou o fundo liso."""
+        ramp = ramp_for(self.mode, self.backdrop)
+        return ramp.bg[0][1] if ramp is not None else self.bg
+
+    @property
+    def chip_on(self) -> str:
+        """Fundo do chip escolhido."""
+        return self.accent if self.pill else self.text
+
+    @property
+    def chip_ink(self) -> str:
+        return self.ink if self.pill else self.bg
 
 
 # Paleta Notion / Linear - Modo Claro
@@ -116,7 +149,142 @@ THEME_LAVENDER = HubTheme(
     hover="#DFD3F6",      # Realce suave em listas e menus
 )
 
-THEME_MODES = ("system", "light", "lavender", "dark", "true_dark")
+# Outono ("Autumn ridge") - terra, cobre e trigo, com modo próprio (claro/escuro/OLED) e fundo de losangos.
+# As cores lisas daqui valem para cartões, menus e widgets; o degradê do Hub está em app/hub/backdrop.py.
+THEME_AUTUMN_LIGHT = HubTheme(
+    mode="autumn_light",
+    is_dark=False,
+    bg="#FFF8EC",
+    sidebar_bg="#FBEBD3",
+    panel="#FFFAF2",
+    panel2="#F8E6CC",
+    line="#E3C8A6",
+    text="#24160F",
+    body="#43261A",
+    mute="#6B3F28",
+    accent="#A45631",     # Cobre
+    accent_hover="#8A4528",
+    ink="#FFF8EE",
+    stage_bg="#FBEBD3",
+    menu_bg="#FFFAF2",
+    hover="#F8E6CC",
+    backdrop=FULL,
+    pill="#5D2E1C",
+    pill_ink="#FFF3E2",
+)
+
+THEME_AUTUMN_DARK = HubTheme(
+    mode="autumn_dark",
+    is_dark=True,
+    bg="#24160F",
+    sidebar_bg="#1C110B",
+    panel="#2A1A12",
+    panel2="#43261A",
+    line="#55321F",
+    text="#FFF3E2",
+    body="#F0D9BE",
+    mute="#E2C2A2",
+    accent="#EAC08C",     # Trigo
+    accent_hover="#D38D5C",
+    ink="#24160F",
+    stage_bg="#24160F",
+    menu_bg="#2A1A12",
+    hover="#43261A",
+    backdrop=FULL,
+    pill="#A45631",
+    pill_ink="#FFF6EA",
+)
+
+THEME_AUTUMN_OLED = replace(
+    THEME_AUTUMN_DARK,
+    mode="autumn_oled",
+    bg="#000000",
+    sidebar_bg="#000000",
+    panel="#0A0605",
+    panel2="#24160F",
+    line="#3A2117",
+    stage_bg="#000000",
+    menu_bg="#0E0806",
+    hover="#24160F",
+    pill="#8A4526",
+)
+
+AUTUMN = "autumn"
+AUTUMN_THEMES = {"light": THEME_AUTUMN_LIGHT, "dark": THEME_AUTUMN_DARK, "true_dark": THEME_AUTUMN_OLED}
+
+# Sálvia (Sage) - verdes calmos, fundo liso, modos claro e escuro. As cores foram montadas pelo usuário em
+# mockups/sage-theme.html (claro: fundo 300, cartão 200, linhas 400; escuro: fundo 950, cartão 900).
+THEME_SAGE_LIGHT = HubTheme(
+    mode="sage_light",
+    is_dark=False,
+    bg="#B9C6B7",         # 300
+    sidebar_bg="#B9C6B7",
+    panel="#DAE0D9",      # 200
+    panel2="#C8D2C6",     # entre 200 e 300: aparece tanto no cartão quanto no fundo
+    line="#94A791",       # 400
+    text="#243222",       # 900
+    body="#344532",       # 800
+    mute="#455A42",       # 700
+    accent="#576E54",     # 600
+    accent_hover="#455A42",
+    ink="#F2F4F2",        # 100
+    stage_bg="#C8D2C6",
+    menu_bg="#DAE0D9",
+    hover="#C8D2C6",
+    pill="#576E54",
+    pill_ink="#F2F4F2",
+    nav="#344532",
+    switch_off="#A1ADA0",
+)
+
+THEME_SAGE_DARK = HubTheme(
+    mode="sage_dark",
+    is_dark=True,
+    bg="#172016",         # 950
+    sidebar_bg="#172016",
+    panel="#243222",      # 900
+    panel2="#344532",     # 800
+    line="#344532",
+    text="#F2F4F2",       # 100
+    body="#DAE0D9",       # 200
+    mute="#B9C6B7",       # 300
+    accent="#B9C6B7",
+    accent_hover="#94A791",
+    ink="#172016",
+    stage_bg="#40533E",
+    menu_bg="#243222",
+    hover="#344532",
+    pill="#576E54",
+    pill_ink="#F2F4F2",
+    switch_off="#5D6A5B",
+)
+
+SAGE = "sage"
+SAGE_THEMES = {"light": THEME_SAGE_LIGHT, "dark": THEME_SAGE_DARK}
+
+# Temas com modos próprios e cor de destaque própria
+FAMILY_THEMES = (*AUTUMN_THEMES.values(), *SAGE_THEMES.values())
+
+THEME_MODES = ("system", "light", "lavender", "dark", "true_dark", AUTUMN, SAGE)
+
+
+def autumn_theme(mode: str, backdrop: str) -> HubTheme:
+    """O Outono num dos três modos e com um dos dois fundos (valor desconhecido = escuro / destacado)."""
+    base = AUTUMN_THEMES.get(mode, THEME_AUTUMN_DARK)
+    return replace(base, backdrop=backdrop if backdrop in BACKDROPS else FULL)
+
+
+def has_own_accent(theme: HubTheme) -> bool:
+    """Temas cuja cor de destaque padrão não é o âmbar do app (Lavanda, Outono e Sálvia)."""
+    return theme.mode == THEME_LAVENDER.mode or theme.mode in (a.mode for a in FAMILY_THEMES)
+
+
+def default_accent(theme: HubTheme) -> str:
+    """Cor de destaque padrão do tema, sem cor personalizada."""
+    for own in (THEME_LAVENDER, *FAMILY_THEMES):
+        if theme.mode == own.mode:
+            return own.accent
+    return (THEME_DARK if theme.is_dark else THEME_LIGHT).accent
 
 
 def get_windows_system_theme() -> str:
@@ -263,6 +431,12 @@ def resolve_theme(preference: str, accent=_UNSET) -> HubTheme:
         base = THEME_TRUE_DARK
     elif preference == "lavender":
         base = THEME_LAVENDER
+    elif preference == AUTUMN:
+        from app.core.config_manager import config_manager
+        base = autumn_theme(config_manager.get_autumn_mode(), config_manager.get_autumn_backdrop())
+    elif preference == SAGE:
+        from app.core.config_manager import config_manager
+        base = SAGE_THEMES[config_manager.get_sage_mode()]
     elif preference == "dark":
         base = THEME_DARK
     else:
@@ -303,7 +477,7 @@ def get_hub_stylesheet(t: HubTheme) -> str:
     /* Barra lateral estilo Notion/Linear */
     QWidget#HubSidebar {{
         background-color: {t.sidebar_bg};
-        border-right: 1px solid {t.line};
+        border-right: {'none' if t.sidebar_bg == t.bg else '1px solid ' + t.line};
     }}
 
     QLabel#HubBrand {{
@@ -317,7 +491,7 @@ def get_hub_stylesheet(t: HubTheme) -> str:
     /* Botões da barra lateral */
     QPushButton.NavButton {{
         background-color: transparent;
-        color: {t.mute};
+        color: {t.nav or t.mute};
         font-size: 13.5px;
         font-weight: 500;
         text-align: left;
@@ -410,9 +584,9 @@ def get_hub_stylesheet(t: HubTheme) -> str:
     }}
 
     QPushButton.Chip[selected="true"] {{
-        background-color: {t.text};
-        color: {t.bg};
-        border-color: {t.text};
+        background-color: {t.chip_on};
+        color: {t.chip_ink};
+        border-color: {t.chip_on};
         font-weight: 600;
     }}
 
@@ -454,4 +628,16 @@ def get_hub_stylesheet(t: HubTheme) -> str:
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
         background: none;
     }}
+    """ + (_backdrop_stylesheet(t) if t.backdrop else "")
+
+
+def _backdrop_stylesheet(t: HubTheme) -> str:
+    """Com fundo vivo, o degradê e os pontos (components/dot_field.py) aparecem atrás de tudo: a barra lateral, a área
+    de rolagem e o palco das miniaturas ficam transparentes, e o cartão é pintado pelo próprio fundo (com a cor da
+    altura onde está), sem preenchimento do QSS."""
+    return f"""
+    QWidget#HubSidebar {{ background-color: transparent; border: none; }}
+    QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{ background-color: transparent; }}
+    QFrame.HubCard, QFrame.StageCard {{ background-color: transparent; }}
+    QScrollBar::handle:vertical {{ background: {t.mute}; }}
     """

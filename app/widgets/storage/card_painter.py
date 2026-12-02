@@ -16,6 +16,8 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, 
 from app.core.i18n import t
 from app.core.typography import APP_FONT_FAMILY
 from app.hub.theme import (
+    FAMILY_THEMES,
+    HubTheme,
     THEME_DARK as HUB_DARK,
     THEME_LAVENDER as HUB_LAVENDER,
     THEME_LIGHT as HUB_LIGHT,
@@ -57,7 +59,7 @@ class StoragePalette:
 
 
 PALETTE_DARK = StoragePalette(
-    surface=QColor(HUB_DARK.bg),
+    surface=QColor(HUB_DARK.widget_bg),
     fill1=QColor(255, 255, 255, 13),
     fill2=QColor(255, 255, 255, 23),
     fill3=QColor(255, 255, 255, 36),
@@ -73,7 +75,7 @@ PALETTE_DARK = StoragePalette(
 )
 
 PALETTE_TRUE_DARK = StoragePalette(
-    surface=QColor(HUB_TRUE_DARK.bg),
+    surface=QColor(HUB_TRUE_DARK.widget_bg),
     fill1=QColor(255, 255, 255, 16),
     fill2=QColor(255, 255, 255, 26),
     fill3=QColor(255, 255, 255, 42),
@@ -89,7 +91,7 @@ PALETTE_TRUE_DARK = StoragePalette(
 )
 
 PALETTE_LIGHT = StoragePalette(
-    surface=QColor(HUB_LIGHT.panel),
+    surface=QColor(HUB_LIGHT.widget_bg),
     fill1=QColor(23, 24, 26, 10),
     fill2=QColor(23, 24, 26, 18),
     fill3=QColor(23, 24, 26, 31),
@@ -105,7 +107,7 @@ PALETTE_LIGHT = StoragePalette(
 )
 
 PALETTE_LAVENDER = StoragePalette(
-    surface=QColor(HUB_LAVENDER.bg),
+    surface=QColor(HUB_LAVENDER.widget_bg),
     fill1=QColor(48, 39, 103, 14),
     fill2=QColor(48, 39, 103, 24),
     fill3=QColor(48, 39, 103, 38),
@@ -120,7 +122,23 @@ PALETTE_LAVENDER = StoragePalette(
     detail=QColor("#5C4E8E"),
 )
 
+
+
+def _hub_palette(hub: HubTheme) -> StoragePalette:
+    """Paleta de um modo do Outono ou da Sálvia, derivada das cores lisas do tema."""
+    def tint(alpha: int) -> QColor:
+        c = QColor(hub.text)
+        c.setAlpha(alpha)
+        return c
+    text, body, mute = QColor(hub.text), QColor(hub.body), QColor(hub.nav or hub.mute)
+    return StoragePalette(
+        surface=QColor(hub.widget_bg), fill1=tint(14), fill2=tint(24), fill3=tint(38), border=QColor(hub.line),
+        text=text, text2=body, muted=mute, muted2=mute, cap=mute, size=body, path=text, detail=mute,
+    )
+
+
 PALETTES = {
+    **{hub.mode: _hub_palette(hub) for hub in FAMILY_THEMES},
     THEME_LIGHT: PALETTE_LIGHT,
     THEME_LAVENDER: PALETTE_LAVENDER,
     THEME_DARK: PALETTE_DARK,
@@ -135,6 +153,8 @@ def resolve_storage_palette(light: bool = False, theme=None) -> StoragePalette:
             return PALETTE_TRUE_DARK
         if mode == "lavender":
             return PALETTE_LAVENDER
+        if mode in PALETTES:
+            return PALETTES[mode]
         if mode == "light":
             return PALETTE_LIGHT
         if mode == "dark":

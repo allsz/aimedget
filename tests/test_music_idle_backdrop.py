@@ -49,7 +49,7 @@ def test_only_three_skins_opt_in_to_app_idle_backdrop():
     "hub_theme,expected_base_hex",
     [
         (THEME_LIGHT, "#ffffff"),
-        (THEME_DARK, "#202020"),
+        (THEME_DARK, "#191919"),
         (THEME_TRUE_DARK, "#101012"),
     ],
 )
