@@ -33,6 +33,14 @@ from app.widgets.music.skins.ripple_skin import RippleSkin
 from app.widgets.music.skins.vinyl_skin import VinylMusicSkin
 
 
+def sampled_grip_color(skin) -> QColor:
+    """A cor que a alça usa de verdade: pinta o widget com a alça à vista (ela registra onde fica) e amostra o fundo."""
+    skin._hovered = True
+    skin.grab()
+    skin._grip_ink.refresh()
+    return skin._grip_ink.color()
+
+
 def make_mock_screen(width: int, height: int):
     screen = MagicMock()
     screen.geometry.return_value = QRect(0, 0, width, height)
@@ -170,7 +178,7 @@ class TestScreenMetrics(unittest.TestCase):
         from app.widgets.music.skins import stack_theme
         with mock.patch.object(stack_theme, "load_user_theme", lambda: stack_theme.DEFAULT_THEME):
             stacked = CapaEmpilhadaSkin(scale=0.50)
-        col_stacked = stacked.get_resize_grip_color()
+            col_stacked = sampled_grip_color(stacked)
         # Deve ser escuro (R, G, B baixos) para contraste com o card claro
         self.assertLess(col_stacked.red(), 60)
         self.assertLess(col_stacked.green(), 60)
@@ -187,10 +195,18 @@ class TestScreenMetrics(unittest.TestCase):
         stacked.close()
         stacked.deleteLater()
 
-        # Vinil (fundo escuro)
+        # Vinil sem mídia: o fundo de espera segue o modo do app, e a alça segue o fundo (não a skin):
+        # grafite no fundo claro, branca no escuro
+        from app.core import nothing_theme
+        from app.hub.theme import THEME_DARK, THEME_LIGHT
+        from app.ui_components.resize_grip import DARK_INK, LIGHT_INK
+        for hub, expected in ((THEME_LIGHT, DARK_INK), (THEME_DARK, LIGHT_INK)):
+            with mock.patch.object(nothing_theme, "_live_hub", hub):
+                probe = VinylMusicSkin(scale=0.50)
+                self.assertEqual(sampled_grip_color(probe), expected, hub.mode)
+                probe.close()
+                probe.deleteLater()
         vinyl = VinylMusicSkin(scale=0.50)
-        col_vinyl = vinyl.get_resize_grip_color()
-        self.assertEqual(col_vinyl, QColor(255, 255, 255))
 
         margin_v = vinyl.get_resize_grip_margin()
         r_v = vinyl.CARD_RADIUS * vinyl.scale

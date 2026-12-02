@@ -17,6 +17,7 @@ from app.hub.components.tab_pill import Blend
 from app.hub.theme import HubTheme, resolve_theme
 from app.ui_components.fluent_menu import get_fluent_menu_stylesheet
 from app.ui_components.menu_action_bar import ActionBarItem, attach_action_bar
+from app.ui_components.resize_grip import GripInk
 from app.widgets.timer import theme as timer_theme
 from app.widgets.timer.mode_motion import ModeChange
 from app.widgets.timer.time_layout import MORPH_SPRING, morph_target
@@ -189,6 +190,7 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._hovered = False
         self._close_hovered = False
         self._resize_hovered = False
+        self._grip_ink = GripInk(self)   # cor da alça pelo que está embaixo dela (ui_components/resize_grip.py)
         self._mode_wheel_acc = 0.0
         self._last_mode_step = 0.0
 

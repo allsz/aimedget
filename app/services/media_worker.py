@@ -1,5 +1,7 @@
 import asyncio
+from collections import OrderedDict
 import datetime
+from difflib import SequenceMatcher
 import hashlib
 import json
 import os
@@ -21,12 +23,30 @@ from app.core.paths import get_app_data_dir
 from app.services.repeat_modes import gsmtc_to_ui, ui_to_gsmtc
 from app.services.session_selection import SessionCandidate, pick_session
 
-# Cache persistente em memória para capas otimizadas (500x500 / 600x600)
-_HD_ART_CACHE: dict[str, bytes] = {}
-# Cache persistente de extras para a skin Capa Empilhada: track_key -> (album_title, [cover2_bytes, cover3_bytes])
-_STACK_EXTRAS_CACHE: dict[str, tuple[str, list[bytes]]] = {}
-# Cache por artista para evitar re-downloads na troca de músicas do mesmo artista
-_ARTIST_COVERS_CACHE: dict[str, list[bytes]] = {}
+# Limites dos caches em memória (LRU) e em disco (LRU + TTL)
+_MEM_HD_ART_MAX = 64
+_MEM_ALBUM_ART_MAX = 64
+_MEM_ALBUM_LINKS_MAX = 512
+_MEM_STACK_EXTRAS_MAX = 64
+_MEM_ARTIST_COVERS_MAX = 64
+_MEM_MISS_MAX = 256
+_MISS_TTL_SECONDS = 30 * 60
+
+_DISK_CACHE_MAX_BYTES = 32 * 1024 * 1024    # 32 MB (~500-800 capas 500x500)
+_DISK_CACHE_MAX_AGE_SECONDS = 30 * 86400    # 30 dias sem tocar
+_DISK_PRUNE_INTERVAL_SECONDS = 300.0        # no máximo uma poda automática a cada 5 min
+_LAST_DISK_PRUNE_AT = 0.0
+
+_CACHE_LOCK = threading.RLock()
+
+# Cache LRU em memória para capas otimizadas (500x500 / 600x600)
+_HD_ART_CACHE: OrderedDict[str, bytes] = OrderedDict()
+# Cache LRU de extras para a skin Capa Empilhada: track_key -> (album_title, [cover2_bytes, cover3_bytes])
+_STACK_EXTRAS_CACHE: OrderedDict[str, tuple[str, list[bytes]]] = OrderedDict()
+# Cache LRU por artista para evitar re-downloads na troca de músicas do mesmo artista
+_ARTIST_COVERS_CACHE: OrderedDict[str, list[bytes]] = OrderedDict()
+# Cache negativo em memória (nunca gravado em disco): (escopo, título_norm, artista_norm) -> monotonic ts
+_NEGATIVE_LOOKUP_CACHE: OrderedDict[tuple[str, str, str], float] = OrderedDict()
 
 # Identificadores de players de música nativos, locais e dedicados
 KNOWN_MUSIC_PLAYERS = (
@@ -115,6 +135,63 @@ NON_MUSIC_PATTERNS = re.compile(
 )
 
 
+def _lru_get(cache, key, default=None):
+    """Lê de um cache LRU (OrderedDict ou dict comum em testes) e move o item para o mais recente."""
+    with _CACHE_LOCK:
+        if key not in cache:
+            return default
+        if isinstance(cache, OrderedDict):
+            cache.move_to_end(key)
+            return cache[key]
+        val = cache.pop(key)
+        cache[key] = val
+        return val
+
+
+def _lru_set(cache, key, value, max_entries: int):
+    """Grava num cache LRU (OrderedDict ou dict comum) e remove os menos recentes acima do limite."""
+    with _CACHE_LOCK:
+        if key in cache:
+            if isinstance(cache, OrderedDict):
+                cache[key] = value
+                cache.move_to_end(key)
+            else:
+                cache.pop(key)
+                cache[key] = value
+        else:
+            cache[key] = value
+        limit = max(1, int(max_entries))
+        while len(cache) > limit:
+            if isinstance(cache, OrderedDict):
+                cache.popitem(last=False)
+            else:
+                cache.pop(next(iter(cache)))
+
+
+def _touch_file(path: str):
+    """Atualiza mtime/atime no hit para que capas tocadas com frequência permaneçam quentes no LRU em disco."""
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+
+
+def _atomic_write_bytes(path: str, data: bytes):
+    """Escreve via arquivo temporário no mesmo diretório e troca atomicamente, evitando arquivos truncados."""
+    tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(data)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def _get_disk_cache_dir() -> str:
     """Retorna o diretório de cache persistente em disco (%LOCALAPPDATA%/Aimedget/cover_cache)."""
     cache_dir = os.path.join(get_app_data_dir(), "cover_cache")
@@ -134,6 +211,7 @@ def _load_cover_from_disk(track_key: str) -> bytes:
             with open(path, "rb") as f:
                 data = f.read()
             if len(data) > 1024:
+                _touch_file(path)
                 return data
     except Exception:
         pass
@@ -146,8 +224,8 @@ def _save_cover_to_disk(track_key: str, data: bytes):
         return
     try:
         path = os.path.join(_get_disk_cache_dir(), f"cov_{_track_hash(track_key)}.img")
-        with open(path, "wb") as f:
-            f.write(data)
+        _atomic_write_bytes(path, data)
+        _maybe_prune_disk_cache()
     except Exception:
         pass
 
@@ -157,10 +235,38 @@ def _save_cover_to_disk(track_key: str, data: bytes):
 # (ou etiqueta de álbum do player) só guarda um apontamento para ela. Chaves de álbum, da mais certeira à menos:
 #   "deezer:<id>" / "itunes:<id>"  → identidade vinda da busca online
 #   "tag:<álbum>|<artista>"        → etiquetas que o próprio player informa (dá para consultar antes de ir à rede)
-_ALBUM_ART_CACHE: dict[str, bytes] = {}   # chave do álbum -> bytes da capa
-_ALBUM_LINKS: dict[str, str] = {}         # faixa ("título|artista") ou etiqueta -> chave do álbum
+_ALBUM_ART_CACHE: OrderedDict[str, bytes] = OrderedDict()   # chave do álbum -> bytes da capa
+_ALBUM_LINKS: OrderedDict[str, str] = OrderedDict()         # faixa ("título|artista") ou etiqueta -> chave do álbum
 
-_UNKNOWN_ARTISTS = ("", "artista desconhecido", "unknown artist", "youtube")
+_UNKNOWN_ARTISTS = frozenset({
+    "",
+    "artista desconhecido",
+    "unknown artist",
+    "unknown",
+    "o que vamos ouvir hoje?",
+    "md studio",
+    "youtube",
+    "google chrome",
+    "chrome",
+    "microsoft edge",
+    "edge",
+    "firefox",
+    "brave",
+    "opera",
+    "vivaldi",
+    "navegador",
+    "browser",
+})
+
+_NON_SEARCHABLE_TITLES = frozenset({
+    "",
+    "sem titulo",
+    "untitled",
+    "nenhuma midia ativa",
+    "main theme",
+})
+
+_EXT_GROUP_RE = re.compile(r"^ext_([0-9a-f]{20})(?:\.json|_\d+\.img)$")
 
 
 def album_tag_key(album: str, album_artist: str, artist: str = "") -> str:
@@ -181,11 +287,17 @@ def _album_path(album_key: str) -> str:
 
 
 def _album_cover(album_key: str) -> bytes:
-    """Capa do álbum em memória ou disco (vazio se nunca foi guardada)."""
+    """Capa do álbum em memória ou disco (vazio se nunca foi guardada); atualiza recência no hit."""
     if not album_key:
         return b""
-    data = _ALBUM_ART_CACHE.get(album_key)
+    data = _lru_get(_ALBUM_ART_CACHE, album_key)
     if data:
+        try:
+            path = _album_path(album_key)
+            if os.path.exists(path):
+                _touch_file(path)
+        except Exception:
+            pass
         return data
     try:
         path = _album_path(album_key)
@@ -193,7 +305,8 @@ def _album_cover(album_key: str) -> bytes:
             with open(path, "rb") as f:
                 data = f.read()
             if len(data) > 1024:
-                _ALBUM_ART_CACHE[album_key] = data
+                _touch_file(path)
+                _lru_set(_ALBUM_ART_CACHE, album_key, data, _MEM_ALBUM_ART_MAX)
                 return data
     except Exception:
         pass
@@ -204,7 +317,7 @@ def _album_for(alias: str) -> str:
     """Chave do álbum para a qual uma faixa/etiqueta aponta (memória ou disco)."""
     if not alias:
         return ""
-    key = _ALBUM_LINKS.get(alias)
+    key = _lru_get(_ALBUM_LINKS, alias)
     if key:
         return key
     try:
@@ -213,7 +326,8 @@ def _album_for(alias: str) -> str:
             with open(path, "r", encoding="utf-8") as f:
                 key = f.read().strip()
             if key:
-                _ALBUM_LINKS[alias] = key
+                _touch_file(path)
+                _lru_set(_ALBUM_LINKS, alias, key, _MEM_ALBUM_LINKS_MAX)
                 return key
     except Exception:
         pass
@@ -221,12 +335,13 @@ def _album_for(alias: str) -> str:
 
 
 def _link(alias: str, album_key: str):
-    if not alias or not album_key or alias == album_key or _ALBUM_LINKS.get(alias) == album_key:
+    if not alias or not album_key or alias == album_key:
         return
-    _ALBUM_LINKS[alias] = album_key
+    if _lru_get(_ALBUM_LINKS, alias) == album_key:
+        return
+    _lru_set(_ALBUM_LINKS, alias, album_key, _MEM_ALBUM_LINKS_MAX)
     try:
-        with open(_link_path(alias), "w", encoding="utf-8") as f:
-            f.write(album_key)
+        _atomic_write_bytes(_link_path(alias), album_key.encode("utf-8"))
     except Exception:
         pass
 
@@ -235,24 +350,51 @@ def store_album_cover(album_key: str, data: bytes, aliases=()):
     """Guarda a capa uma vez sob `album_key` e aponta cada alias (faixa, etiqueta) para ela."""
     if not album_key or not data or len(data) <= 1024:
         return
-    if _ALBUM_ART_CACHE.get(album_key) != data:
-        _ALBUM_ART_CACHE[album_key] = data
+    existing = _lru_get(_ALBUM_ART_CACHE, album_key)
+    path = _album_path(album_key)
+    if existing != data or not os.path.exists(path):
+        _lru_set(_ALBUM_ART_CACHE, album_key, data, _MEM_ALBUM_ART_MAX)
         try:
-            with open(_album_path(album_key), "wb") as f:
-                f.write(data)
+            _atomic_write_bytes(path, data)
         except Exception:
             pass
+    else:
+        _touch_file(path)
     for alias in aliases:
         _link(alias, album_key)
+    _maybe_prune_disk_cache()
+
+
+def _is_track_key_eligible(track_key: str) -> bool:
+    """Chave de faixa sem artista confiável (ex.: aba do X sem artista) não deve ler nem ressuscitar capa do cache."""
+    if "|" not in (track_key or ""):
+        return True
+    title, _, artist = track_key.partition("|")
+    clean_t, clean_a = _prepare_search_metadata(title, artist)
+    return bool(clean_t and clean_a)
 
 
 def cached_cover(track_key: str, tag_key: str = "") -> bytes:
     """
     Capa já conhecida para a faixa, sem rede: faixa em memória → álbum pelas etiquetas do player → álbum para o
     qual a faixa aponta → capa antiga por faixa (cache de versões anteriores).
+    Ignora entradas antigas em disco/memória quando não há etiqueta de álbum nem artista confiável.
     """
-    data = _HD_ART_CACHE.get(track_key)
+    if not tag_key and not _is_track_key_eligible(track_key):
+        return b""
+    data = _lru_get(_HD_ART_CACHE, track_key)
     if data:
+        linked = _lru_get(_ALBUM_LINKS, tag_key) if tag_key else None
+        if not linked:
+            linked = _lru_get(_ALBUM_LINKS, track_key)
+        if linked:
+            _lru_get(_ALBUM_ART_CACHE, linked)
+            try:
+                p = _album_path(linked)
+                if os.path.exists(p):
+                    _touch_file(p)
+            except Exception:
+                pass
         return data
     # 1º a capa da busca online (para a qual a etiqueta ou a faixa apontam); só depois a capa nativa guardada
     # direto sob a etiqueta: a do player pode ser um quadro de vídeo espremido, a da busca é a capa oficial
@@ -262,14 +404,180 @@ def cached_cover(track_key: str, tag_key: str = "") -> bytes:
     for alias, album_key in candidates:
         data = _album_cover(album_key)
         if data:
-            _HD_ART_CACHE[track_key] = data
+            _lru_set(_HD_ART_CACHE, track_key, data, _MEM_HD_ART_MAX)
             if tag_key and alias != tag_key:
                 _link(tag_key, album_key)
             return data
     data = _load_cover_from_disk(track_key)
     if data:
-        _HD_ART_CACHE[track_key] = data
+        _lru_set(_HD_ART_CACHE, track_key, data, _MEM_HD_ART_MAX)
     return data
+
+
+def _remove_file_quietly(path: str) -> bool:
+    try:
+        os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
+def _drop_memory_links_for_album_filenames(evicted_alb_filenames: set[str]):
+    if not evicted_alb_filenames:
+        return
+    with _CACHE_LOCK:
+        dead_album_keys = [
+            k for k in list(_ALBUM_ART_CACHE.keys())
+            if f"alb_{_track_hash(k)}.img" in evicted_alb_filenames
+        ]
+        for k in dead_album_keys:
+            _ALBUM_ART_CACHE.pop(k, None)
+        dead_aliases = [
+            alias for alias, target in list(_ALBUM_LINKS.items())
+            if f"alb_{_track_hash(target)}.img" in evicted_alb_filenames
+        ]
+        for alias in dead_aliases:
+            _ALBUM_LINKS.pop(alias, None)
+
+
+def prune_disk_cache(force: bool = False, now: float | None = None) -> dict[str, int]:
+    """
+    Aplica TTL (idade sem uso) e limite de tamanho em bytes (LRU) ao `cover_cache` em disco
+    (alb_*.img, cov_*.img, ext_*.json/ext_*_*.img) e varre ponteiros `lnk_*.txt` órfãos.
+    """
+    global _LAST_DISK_PRUNE_AT
+    stats = {"expired": 0, "evicted": 0, "orphans": 0}
+    mono_now = time.monotonic()
+    with _CACHE_LOCK:
+        if (
+            not force
+            and now is None
+            and _LAST_DISK_PRUNE_AT > 0.0
+            and (mono_now - _LAST_DISK_PRUNE_AT) < _DISK_PRUNE_INTERVAL_SECONDS
+        ):
+            return stats
+        _LAST_DISK_PRUNE_AT = mono_now
+
+    try:
+        cache_dir = _get_disk_cache_dir()
+    except Exception:
+        return stats
+
+    wall_now = time.time() if now is None else float(now)
+    alb_files: dict[str, tuple[str, int, float]] = {}
+    cov_files: list[tuple[str, str, int, float]] = []
+    ext_groups: dict[str, list[tuple[str, int, float]]] = {}
+    lnk_files: list[tuple[str, str, int, float]] = []
+
+    try:
+        with os.scandir(cache_dir) as it:
+            for entry in it:
+                if not entry.is_file():
+                    continue
+                name = entry.name
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                size = int(st.st_size)
+                mtime = float(st.st_mtime)
+                if name.endswith(".tmp"):
+                    if (wall_now - mtime) > 60.0:
+                        _remove_file_quietly(entry.path)
+                    continue
+                if name.startswith("alb_") and name.endswith(".img"):
+                    alb_files[name] = (entry.path, size, mtime)
+                elif name.startswith("cov_") and name.endswith(".img"):
+                    cov_files.append((name, entry.path, size, mtime))
+                elif name.startswith("lnk_") and name.endswith(".txt"):
+                    lnk_files.append((name, entry.path, size, mtime))
+                else:
+                    m = _EXT_GROUP_RE.match(name)
+                    if m:
+                        ext_groups.setdefault(m.group(1), []).append((entry.path, size, mtime))
+    except OSError:
+        return stats
+
+    # Unidades removíveis: cada álbum, cada cov_ legado e cada grupo ext_<hash> (json + imagens extras)
+    # Tupla: [kind, key, paths, total_size, last_used]
+    units: list[tuple[str, str, list[str], int, float]] = []
+    for name, (path, size, mtime) in alb_files.items():
+        units.append(("alb", name, [path], size, mtime))
+    for name, path, size, mtime in cov_files:
+        units.append(("cov", name, [path], size, mtime))
+    for h, members in ext_groups.items():
+        paths = [p for p, _, _ in members]
+        total_sz = sum(s for _, s, _ in members)
+        last_used = max(mt for _, _, mt in members)
+        units.append(("ext", f"ext_{h}", paths, total_sz, last_used))
+
+    surviving_albs: set[str] = set(alb_files.keys())
+    evicted_albs: set[str] = set()
+    kept_units: list[tuple[str, str, list[str], int, float]] = []
+
+    # Fase 1: expira unidades sem uso além do TTL
+    max_age = float(_DISK_CACHE_MAX_AGE_SECONDS)
+    for u in units:
+        kind, key, paths, total_sz, last_used = u
+        if max_age > 0 and (wall_now - last_used) > max_age:
+            for p in paths:
+                _remove_file_quietly(p)
+            stats["expired"] += 1
+            if kind == "alb":
+                surviving_albs.discard(key)
+                evicted_albs.add(key)
+        else:
+            kept_units.append(u)
+
+    # Lê alvos de cada lnk_*.txt para contabilizar o tamanho vivo e limpar órfãos
+    # target_file -> list[(lnk_path, lnk_size)]
+    live_links_by_target: dict[str, list[tuple[str, int]]] = {}
+    for _, lpath, lsize, _ in lnk_files:
+        target_key = ""
+        try:
+            with open(lpath, "r", encoding="utf-8") as f:
+                target_key = f.read().strip()
+        except OSError:
+            pass
+        target_alb = f"alb_{_track_hash(target_key)}.img" if target_key else ""
+        if not target_alb or target_alb not in surviving_albs:
+            if _remove_file_quietly(lpath):
+                stats["orphans"] += 1
+        else:
+            live_links_by_target.setdefault(target_alb, []).append((lpath, lsize))
+
+    # Fase 2: poda LRU por limite de bytes (mais antigo primeiro)
+    max_bytes = int(_DISK_CACHE_MAX_BYTES)
+    total_bytes = (
+        sum(u[3] for u in kept_units)
+        + sum(sz for items in live_links_by_target.values() for _, sz in items)
+    )
+    if max_bytes >= 0 and total_bytes > max_bytes:
+        kept_units.sort(key=lambda u: (u[4], u[1]))
+        for kind, key, paths, total_sz, _ in kept_units:
+            if total_bytes <= max_bytes:
+                break
+            for p in paths:
+                _remove_file_quietly(p)
+            total_bytes -= total_sz
+            stats["evicted"] += 1
+            if kind == "alb":
+                surviving_albs.discard(key)
+                evicted_albs.add(key)
+                for lpath, lsize in live_links_by_target.pop(key, ()):
+                    if _remove_file_quietly(lpath):
+                        stats["orphans"] += 1
+                    total_bytes -= lsize
+
+    _drop_memory_links_for_album_filenames(evicted_albs)
+    return stats
+
+
+def _maybe_prune_disk_cache():
+    try:
+        prune_disk_cache(force=False)
+    except Exception:
+        pass
 
 
 # Capa que o worker já confirmou como sendo da faixa atual (cache, capa nativa travada ou busca online).
@@ -297,7 +605,7 @@ def _download(url: str) -> bytes:
 
 
 def _load_extras_from_disk(track_key: str) -> tuple[str, list[bytes]] | None:
-    """Carrega metadados de álbum e capas secundárias da pilha diretamente do disco."""
+    """Carrega metadados de álbum e capas secundárias da pilha diretamente do disco, atualizando recência."""
     try:
         cache_dir = _get_disk_cache_dir()
         h = _track_hash(track_key)
@@ -309,6 +617,7 @@ def _load_extras_from_disk(track_key: str) -> tuple[str, list[bytes]] | None:
         album_name = meta.get("album", "")
         count = int(meta.get("count", 0))
         extras: list[bytes] = []
+        img_paths: list[str] = []
         for i in range(count):
             img_path = os.path.join(cache_dir, f"ext_{h}_{i}.img")
             if os.path.exists(img_path):
@@ -316,7 +625,11 @@ def _load_extras_from_disk(track_key: str) -> tuple[str, list[bytes]] | None:
                     b = img_f.read()
                     if len(b) > 512:
                         extras.append(b)
+                        img_paths.append(img_path)
         if album_name or extras:
+            _touch_file(meta_path)
+            for p in img_paths:
+                _touch_file(p)
             return (album_name, extras)
     except Exception:
         pass
@@ -324,7 +637,7 @@ def _load_extras_from_disk(track_key: str) -> tuple[str, list[bytes]] | None:
 
 
 def _save_extras_to_disk(track_key: str, album_name: str, extras: list[bytes]):
-    """Salva o nome do álbum e as capas secundárias da pilha em disco."""
+    """Salva o nome do álbum e as capas secundárias da pilha em disco de forma atômica."""
     try:
         cache_dir = _get_disk_cache_dir()
         h = _track_hash(track_key)
@@ -332,12 +645,12 @@ def _save_extras_to_disk(track_key: str, album_name: str, extras: list[bytes]):
         for i, b in enumerate(extras[:2]):
             if b and len(b) > 512:
                 img_path = os.path.join(cache_dir, f"ext_{h}_{i}.img")
-                with open(img_path, "wb") as img_f:
-                    img_f.write(b)
+                _atomic_write_bytes(img_path, b)
                 saved_count += 1
         meta_path = os.path.join(cache_dir, f"ext_{h}.json")
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump({"album": album_name, "count": saved_count}, f, ensure_ascii=False)
+        meta_bytes = json.dumps({"album": album_name, "count": saved_count}, ensure_ascii=False).encode("utf-8")
+        _atomic_write_bytes(meta_path, meta_bytes)
+        _maybe_prune_disk_cache()
     except Exception:
         pass
 
@@ -377,29 +690,329 @@ def is_browser_logo_thumbnail(thumb_bytes: bytes) -> bool:
     )
 
 
+_ARTIST_MATCH_THRESHOLD = 0.72
+_TITLE_MATCH_THRESHOLD = 0.70
+
+_VIDEO_BRACKET_RE = re.compile(
+    r"[\(\[][^)\]]*(?:official|oficial|video|v[ií]deo|audio|[áa]udio|lyric|lyrics|visualizer|"
+    r"clipe|ao vivo|live|hd|4k|hq|remaster(?:ed)?|explicit|mv|m/v|music video|color coded|"
+    r"legendado|tradu[çc][ãa]o)[^)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_FEAT_BRACKET_RE = re.compile(
+    r"[\(\[]\s*(?:ft\.?|feat\.?|featuring|with|com|con)\b[^)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_FEAT_TRAILING_RE = re.compile(r"\b(?:ft\.?|feat\.?|featuring)\b.*$", re.IGNORECASE)
+_EDITION_BRACKET_RE = re.compile(
+    r"[\(\[]\s*(?:remaster(?:ed)?|official|oficial|video|v[ií]deo|audio|[áa]udio|lyric|lyrics|"
+    r"visualizer|explicit|clean|single version|album version|radio edit|deluxe|bonus track|"
+    r"live|ao vivo|acoustic|ac[úu]stico|mono|stereo|hd|4k|hq)[^)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_EDITION_DASH_RE = re.compile(
+    r"\s[-–—]\s*(?:remaster(?:ed)?|live|ao vivo|single version|album version|radio edit|"
+    r"acoustic|ac[úu]stico|bonus track|from\s+[\"']|\d{4}\s+remaster).*$",
+    re.IGNORECASE,
+)
+_TRAILING_AUDIO_EXT_RE = re.compile(
+    r"\.(?:" + "|".join(re.escape(e[1:]) for e in AUDIO_EXTENSIONS) + r")$",
+    re.IGNORECASE,
+)
+# Separa colaborações em nomes de artista, inclusive as localizadas pelo player ("Chris Brown e Young Thug",
+# "A y B", "A & B", "A x B", "A feat. B"). Uma só regra para a consulta e para os candidatos.
+_ARTIST_SPLIT_RE = re.compile(
+    r"\s*(?:[;,/&]|\s[x×]\s|\b(?:e|y|and|et|feat\.?|ft\.?|featuring)\b)\s*",
+    re.IGNORECASE,
+)
+# Versões que ninguém pediu: candidato com um destes (e a faixa pedida sem) é descartado
+_COVER_SPAM_MARKERS = ("karaoke", "instrumental", "in the style", "tribute", "lullaby", "8 bit", "ringtone")
+# Variações legítimas mas não pedidas: perdem para a versão original, sem ser descartadas
+_COVER_VARIANT_MARKERS = ("remix", "sped up", "slowed", "acoustic", "live")
+_VARIANT_PENALTY = 0.08
+
+
+def _split_artists(artist: str) -> list[str]:
+    """Artistas de uma colaboração, na ordem ('Chris Brown e Young Thug' -> ['Chris Brown', 'Young Thug'])."""
+    parts = [p.strip() for p in _ARTIST_SPLIT_RE.split(artist or "") if p.strip()]
+    return parts or ([artist.strip()] if (artist or "").strip() else [])
+
+
+def _normalize_match_text(text: str) -> str:
+    """Normaliza texto para comparação determinística: NFKD sem acentos, minúsculas e pontuação solta."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    no_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    lowered = no_marks.lower()
+    lowered = re.sub(r"['’`]", "", lowered)
+    lowered = re.sub(r"[^\w]+", " ", lowered, flags=re.UNICODE).replace("_", " ")
+    return " ".join(lowered.split())
+
+
+def _strip_edition_noise(title: str) -> str:
+    """Remove sufixos de edição/participação (remaster, feat., with, radio edit...) para comparar o núcleo do título."""
+    s = title or ""
+    s = _FEAT_BRACKET_RE.sub("", s)
+    s = _EDITION_BRACKET_RE.sub("", s)
+    s = _EDITION_DASH_RE.sub("", s)
+    s = _FEAT_TRAILING_RE.sub("", s)
+    return s.strip(" -–—|·•")
+
+
+def _clean_artist_raw(artist: str) -> str:
+    clean_a = (artist or "").strip()
+    clean_a = re.sub(r"\s*[-–—]\s*Topic$", "", clean_a, flags=re.IGNORECASE)
+    clean_a = re.sub(r"\s*VEVO$", "", clean_a, flags=re.IGNORECASE)
+    clean_a = re.split(r"[;,/]", clean_a)[0].strip()
+    clean_a = _FEAT_TRAILING_RE.sub("", clean_a).strip(" -–—|·•")
+    if clean_a.lower() in _UNKNOWN_ARTISTS or _normalize_match_text(clean_a) in _UNKNOWN_ARTISTS:
+        return ""
+    return clean_a
+
+
+def _clean_title_raw(title: str) -> str:
+    clean_t = (title or "").strip()
+    clean_t = _TRAILING_AUDIO_EXT_RE.sub("", clean_t).strip()
+    clean_t = _VIDEO_BRACKET_RE.sub("", clean_t)
+    clean_t = _FEAT_BRACKET_RE.sub("", clean_t)
+    clean_t = _FEAT_TRAILING_RE.sub("", clean_t).strip()
+    return clean_t.strip(" -–—|·•")
+
+
 def _clean_metadata_for_search(title: str, artist: str) -> tuple[str, str]:
     """Limpa metadados de vídeo/YouTube para busca exata de capa oficial em HD."""
-    clean_t = title or ""
-    clean_t = re.sub(
-        r"[\(\[][^)\]]*(?:official|video|audio|lyric|visualizer|clipe|ao vivo|live|hd|4k|remaster|explicit)[^)\]]*[\)\]]",
-        "",
-        clean_t,
-        flags=re.IGNORECASE,
-    )
-    clean_t = re.sub(r"\b(?:ft\.?|feat\.?|featuring)\b.*$", "", clean_t, flags=re.IGNORECASE).strip()
-    clean_t = clean_t.strip(" -|")
+    clean_t = _clean_title_raw(title)
+    clean_a = _clean_artist_raw(artist)
 
-    clean_a = artist or ""
-    clean_a = re.sub(r"\s*-\s*Topic$", "", clean_a, flags=re.IGNORECASE)
-    clean_a = re.sub(r"VEVO$", "", clean_a, flags=re.IGNORECASE)
-    clean_a = re.split(r"[;,/]", clean_a)[0].strip()
-
-    if " - " in clean_t and (not clean_a or clean_a.lower() in ("artista desconhecido", "youtube")):
-        parts = clean_t.split(" - ", 1)
-        clean_a = parts[0].strip()
-        clean_t = parts[1].strip()
+    if _ARTIST_TITLE_RE.search(clean_t):
+        parts = re.split(r"\s[-–—]\s", clean_t, maxsplit=1)
+        if len(parts) == 2:
+            left = _clean_artist_raw(parts[0])
+            right = _clean_title_raw(parts[1])
+            if not clean_a:
+                if left and right and _normalize_match_text(right) not in _NON_SEARCHABLE_TITLES:
+                    clean_a = left
+                    clean_t = right
+            elif left and right and _artist_similarity(clean_a, [left]) >= _ARTIST_MATCH_THRESHOLD:
+                # Upload oficial no formato "Artista - Faixa" onde o canal já é o próprio artista
+                if _normalize_match_text(right) not in _NON_SEARCHABLE_TITLES:
+                    clean_t = right
 
     return clean_t, clean_a
+
+
+def _prepare_search_metadata(title: str, artist: str) -> tuple[str, str]:
+    """
+    Portão de elegibilidade antes da rede: só libera busca se houver título E artista confiáveis
+    (incluindo após divisão de 'Artista - Título'). Caso contrário devolve ('', '').
+    """
+    clean_t, clean_a = _clean_metadata_for_search(title, artist)
+    if not clean_t or _normalize_match_text(clean_t) in _NON_SEARCHABLE_TITLES:
+        return "", ""
+    if not clean_a or clean_a.lower() in _UNKNOWN_ARTISTS or _normalize_match_text(clean_a) in _UNKNOWN_ARTISTS:
+        return "", ""
+    return clean_t, clean_a
+
+
+def _miss_key(scope: str, clean_title: str, clean_artist: str) -> tuple[str, str, str]:
+    return (scope, _normalize_match_text(clean_title), _normalize_match_text(clean_artist))
+
+
+def _is_recent_miss(scope: str, clean_title: str, clean_artist: str) -> bool:
+    key = _miss_key(scope, clean_title, clean_artist)
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        ts = _NEGATIVE_LOOKUP_CACHE.get(key)
+        if ts is None:
+            return False
+        if (now - ts) > _MISS_TTL_SECONDS:
+            _NEGATIVE_LOOKUP_CACHE.pop(key, None)
+            return False
+        if isinstance(_NEGATIVE_LOOKUP_CACHE, OrderedDict):
+            _NEGATIVE_LOOKUP_CACHE.move_to_end(key)
+        return True
+
+
+def _record_miss(scope: str, clean_title: str, clean_artist: str):
+    key = _miss_key(scope, clean_title, clean_artist)
+    _lru_set(_NEGATIVE_LOOKUP_CACHE, key, time.monotonic(), _MEM_MISS_MAX)
+
+
+def _strip_leading_the(norm: str) -> str:
+    parts = norm.split()
+    if len(parts) >= 2 and parts[0] == "the":
+        return " ".join(parts[1:])
+    return norm
+
+
+def _artist_pair_similarity(qa: str, ca: str) -> float:
+    if not qa or not ca:
+        return 0.0
+    if qa == ca:
+        return 1.0
+    # Nomes muito curtos (<= 3 chars, ex.: "Haz", "Sia", "BTS") exigem igualdade exata
+    if min(len(qa), len(ca)) <= 3:
+        return 0.0
+    seq = SequenceMatcher(None, qa, ca).ratio()
+    qt, ct = set(qa.split()), set(ca.split())
+    jaccard = len(qt & ct) / len(qt | ct) if (qt and ct) else 0.0
+    return max(seq, jaccard)
+
+
+def _artist_similarity(query_artist: str, candidate_artists: list[str]) -> float:
+    """Melhor semelhança entre o artista pedido e os do candidato. Colaborações valem por qualquer participante,
+    dos dois lados: 'Chris Brown e Young Thug' casa com um resultado creditado só a 'Chris Brown'."""
+    qa = _normalize_match_text(query_artist)
+    if not qa:
+        return 0.0
+    qa_variants = {qa, _strip_leading_the(qa)}
+    for piece in _split_artists(query_artist):
+        qp = _normalize_match_text(piece)
+        if qp:
+            qa_variants.update((qp, _strip_leading_the(qp)))
+    best = 0.0
+    for raw_ca in candidate_artists:
+        if not raw_ca:
+            continue
+        pieces = [raw_ca]
+        split_pieces = [p.strip() for p in _ARTIST_SPLIT_RE.split(raw_ca) if p.strip()]
+        if len(split_pieces) > 1:
+            pieces.extend(split_pieces)
+        for piece in pieces:
+            ca = _normalize_match_text(piece)
+            if not ca:
+                continue
+            for qv in qa_variants:
+                for cv in (ca, _strip_leading_the(ca)):
+                    score = _artist_pair_similarity(qv, cv)
+                    if score > best:
+                        best = score
+                        if best >= 1.0:
+                            return 1.0
+    return best
+
+
+def _title_pair_similarity(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if min(len(a), len(b)) <= 3:
+        return 0.0
+    seq = SequenceMatcher(None, a, b).ratio()
+    ta, tb = set(a.split()), set(b.split())
+    inter = len(ta & tb)
+    f1 = (2.0 * inter) / (len(ta) + len(tb)) if (inter > 0 and ta and tb) else 0.0
+    return max(seq, f1)
+
+
+def _title_similarity(query_title: str, candidate_title: str) -> float:
+    qt_full = _normalize_match_text(query_title)
+    qt_core = _normalize_match_text(_strip_edition_noise(query_title))
+    ct_full = _normalize_match_text(candidate_title)
+    ct_core = _normalize_match_text(_strip_edition_noise(candidate_title))
+    if not qt_full or not ct_full:
+        return 0.0
+    best = 0.0
+    for q in {qt_full, qt_core}:
+        if not q:
+            continue
+        for c in {ct_full, ct_core}:
+            if not c:
+                continue
+            score = _title_pair_similarity(q, c)
+            if score > best:
+                best = score
+                if best >= 1.0:
+                    return 1.0
+    return best
+
+
+def _match_candidate(query_title: str, query_artist: str, cand_title: str, cand_artists: list[str]) -> float:
+    """Pontua um resultado da busca (Deezer / iTunes) contra a faixa pedida; 0.0 = rejeitado.
+
+    O único juiz de capa online. Exige correspondência independente em título E artista (um título de aba
+    qualquer não ganha a capa de uma música parecida), descarta versões não pedidas (karaoke, tributo,
+    "in the style of") e faz variações não pedidas (remix, ao vivo) perderem para a original."""
+    if not cand_title or not cand_artists:
+        return 0.0
+    wanted = f" {_normalize_match_text(query_title)} {_normalize_match_text(query_artist)} "
+    offered = f" {_normalize_match_text(cand_title)} {' '.join(_normalize_match_text(a) for a in cand_artists)} "
+    if any(f" {m} " in offered and f" {m} " not in wanted for m in _COVER_SPAM_MARKERS):
+        return 0.0
+    a_score = _artist_similarity(query_artist, cand_artists)
+    if a_score < _ARTIST_MATCH_THRESHOLD:
+        return 0.0
+    t_score = _title_similarity(query_title, cand_title)
+    if t_score < _TITLE_MATCH_THRESHOLD:
+        return 0.0
+    penalty = sum(_VARIANT_PENALTY for m in _COVER_VARIANT_MARKERS if f" {m} " in offered and f" {m} " not in wanted)
+    return max(0.0, 0.55 * t_score + 0.45 * a_score - penalty)
+
+
+def _extract_deezer_artists(item: dict) -> list[str]:
+    names: list[str] = []
+    art = item.get("artist")
+    if isinstance(art, dict):
+        name = (art.get("name") or "").strip()
+        if name:
+            names.append(name)
+    elif isinstance(art, str) and art.strip():
+        names.append(art.strip())
+    for contrib in item.get("contributors") or ():
+        if isinstance(contrib, dict):
+            cname = (contrib.get("name") or "").strip()
+            if cname and cname not in names:
+                names.append(cname)
+    return names
+
+
+def _extract_deezer_cover_url(item: dict, prefer_medium: bool = False) -> str:
+    album_obj = item.get("album") or {}
+    if prefer_medium:
+        return (album_obj.get("cover_medium") or album_obj.get("cover_big") or "").strip()
+    return (
+        album_obj.get("cover_big")
+        or album_obj.get("cover_medium")
+        or album_obj.get("cover_xl")
+        or ""
+    ).strip()
+
+
+def _select_best_deezer_item(items: list[dict], clean_title: str, clean_artist: str) -> dict | None:
+    best_item = None
+    best_score = 0.0
+    for item in items or ():
+        if not isinstance(item, dict):
+            continue
+        if not _extract_deezer_cover_url(item):
+            continue
+        cand_title = (item.get("title") or item.get("title_short") or "").strip()
+        cand_artists = _extract_deezer_artists(item)
+        score = _match_candidate(clean_title, clean_artist, cand_title, cand_artists)
+        if score > best_score:
+            best_score = score
+            best_item = item
+    return best_item
+
+
+def _select_best_itunes_item(results: list[dict], clean_title: str, clean_artist: str) -> dict | None:
+    best_item = None
+    best_score = 0.0
+    for item in results or ():
+        if not isinstance(item, dict):
+            continue
+        if not (item.get("artworkUrl100") or "").strip():
+            continue
+        cand_title = (item.get("trackName") or item.get("collectionName") or "").strip()
+        artist_name = (item.get("artistName") or "").strip()
+        cand_artists = [artist_name] if artist_name else []
+        score = _match_candidate(clean_title, clean_artist, cand_title, cand_artists)
+        if score > best_score:
+            best_score = score
+            best_item = item
+    return best_item
 
 
 def _resolve_album(album_key: str, cover_url: str, track_key: str, tag_key: str) -> bytes:
@@ -409,96 +1022,27 @@ def _resolve_album(album_key: str, cover_url: str, track_key: str, tag_key: str)
         data = _download(cover_url)
     if data:
         store_album_cover(album_key, data, aliases=(track_key, tag_key))
-        _HD_ART_CACHE[track_key] = data
+        _lru_set(_HD_ART_CACHE, track_key, data, _MEM_HD_ART_MAX)
     return data
-
-
-_ARTIST_SPLIT_RE = re.compile(r"\s*(?:[;,/&]|\b(?:e|y|and|et|feat\.?|ft\.?|featuring)\b)\s*", re.IGNORECASE)
-_COVER_SPAM_MARKERS = ("karaoke", "instrumental", "in the style", "tribute", "lullaby", "8-bit", "ringtone")
-_COVER_VARIANT_MARKERS = ("remix", "sped up", "slowed", "acoustic", "live")
-
-
-def _norm_search_text(text: str) -> str:
-    """Normaliza texto para comparação tolerante a acentos, caixa e pontuação."""
-    if not text:
-        return ""
-    decomposed = unicodedata.normalize("NFKD", text)
-    ascii_like = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return re.sub(r"[^a-z0-9]+", " ", ascii_like.lower()).strip()
-
-
-def _split_artists(artist: str) -> list[str]:
-    """Separa colaborações localizadas ('Chris Brown e Young Thug', 'A & B', 'A, B') mantendo a ordem."""
-    parts = [p.strip() for p in _ARTIST_SPLIT_RE.split(artist or "") if p.strip()]
-    return parts or ([artist.strip()] if (artist or "").strip() else [])
-
-
-def _score_cover_candidate(cand_title: str, cand_artist: str, want_title: str, want_artist: str) -> int:
-    """
-    Pontua um resultado de busca (Deezer / iTunes) contra a faixa pedida.
-    Sinais: correspondência de artista, proximidade do título e penalidade para versões não pedidas (karaoke, etc.).
-    """
-    ct = _norm_search_text(cand_title)
-    ca = _norm_search_text(cand_artist)
-    wt = _norm_search_text(want_title)
-    wa_parts = [_norm_search_text(p) for p in _split_artists(want_artist) if _norm_search_text(p)]
-    score = 0
-
-    if ca and wa_parts:
-        if any(ca == p for p in wa_parts):
-            score += 6
-        elif any(p in ca or ca in p for p in wa_parts):
-            score += 4
-        else:
-            score -= 5
-
-    if ct and wt:
-        if ct == wt:
-            score += 4
-        elif ct.startswith(wt) or wt in ct:
-            score += 2
-        else:
-            score -= 3
-
-    want_all = f"{wt} {' '.join(wa_parts)}"
-    cand_all = f"{ct} {ca}"
-    for marker in _COVER_SPAM_MARKERS:
-        if marker in cand_all and marker not in want_all:
-            score -= 6
-    for marker in _COVER_VARIANT_MARKERS:
-        if marker in cand_all and marker not in want_all:
-            score -= 2
-    return score
-
-
-def _pick_best_candidate(items: list[dict], get_meta, want_title: str, want_artist: str) -> dict | None:
-    """Escolhe o melhor candidato da lista ou None se todos forem claramente errados (ex.: só karaoke)."""
-    if not items:
-        return None
-    best_item = None
-    best_score = -10**9
-    for item in items:
-        ct, ca = get_meta(item)
-        sc = _score_cover_candidate(ct, ca, want_title, want_artist)
-        if sc > best_score:
-            best_score = sc
-            best_item = item
-    return best_item if best_score >= -4 else None
 
 
 def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
     """
     Busca automaticamente a capa oficial otimizada para o tamanho do widget (500x500 / 600x600)
-    via Deezer API (cover_big) e iTunes Search API (600x600bb). A capa é guardada por álbum: as outras faixas
-    do mesmo álbum só fazem a busca de texto e reaproveitam a imagem já baixada.
+    via Deezer API (cover_big) e iTunes Search API (600x600bb), validando título e artista antes
+    de aceitar/gravar em cache. A capa é guardada por álbum: as outras faixas do mesmo álbum só
+    fazem a busca de texto e reaproveitam a imagem já baixada.
     """
+    clean_title, clean_artist = _prepare_search_metadata(title, artist)
+    if not clean_title or not clean_artist:
+        return b""
+
     track_key = f"{title}|{artist}"
     known = cached_cover(track_key, tag_key)
     if known:
         return known
 
-    clean_title, clean_artist = _clean_metadata_for_search(title, artist)
-    if not clean_title or clean_title.lower() in ("sem título", "nenhuma mídia ativa", "main theme"):
+    if _is_recent_miss("cover", clean_title, clean_artist):
         return b""
 
     if clean_artist.lower() in ("artista desconhecido", "o que vamos ouvir hoje?", "md studio"):
@@ -508,6 +1052,7 @@ def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
     query = f"{clean_title} {primary_artist}".strip()
     if not query:
         return b""
+    had_response = False
 
     # 1. Deezer API (cover_big = 500x500px -> ~12x mais leve e nitidez 100% idêntica no widget)
     try:
@@ -515,20 +1060,11 @@ def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             data = json.loads(resp.read().decode())
-            items = data.get("data", [])
-            best = _pick_best_candidate(
-                items,
-                lambda it: (it.get("title", ""), (it.get("artist") or {}).get("name", "")),
-                clean_title,
-                clean_artist,
-            )
+            had_response = True
+            best = _select_best_deezer_item(data.get("data", []), clean_title, clean_artist)
             if best:
                 album_obj = best.get("album", {})
-                cover_url = (
-                    album_obj.get("cover_big")
-                    or album_obj.get("cover_medium")
-                    or album_obj.get("cover_xl")
-                )
+                cover_url = _extract_deezer_cover_url(best)
                 if cover_url:
                     # Sem id do álbum, a própria URL da capa identifica a imagem
                     album_key = f"deezer:{album_obj.get('id') or cover_url}"
@@ -544,13 +1080,8 @@ def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             data = json.loads(resp.read().decode())
-            results = data.get("results", [])
-            best = _pick_best_candidate(
-                results,
-                lambda it: (it.get("trackName", ""), it.get("artistName", "")),
-                clean_title,
-                clean_artist,
-            )
+            had_response = True
+            best = _select_best_itunes_item(data.get("results", []), clean_title, clean_artist)
             if best:
                 art_100 = best.get("artworkUrl100", "")
                 if art_100:
@@ -562,73 +1093,90 @@ def fetch_online_album_art(title: str, artist: str, tag_key: str = "") -> bytes:
     except Exception:
         pass
 
+    if had_response:
+        _record_miss("cover", clean_title, clean_artist)
     return b""
+
+
+def _download_extra_cover(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=2.0) as c_resp:
+        b_data = c_resp.read()
+    return b_data if len(b_data) > 512 else b""
 
 
 def fetch_stack_extras(title: str, artist: str) -> tuple[str, list[bytes]]:
     """
     Obtém o nome do álbum e até 2 capas adicionais distintas do mesmo artista/busca
-    para compor a pilha visual da skin Capa Empilhada (com cache em memória, artista e disco).
+    para compor a pilha visual da skin Capa Empilhada (com validação de candidato e cache LRU/disco).
     """
+    clean_title, clean_artist = _prepare_search_metadata(title, artist)
+    if not clean_title or not clean_artist:
+        return "", []
+
     track_key = f"{title}|{artist}"
-    if track_key in _STACK_EXTRAS_CACHE:
-        return _STACK_EXTRAS_CACHE[track_key]
+    cached = _lru_get(_STACK_EXTRAS_CACHE, track_key)
+    if cached is not None:
+        return cached
 
     disk_extras = _load_extras_from_disk(track_key)
     if disk_extras is not None:
-        _STACK_EXTRAS_CACHE[track_key] = disk_extras
+        _lru_set(_STACK_EXTRAS_CACHE, track_key, disk_extras, _MEM_STACK_EXTRAS_MAX)
         return disk_extras
 
-    clean_title, clean_artist = _clean_metadata_for_search(title, artist)
-    if not clean_title or clean_title.lower() in ("sem título", "nenhuma mídia ativa", "main theme"):
+    if _is_recent_miss("extras", clean_title, clean_artist):
         return "", []
-
-    if clean_artist.lower() in ("artista desconhecido", "o que vamos ouvir hoje?", "md studio"):
-        clean_artist = ""
 
     query = f"{clean_title} {clean_artist}".strip()
-    if not query:
-        return "", []
-
     album_name = ""
     extra_covers: list[bytes] = []
     seen_urls: set[str] = set()
+    primary_matched = False
+    had_response = False
 
     # Se já temos capas extras cacheadas para este mesmo artista, reaproveita imediatamente
-    artist_key = clean_artist.lower().strip()
-    cached_artist_covers = _ARTIST_COVERS_CACHE.get(artist_key, []) if artist_key else []
+    artist_key = _normalize_match_text(clean_artist)
+    cached_artist_covers = _lru_get(_ARTIST_COVERS_CACHE, artist_key) or []
 
     try:
         url = f"https://api.deezer.com/search?q={urllib.parse.quote(query)}&limit=8"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             data = json.loads(resp.read().decode())
+            had_response = True
             items = data.get("data", [])
-            for idx, item in enumerate(items):
-                alb = item.get("album", {})
-                if idx == 0:
-                    album_name = (alb.get("title") or "").strip()
-                    first_url = alb.get("cover_medium") or alb.get("cover_big") or ""
-                    if first_url:
-                        seen_urls.add(first_url)
-                    if len(cached_artist_covers) >= 2:
-                        extra_covers = list(cached_artist_covers[:2])
-                        break
+            primary = _select_best_deezer_item(items, clean_title, clean_artist)
+            if primary is not None:
+                primary_matched = True
+                alb = primary.get("album", {})
+                album_name = (alb.get("title") or "").strip()
+                first_url = _extract_deezer_cover_url(primary, prefer_medium=True)
+                if first_url:
+                    seen_urls.add(first_url)
+                if len(cached_artist_covers) >= 2:
+                    extra_covers = list(cached_artist_covers[:2])
                 else:
-                    # Usa cover_medium (250x250) para as capas de fundo da pilha (exibidas em ~158px na tela)
-                    c_url = alb.get("cover_medium") or alb.get("cover_big") or ""
-                    if c_url and c_url not in seen_urls:
-                        seen_urls.add(c_url)
-                        with urllib.request.urlopen(c_url, timeout=2.0) as c_resp:
-                            b_data = c_resp.read()
-                            if len(b_data) > 512:
+                    for item in items:
+                        if item is primary or not isinstance(item, dict):
+                            continue
+                        if _artist_similarity(clean_artist, _extract_deezer_artists(item)) < _ARTIST_MATCH_THRESHOLD:
+                            continue
+                        c_url = _extract_deezer_cover_url(item, prefer_medium=True)
+                        if c_url and c_url not in seen_urls:
+                            seen_urls.add(c_url)
+                            b_data = _download_extra_cover(c_url)
+                            if b_data:
                                 extra_covers.append(b_data)
                                 if len(extra_covers) >= 2:
                                     break
     except Exception:
         pass
 
-    # Se ainda faltam capas secundárias do artista, busca pelo nome do artista
+    if not primary_matched:
+        if had_response:
+            _record_miss("extras", clean_title, clean_artist)
+        return "", []
+
+    # Se ainda faltam capas secundárias do artista, busca pelo nome do artista (validando cada item)
     if len(extra_covers) < 2 and clean_artist:
         try:
             url = f"https://api.deezer.com/search?q={urllib.parse.quote(clean_artist)}&limit=10"
@@ -636,25 +1184,27 @@ def fetch_stack_extras(title: str, artist: str) -> tuple[str, list[bytes]]:
             with urllib.request.urlopen(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode())
                 for item in data.get("data", []):
-                    alb = item.get("album", {})
-                    c_url = alb.get("cover_medium") or alb.get("cover_big") or ""
+                    if not isinstance(item, dict):
+                        continue
+                    if _artist_similarity(clean_artist, _extract_deezer_artists(item)) < _ARTIST_MATCH_THRESHOLD:
+                        continue
+                    c_url = _extract_deezer_cover_url(item, prefer_medium=True)
                     if c_url and c_url not in seen_urls:
                         seen_urls.add(c_url)
-                        with urllib.request.urlopen(c_url, timeout=2.0) as c_resp:
-                            b_data = c_resp.read()
-                            if len(b_data) > 512:
-                                extra_covers.append(b_data)
-                                if len(extra_covers) >= 2:
-                                    break
+                        b_data = _download_extra_cover(c_url)
+                        if b_data:
+                            extra_covers.append(b_data)
+                            if len(extra_covers) >= 2:
+                                break
         except Exception:
             pass
 
     if artist_key and len(extra_covers) >= 2:
-        _ARTIST_COVERS_CACHE[artist_key] = list(extra_covers[:2])
+        _lru_set(_ARTIST_COVERS_CACHE, artist_key, list(extra_covers[:2]), _MEM_ARTIST_COVERS_MAX)
 
     result = (album_name, extra_covers)
     if album_name or extra_covers:
-        _STACK_EXTRAS_CACHE[track_key] = result
+        _lru_set(_STACK_EXTRAS_CACHE, track_key, result, _MEM_STACK_EXTRAS_MAX)
         _save_extras_to_disk(track_key, album_name, extra_covers)
     return result
 
@@ -1081,17 +1631,20 @@ class WindowsMediaWorker(QObject):
         """Busca a capa oficial otimizada (500x500 / 600x600) em background e emite o sinal no instante em que chega."""
         if self._fetching_hd_for_key == track_key:
             return
+        clean_t, clean_a = _prepare_search_metadata(title, artist)
+        if not clean_t or not clean_a:
+            return
         self._fetching_hd_for_key = track_key
 
         def _worker():
             hd_bytes = fetch_online_album_art(title, artist, tag_key)
-            if not hd_bytes and " - " in title:
+            if not hd_bytes and _ARTIST_TITLE_RE.search(title):
                 # Vídeo de terceiros: o "artista" é o canal e o título vem como "Obra - Faixa"; tenta pelas partes
-                left, _, right = title.partition(" - ")
-                if left.strip() and right.strip():
-                    hd_bytes = fetch_online_album_art(right.strip(), left.strip())
+                parts = re.split(r"\s[-–—]\s", title, maxsplit=1)
+                if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+                    hd_bytes = fetch_online_album_art(parts[1].strip(), parts[0].strip())
             if hd_bytes and self._last_track_key == track_key and not self._hd_cover_locked:
-                _HD_ART_CACHE[track_key] = hd_bytes
+                _lru_set(_HD_ART_CACHE, track_key, hd_bytes, _MEM_HD_ART_MAX)
                 self._cached_thumb = hd_bytes
                 self._hd_cover_locked = True
                 confirm_cover(track_key, hd_bytes)
@@ -1247,7 +1800,10 @@ class WindowsMediaWorker(QObject):
                             self._hd_cover_locked = True
                             confirm_cover(track_key, known)
                         else:
-                            # Retém suavemente a capa atual na tela; checa o GSMTC antes de disparar busca online
+                            # Sessões sem artista confiável (ex.: aba do X sem artista) não herdam a capa anterior
+                            if not tag_key and not _is_track_key_eligible(track_key):
+                                self._cached_thumb = b""
+                            # Retém suavemente a capa atual na tela até que a nova (GSMTC ou online) esteja pronta
                             self._hd_cover_locked = False
 
                     # 2. Monitora o GSMTC para usar a capa nativa do player imediatamente se for quadrada/nítida
@@ -1269,13 +1825,14 @@ class WindowsMediaWorker(QObject):
                                 else:
                                     # Capa nativa já é quadrada e de boa resolução: trava e salva no cache para evitar 2ª atualização!
                                     self._hd_cover_locked = True
-                                    _HD_ART_CACHE[track_key] = raw_gsmtc
                                     confirm_cover(track_key, raw_gsmtc)
                                     if tag_key and not is_web_source(self.current_source_app_id):
                                         # Com álbum informado, guarda uma vez para todas as faixas dele. Navegador
                                         # fica de fora: a "capa" dele pode ser um quadro do clipe espremido no quadrado
+                                        _lru_set(_HD_ART_CACHE, track_key, raw_gsmtc, _MEM_HD_ART_MAX)
                                         store_album_cover(tag_key, raw_gsmtc, aliases=(track_key,))
-                                    else:
+                                    elif _is_track_key_eligible(track_key):
+                                        _lru_set(_HD_ART_CACHE, track_key, raw_gsmtc, _MEM_HD_ART_MAX)
                                         _save_cover_to_disk(track_key, raw_gsmtc)
                         if not self._hd_cover_locked:
                             self._trigger_hd_fetch_async(track_key, title, artist, tag_key)

@@ -13,6 +13,8 @@ from dataclasses import dataclass, replace
 import colorsys
 import winreg
 
+from app.core.contrast import contrast_ratio  # noqa: F401  (reexportado: as páginas e os testes importam daqui)
+
 
 @dataclass(frozen=True)
 class HubTheme:
@@ -121,21 +123,6 @@ _UNSET = object()
 
 def _hex(r: float, g: float, b: float) -> str:
     return "#{:02X}{:02X}{:02X}".format(round(r * 255), round(g * 255), round(b * 255))
-
-
-def _luminance(hex_color: str) -> float:
-    c = hex_color.lstrip("#")
-    chans = []
-    for i in (0, 2, 4):
-        v = int(c[i:i + 2], 16) / 255
-        chans.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
-    return 0.2126 * chans[0] + 0.7152 * chans[1] + 0.0722 * chans[2]
-
-
-def contrast_ratio(a: str, b: str) -> float:
-    la, lb = _luminance(a), _luminance(b)
-    hi, lo = max(la, lb), min(la, lb)
-    return (hi + 0.05) / (lo + 0.05)
 
 
 def derive_accent(hue: int, is_dark: bool) -> tuple[str, str, str]:

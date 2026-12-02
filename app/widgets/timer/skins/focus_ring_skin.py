@@ -119,8 +119,11 @@ def paint_focus_ring_timer(
     close_hovered: bool = False,
     resize_hovered: bool = False,
     alarm_phase: float = 0.0,
+    grip_ink=None,
 ):
-    """Pintura vetorial pura da skin Focus Ring (compartilhada entre o widget vivo e a miniatura do Hub)."""
+    """Pintura vetorial pura da skin Focus Ring (compartilhada entre o widget vivo e a miniatura do Hub).
+
+    `grip_ink`: a `GripInk` do widget vivo (cor da alça pelo fundo); a miniatura não passa e não mostra a alça."""
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -301,11 +304,11 @@ def paint_focus_ring_timer(
         p.drawLine(QPointF(cc2.x() + arm, cc2.y() - arm), QPointF(cc2.x() - arm, cc2.y() + arm))
 
     # 9. Alça sutil de redimensionamento no canto inferior direito (3 pontos)
-    if resize_hovered:
-        from app.ui_components.resize_grip import paint_resize_dots
-        paint_resize_dots(
-            p, card.right() - 8.0 * scale, card.bottom() - 8.0 * scale,
-            QColor(255, 255, 255), alpha=180, scale=scale, radius=1.2, spacing=3.6,
+    if resize_hovered and grip_ink is not None:
+        from app.ui_components.resize_grip import paint_resize_grip
+        paint_resize_grip(
+            p, grip_ink, card.right() - 8.0 * scale, card.bottom() - 8.0 * scale,
+            alpha=180, scale=scale, radius=1.2, spacing=3.6,
         )
 
     p.restore()
@@ -452,6 +455,7 @@ class FocusRingTimerSkin(BaseTimerSkin):
             close_hovered=self._close_hovered,
             resize_hovered=self._resize_hovered,
             alarm_phase=max(0.0, now - self._alarm_t0),
+            grip_ink=self._grip_ink,
         )
         p.end()
 

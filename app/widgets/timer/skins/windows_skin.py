@@ -319,12 +319,12 @@ class WindowsTimerSkin(BaseTimerSkin):
         p.drawLine(QPointF(center.x() + s, center.y() - s), QPointF(center.x() - s, center.y() + s))
 
     def _paint_resize_grip(self, p: QPainter, scale: float):
-        from app.ui_components.resize_grip import paint_resize_dots
+        from app.ui_components.resize_grip import paint_resize_grip
         card = self.get_card_rect()
         grip_x = card.right() - 8 * scale
         grip_y = card.bottom() - 8 * scale
         alpha = 240 if self._resize_hovered else (160 if self._hovered else 80)
-        paint_resize_dots(p, grip_x, grip_y, QColor(self.theme.mute), alpha=alpha, scale=scale, radius=1.2, spacing=3.6)
+        paint_resize_grip(p, self._grip_ink, grip_x, grip_y, alpha=alpha, scale=scale, radius=1.2, spacing=3.6)
 
     # --- Tratamento de Eventos de Mouse ---
 

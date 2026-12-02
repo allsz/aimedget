@@ -31,6 +31,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from app.core.contrast import image_luminance
 from app.core.osd_anchor import (
     EDGE_GAP,
     SCREEN_MARGIN,
@@ -90,10 +91,6 @@ def is_light_backdrop(luminance: float | None) -> bool:
     return luminance is not None and luminance > LIGHT_BACKDROP_THRESHOLD
 
 
-def _srgb_to_linear(c: float) -> float:
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
 def sample_backdrop_luminance(screen, rect: QRect) -> float | None:
     """
     Luminância relativa média (0..1) dos pixels reais da tela em `rect` (coords globais).
@@ -103,21 +100,7 @@ def sample_backdrop_luminance(screen, rect: QRect) -> float | None:
     try:
         local = rect.translated(-screen.geometry().topLeft())
         img = screen.grabWindow(0, local.x(), local.y(), local.width(), local.height()).toImage()
-        if img.isNull() or img.width() == 0 or img.height() == 0:
-            return None
-        total = 0.0
-        count = 0
-        step_y = max(1, img.height() // 24)
-        for y in range(0, img.height(), step_y):
-            for x in range(img.width()):
-                c = img.pixelColor(x, y)
-                total += (
-                    0.2126 * _srgb_to_linear(c.redF())
-                    + 0.7152 * _srgb_to_linear(c.greenF())
-                    + 0.0722 * _srgb_to_linear(c.blueF())
-                )
-                count += 1
-        return total / count if count else None
+        return image_luminance(img)
     except Exception:
         return None
 

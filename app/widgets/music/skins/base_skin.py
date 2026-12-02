@@ -72,6 +72,7 @@ def _apply_win32_cursor(shape: Qt.CursorShape) -> bool:
         return False
     ctypes.windll.user32.SetCursor(handle)
     return True
+from app.ui_components.resize_grip import GripInk
 
 
 class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
@@ -376,6 +377,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._resize_start_scale = self.scale
         self._hovered = False
         self._resize_hovered = False
+        self._grip_ink = GripInk(self)   # cor da alça pelo que está embaixo dela (ui_components/resize_grip.py)
 
         # Estado de Colorimetria Dinâmica (Passo 4)
         self.current_palette: ThemePalette = get_default_palette()
@@ -995,37 +997,10 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         """Verifica se a posição do ponteiro está sobre a área da alça."""
         return self.get_resize_grip_rect().contains(pos)
 
-    def get_resize_grip_color(self) -> QColor:
-        """
-        Retorna a cor base do grip com contraste inteligente conforme o fundo do card.
-        - Em fundos claros (ex: Capa Empilhada / temas pastéis ou capas claras):
-          Usa tom escuro refinado (grafite / slate) para manter contraste e legibilidade.
-        - Em fundos escuros (ex: Vinil, FullCover, Ripple escuro):
-          Usa branco suave.
-        """
-        if hasattr(self, "pastel_theme") and self.pastel_theme:
-            title_col = getattr(self.pastel_theme, "title_color", None)
-            if title_col:
-                title_lum = (0.299 * title_col.red() + 0.587 * title_col.green() + 0.114 * title_col.blue()) / 255.0
-                if title_lum > 0.55:
-                    return QColor(255, 255, 255)
-            card_bg = getattr(self.pastel_theme, "card_bg", None)
-            if card_bg:
-                lum = (0.299 * card_bg.red() + 0.587 * card_bg.green() + 0.114 * card_bg.blue()) / 255.0
-                if lum > 0.55:
-                    return QColor(36, 36, 40)
-        elif hasattr(self, "current_palette") and self.current_palette:
-            stop0 = getattr(self.current_palette, "stop0", None)
-            if stop0:
-                lum = (0.299 * stop0.red() + 0.587 * stop0.green() + 0.114 * stop0.blue()) / 255.0
-                if lum > 0.60:
-                    return QColor(36, 36, 40)
-        return QColor(255, 255, 255)
-
     def paint_resize_grip(self, painter: QPainter):
         """
-        Desenha o indicador de redimensionamento no canto inferior direito,
-        no estilo clássico de 3 pontos diagonais alinhado com o Timer Widget.
+        Desenha o indicador de redimensionamento no canto inferior direito (3 pontos diagonais, como no Timer).
+        A cor vem do que está pintado embaixo dele (capa, gradiente, tema pastel): ver `GripInk`.
         Oculto quando não em hover ou não em redimensionamento ativo.
         """
         if not self._hovered and not self._is_resizing:
@@ -1034,12 +1009,11 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         painter.save()
         painter.resetTransform()
 
-        from app.ui_components.resize_grip import paint_resize_dots
-        base_col = self.get_resize_grip_color()
+        from app.ui_components.resize_grip import paint_resize_grip
         alpha = 240 if self._resize_hovered else 145
         margin = self.get_resize_grip_margin()
         card = self.card_rect()
-        paint_resize_dots(painter, card.right() - margin, card.bottom() - margin, base_col, alpha=alpha)
+        paint_resize_grip(painter, self._grip_ink, card.right() - margin, card.bottom() - margin, alpha=alpha)
 
         painter.restore()
 
