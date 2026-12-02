@@ -40,6 +40,7 @@ PULSE_S = 1.8             # período da bolinha de carregando
 
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
+THEME_LAVENDER = "lavender"
 THEME_BLACK = "black"
 
 
@@ -59,12 +60,14 @@ PALETTES = {
                         QColor("#3c3d3c"), QColor("#14c414"), QColor("#d9922a")),
     THEME_LIGHT: Palette(QColor("#f7f6f2"), QColor("#161616"), QColor("#55544f"), QColor("#66655f"),
                          QColor("#dcddd6"), QColor("#10b010"), QColor("#a8620f")),
+    THEME_LAVENDER: Palette(QColor("#f2edfc"), QColor("#302767"), QColor("#3e3377"), QColor("#695b99"),
+                            QColor("#dfd3f6"), QColor("#10b010"), QColor("#a8620f")),
     THEME_BLACK: Palette(QColor("#000000"), QColor("#ffffff"), QColor(255, 255, 255, 199), QColor("#8f8f8f"),
                          QColor("#2c2d2c"), QColor("#14c414"), QColor("#d9922a")),
 }
 
 # Bateria fraca com "Seguir cor de destaque": vermelho, legível no fundo de cada tema
-LOW_RED = {THEME_DARK: "#ff5a4f", THEME_LIGHT: "#d93a2f", THEME_BLACK: "#ff5a4f"}
+LOW_RED = {THEME_DARK: "#ff5a4f", THEME_LIGHT: "#d93a2f", THEME_LAVENDER: "#d93a2f", THEME_BLACK: "#ff5a4f"}
 
 _ICON_PATHS = {
     KIND_MOUSE: '<rect x="4.5" y="1.5" width="7" height="13" rx="3.5"/><path d="M8 4.5v2.5"/>',

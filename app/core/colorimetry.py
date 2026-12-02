@@ -27,13 +27,21 @@ def get_default_palette() -> ThemePalette:
     )
 
 
+def _lerp_channel(a: int, b: int, t: float) -> int:
+    """Um canal de `a` para `b`, arredondado SEMPRE na direção do alvo. Com `int()` (truncar), um canal que sobe
+    e cujo passo do quadro é menor que 1 não sai do lugar: a paleta parava longe do alvo e a skin repintava em todo
+    quadro para sempre (a 144 Hz, passo `dt * 4.5` ~ 0,03: travava a até ~28 níveis do alvo)."""
+    v = a + (b - a) * t
+    return int(math.ceil(v)) if b > a else int(math.floor(v))
+
+
 def _lerp_color(c1: QColor, c2: QColor, t: float) -> QColor:
     t = max(0.0, min(1.0, t))
     return QColor(
-        int(c1.red() + (c2.red() - c1.red()) * t),
-        int(c1.green() + (c2.green() - c1.green()) * t),
-        int(c1.blue() + (c2.blue() - c1.blue()) * t),
-        int(c1.alpha() + (c2.alpha() - c1.alpha()) * t),
+        _lerp_channel(c1.red(), c2.red(), t),
+        _lerp_channel(c1.green(), c2.green(), t),
+        _lerp_channel(c1.blue(), c2.blue(), t),
+        _lerp_channel(c1.alpha(), c2.alpha(), t),
     )
 
 

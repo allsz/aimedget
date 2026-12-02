@@ -35,6 +35,7 @@ CANVAS_H = 540
 DISC_CENTER = QPointF(690.0, 270.0)
 DISC_SIZE = 420.0
 LABEL_SIZE = DISC_SIZE * 0.36
+DISC_SUPERSAMPLE = 2.0   # o disco que gira vem de um raster 2x (1x deixa os sulcos um pouco mais moles no giro)
 HOP_ANGLE = 9.0   # "Salto da agulha": o braço sai do sulco até aqui (fora do disco, que começa em ~11,5°)
 
 
@@ -303,8 +304,11 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         disc_rect = QRectF(-DISC_SIZE / 2.0, -DISC_SIZE / 2.0, DISC_SIZE, DISC_SIZE)
         painter.save()
         painter.rotate(self.vinyl_angle)
-        # O disco GIRA: fica vetorial (girar um raster borra os sulcos finos). Só o que fica parado usa o cache.
-        self.svg_vinyl.render(painter, disc_rect)
+        # O disco gira a partir de um raster em cache com o DOBRO da resolução da tela: os sulcos são concêntricos,
+        # então girar a imagem fica igual ao vetor (diferença média < 1/255), e cada quadro custa ~0,25 ms em vez dos
+        # ~4,5 ms de redesenhar o SVG (que levava o Vinil a ~90% de um núcleo a 144 Hz). O tamanho do cache não
+        # acompanha `sc` (salto/queda do disco): a imagem 2x só é reduzida, nunca redesenhada no meio do efeito.
+        self._draw_svg(painter, self.svg_vinyl, disc_rect, supersample=DISC_SUPERSAMPLE)
         painter.restore()
         self._draw_svg(painter, self.svg_glare, disc_rect)
         painter.restore()
@@ -533,9 +537,10 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
             self._svg_cache[key] = pm
         return pm
 
-    def _draw_svg(self, painter: QPainter, renderer: QSvgRenderer, rect: QRectF):
-        """Desenha o SVG em `rect` (coordenadas do canvas, mesma semântica de QSvgRenderer.render) usando o cache."""
-        pm = self._svg_pixmap(renderer, rect.width(), rect.height())
+    def _draw_svg(self, painter: QPainter, renderer: QSvgRenderer, rect: QRectF, supersample: float = 1.0):
+        """Desenha o SVG em `rect` (coordenadas do canvas, mesma semântica de QSvgRenderer.render) usando o cache.
+        `supersample` rasteriza maior que a tela (para o que gira: o raster reduzido segura os detalhes finos)."""
+        pm = self._svg_pixmap(renderer, rect.width() * supersample, rect.height() * supersample)
         painter.drawPixmap(rect, pm, QRectF(0, 0, pm.width(), pm.height()))
 
     def paintEvent(self, event):

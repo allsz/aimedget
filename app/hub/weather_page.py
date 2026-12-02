@@ -10,7 +10,7 @@ from app.core.config_manager import config_manager
 from app.core.i18n import i18n, t
 from app.core.preview_card import PreviewCard
 from app.hub.components.city_list import CityList
-from app.hub.components.collapsible_section import skin_and_theme_block
+from app.hub.components.collapsible_section import CollapsibleSection, skin_and_theme_block
 from app.hub.components.fold import Fold
 from app.hub.components.help_badge import HelpBadge
 from app.hub.components.message_dialog import confirm
@@ -25,9 +25,12 @@ from app.hub.pages import BaseHubPage
 from app.hub.service_bridge import get_service_bridge
 from app.hub.theme import HubTheme, THEME_LIGHT
 from app.hub.components.pill_switch import PillSwitch
-from app.widgets.weather import font_skins, init_weather_skin_specs
+from app.widgets.weather import font_skins, init_weather_skin_specs, midnight_themes
 from app.widgets.weather.theme import loader as weather_theme_loader
-from app.widgets.weather.theme_specs import make_theme_spec as make_weather_theme_spec
+from app.widgets.weather.theme_specs import (
+    make_midnight_theme_spec,
+    make_theme_spec as make_weather_theme_spec,
+)
 from app.services.weather_service import AUTO_SOURCE_WINDOWS, MAX_CITIES, city_key
 from app.hub.ui_tokens import INLINE_GAP, LIST_ROW_GAP, ROWS_GAP, STACK_GAP
 
@@ -40,6 +43,68 @@ _SOURCE_OPTIONS = (
     ("ecmwf", None, "weather_model_ecmwf_origin"),
     ("gfs", None, "weather_model_gfs_origin"),
 )
+
+
+_MIDNIGHT_THEMES = (
+    (midnight_themes.CLASSIC_THEME, "weather_midnight_theme_classic"),
+    (midnight_themes.SKY_HOURS_THEME, "weather_midnight_theme_sky_hours"),
+)
+
+
+class _MidnightThemeGalleryCard(QFrame):
+    """Galeria de temas embutidos da skin Meia-noite (mesmo visual do ThemeGalleryCard da Nothing Dot)."""
+
+    def __init__(self, active_id: str, on_select, theme: HubTheme, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setProperty("class", "HubCard")
+        self._theme = theme
+        self._on_select = on_select
+        self._cards: dict[str, PreviewCard] = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 22)
+        root.setSpacing(0)
+
+        header = QVBoxLayout()
+        header.setSpacing(4)
+        self.title = QLabel(t("theme_picker_title"))
+        self.title.setStyleSheet("font-size: 14.5px; font-weight: 600;")
+        self.sub = QLabel(t("theme_picker_sub_midnight"))
+        self.sub.setWordWrap(True)
+        self.sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
+        header.addWidget(self.title)
+        header.addWidget(self.sub)
+        root.addLayout(header)
+        root.addSpacing(18)
+
+        self._grid = ResponsiveCardGrid(min_card_width=190, spacing=16, parent=self)
+        for tid, title_key in _MIDNIGHT_THEMES:
+            spec = make_midnight_theme_spec(tid, t(title_key))
+            pc = PreviewCard(spec=spec, theme=theme, is_selected=(tid == active_id), parent=self._grid)
+            pc.clicked.connect(self._on_select)
+            self._cards[tid] = pc
+            self._grid.add_card(pc)
+        root.addWidget(self._grid)
+
+    def set_selected(self, theme_id: str):
+        for tid, card in self._cards.items():
+            card.set_selected(tid == theme_id)
+
+    def retranslate_ui(self):
+        self.title.setText(t("theme_picker_title"))
+        self.sub.setText(t("theme_picker_sub_midnight"))
+        for tid, title_key in _MIDNIGHT_THEMES:
+            card = self._cards.get(tid)
+            if card is not None:
+                card._spec.title = t(title_key)
+                card._invalidate_cache()
+                card.update()
+
+    def set_theme(self, theme: HubTheme):
+        self._theme = theme
+        self.sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
+        for card in self._cards.values():
+            card.set_theme(theme)
 
 
 class _SourceOptionButton(QPushButton):
@@ -214,6 +279,21 @@ class WeatherPage(BaseHubPage):
             self.content_layout.spacing(),
             font_skins.is_nothing_skin(self.controller.active_skin_name),
         )
+        self.midnight_theme_picker = _MidnightThemeGalleryCard(
+            self.controller.active_midnight_theme,
+            self.controller.set_midnight_theme,
+            self._theme,
+            parent=self,
+        )
+        self.midnight_theme_section = CollapsibleSection(
+            self.midnight_theme_picker,
+            gap=self.content_layout.spacing(),
+            opened=(self.controller.active_skin_name == font_skins.MIDNIGHT_SKIN),
+        )
+        self.midnight_theme_section.keep_steady(card)
+        skin_block_lay = skin_block.layout()
+        skin_block_lay.insertWidget(skin_block_lay.count() - 1, self.midnight_theme_section)
+        self.controller.midnight_theme_changed.connect(self._sync_midnight_theme)
         self.content_layout.addWidget(skin_block)
 
         # 2b. Tamanho (depois de escolher a skin)
@@ -621,6 +701,16 @@ class WeatherPage(BaseHubPage):
             card.set_selected(key == skin_id)
         if hasattr(self, "theme_section"):
             self.theme_section.set_open(font_skins.is_nothing_skin(skin_id))
+        if hasattr(self, "midnight_theme_section"):
+            self.midnight_theme_section.set_open(skin_id == font_skins.MIDNIGHT_SKIN)
+
+    def _sync_midnight_theme(self, theme_id: str):
+        if hasattr(self, "midnight_theme_picker"):
+            self.midnight_theme_picker.set_selected(theme_id)
+        mid_card = self._skin_cards.get(font_skins.MIDNIGHT_SKIN)
+        if mid_card is not None:
+            mid_card._invalidate_cache()
+            mid_card.update()
 
     def _sync_remember(self, enabled: bool):
         if self.sw_remember.isChecked() != enabled:
@@ -669,6 +759,8 @@ class WeatherPage(BaseHubPage):
                 card.update()
         if hasattr(self, "theme_picker"):
             self.theme_picker.retranslate_ui()
+        if hasattr(self, "midnight_theme_picker"):
+            self.midnight_theme_picker.retranslate_ui()
         self._forecast_group.button("daily").setText(t("weather_mode_daily"))
         self._forecast_group.button("hourly").setText(t("weather_mode_hourly"))
         for lbl, key in self._bento_titles:
@@ -691,7 +783,7 @@ class WeatherPage(BaseHubPage):
         self.city_list.set_theme(theme)
         self.lbl_count.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px; font-weight: 600;")
         self._style_bento(theme)
-        for w in (self.scale_card, self.theme_picker, self._forecast_group, self._unit_group, self._model_tray, self.pos_picker, self.hk_picker, self.sw_win_loc, self.sw_remember, self.sw_desktop, self.sw_startup):
+        for w in (self.scale_card, self.theme_picker, self.midnight_theme_picker, self._forecast_group, self._unit_group, self._model_tray, self.pos_picker, self.hk_picker, self.sw_win_loc, self.sw_remember, self.sw_desktop, self.sw_startup):
             if hasattr(w, "set_theme"):
                 w.set_theme(theme)
 

@@ -19,16 +19,17 @@ nada nela recebe foco nem clique.
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from app.core.widget_animator import animations_enabled
 from app.hub.ui_tokens import CARD_RADIUS
 
 DURATION_MS = 420
-SLIDE_PX = 12          # quanto a foto "desce" para o lugar enquanto a seção abre (e sobe ao fechar). Tem de caber
+SLIDE_PX = 8           # quanto o conteúdo "desce" para o lugar enquanto a seção abre (e sobe ao fechar). Tem de caber
                        # acima do título do cartão (o texto começa ~24 px abaixo da borda): com mais que isso o título
                        # cruzava a aresta de cima da moldura, cortado ao meio e fora do cartão (visto em gravação)
-FADE_DELAY = 0.2       # o conteúdo só começa a aparecer depois que o espaço já abriu um pouco
+SHELL_FADE_END = 0.25       # a moldura do cartão (fundo + borda) já fica 100% visível cedo
+CONTENT_FADE_START = 0.22   # o texto/conteúdo some ANTES da moldura apagar — nunca flutua fora do cartão
 QWIDGETSIZE_MAX = 16777215
 
 
@@ -41,7 +42,9 @@ class CollapsibleSection(QWidget):
         self._progress = 1.0 if opened else 0.0   # 0 = recolhida, 1 = aberta
         self._snapshot: QPixmap | None = None
         self._edge: QColor | None = None   # cor da borda do cartão, lida da foto (segue o tema sem saber dele)
+        self._fill: QColor | None = None   # cor de fundo do cartão, para a moldura nunca sumir antes do texto
         self._steady: list[QWidget] = []   # vizinhos que NÃO podem mudar de tamanho enquanto a seção anima
+        self._syncing_layout = False       # evita reentrância quando o layout ancestral re-envia Resize
         content.setParent(self)
         content.show()
         content.installEventFilter(self)   # o conteúdo cresceu/encolheu (ex.: temas importados): a seção acompanha
@@ -84,8 +87,18 @@ class CollapsibleSection(QWidget):
 
         for w in self._steady:
             w.setMinimumHeight(w.height())   # só a galeria anima; o card de cima mantém o tamanho
+        cur_h = self.height()
+        was_animating = self.is_animating()
         self.setVisible(True)
+        if parent.layout() is not None:
+            parent.layout().activate()
         self._take_snapshot()
+        if was_animating:
+            # Se o conteúdo trocou de altura no meio da animação (ex.: outra galeria de temas),
+            # recalibra _progress para continuar da altura atual na tela sem salto.
+            nat_h = self._natural_height(self._width_for_measure())
+            if nat_h > 0:
+                self._progress = max(0.0, min(1.0, cur_h / nat_h))
         # Guarda o ponto de partida ANTES de mexer na animação: setStartValue/setEndValue emitem valueChanged, que
         # atualizava _progress para o valor final e deixava a abertura com 1 ms (a galeria "aparecia" sem animar).
         start = self._progress
@@ -121,10 +134,42 @@ class CollapsibleSection(QWidget):
 
     def _apply_height(self):
         """Altura FIXA a cada passo (mínima = máxima): o layout da página recebe um valor exato e não redistribui
-        sobra de espaço de um jeito diferente a cada quadro."""
+        sobra de espaço de um jeito diferente a cada quadro. Sincroniza os layouts ancestrais na hora para que
+        a seção, o bloco pai e os cartões abaixo sejam pintados no MESMO quadro (sem jitter nem borda dupla)."""
         h = self._current_height(self._width_for_measure())
         if h != self.height() or self.minimumHeight() != h:
             self.setFixedHeight(h)
+            self._sync_ancestor_layouts()
+
+    def _sync_ancestor_layouts(self):
+        """Acomoda `skin_block`, `content_widget` e `QScrollArea` no mesmo tick de animação, evitando que o Qt
+        pinte um quadro intermediário com a seção já na altura nova enquanto o bloco pai e os cards de baixo
+        ainda estão na altura velha (o que cortava a borda de baixo e duplicava a borda de cima do card abaixo)."""
+        parent = self.parentWidget()
+        if self._syncing_layout or parent is None or not parent.isVisible():
+            return
+        self._syncing_layout = True
+        try:
+            chain: list[QWidget] = []
+            w: QWidget | None = parent
+            scroll: QScrollArea | None = None
+            while w is not None:
+                chain.append(w)
+                if isinstance(w, QScrollArea):
+                    scroll = w
+                    break
+                w = w.parentWidget()
+            for _ in range(2):
+                for anc in chain:
+                    if anc.layout() is not None:
+                        anc.layout().activate()
+                    QApplication.sendPostedEvents(anc, QEvent.Type.LayoutRequest)
+                    QApplication.sendPostedEvents(anc, QEvent.Type.Resize)
+            if scroll is not None:
+                # Força um único repaint coerente da área visível (evita blit parcial de moveRect em cards abaixo)
+                scroll.viewport().update()
+        finally:
+            self._syncing_layout = False
 
     def eventFilter(self, obj, event):
         if obj is self._content and event.type() == QEvent.Type.LayoutRequest:
@@ -144,15 +189,28 @@ class CollapsibleSection(QWidget):
 
     # --- Animação ---
 
+    def invalidate_snapshot(self):
+        """Descarta a foto em uso para que a próxima animação fotografe o conteúdo atualizado."""
+        self._snapshot = None
+
     def _take_snapshot(self):
         """Foto do conteúdo na altura natural; os widgets reais ficam ocultos até a animação acabar."""
         if self._snapshot is None:
+            # Mostra e acomoda o layout na largura atual antes de medir/fotografar: grids responsivos
+            # que ainda estavam ocultos só recalculam colunas (e altura real) depois de receberem Resize.
+            self._content.show()
             self._place_content()
             if self._content.layout() is not None:
                 self._content.layout().activate()
-            self._content.show()
+            QApplication.sendPostedEvents(None, QEvent.Type.Resize)
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            if self._content.layout() is not None:
+                self._content.layout().activate()
+            self._place_content()
+            if self._content.layout() is not None:
+                self._content.layout().activate()
             self._snapshot = self._content.grab()
-            self._edge = _border_color(self._snapshot)
+            self._edge, self._fill = _card_colors(self._snapshot)
         self._content.hide()
 
     def _on_progress(self, value):
@@ -169,20 +227,35 @@ class CollapsibleSection(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         prog = max(0.0, min(1.0, self._progress))
-        fade = max(0.0, min(1.0, (prog - FADE_DELAY) / (1.0 - FADE_DELAY)))
-        p.setOpacity(fade)
-        # O cartão visível é um retângulo arredondado na altura atual (fixo na seção); a foto desliza DENTRO dele.
-        # Cortar a foto reto deixava o fundo do cartão sem cantos nem borda até o fim (parecia "quadrado -> redondo").
+        # A moldura do cartão (fundo + borda) fica firme antes do texto aparecer e só apaga DEPOIS que o texto
+        # já sumiu: em temas escuros/OLED, desbotar os dois juntos apagava o cartão antes do título branco,
+        # deixando "Tema visual" flutuando fora do cartão.
+        shell_fade = min(1.0, prog / SHELL_FADE_END)
+        content_fade = max(0.0, min(1.0, (prog - CONTENT_FADE_START) / (1.0 - CONTENT_FADE_START)))
+
         frame = QRectF(0.0, float(self._gap), float(self.width()), float(visible))
         radius = min(float(CARD_RADIUS), frame.height() / 2.0, frame.width() / 2.0)
-        clip = QPainterPath()
-        clip.addRoundedRect(frame, radius, radius)
-        p.setClipPath(clip)
-        # A foto desliza de cima para o lugar: parece cair na posição em vez de ser revelada por uma cortina
-        offset = -int(round(SLIDE_PX * (1.0 - prog)))
-        p.drawPixmap(QPoint(0, self._gap + offset), self._snapshot)
-        p.setClipping(False)
-        if self._edge is not None:   # a borda do cartão, redesenhada na aresta de baixo que está à mostra
+
+        # 1. Fundo do cartão (arredondado na altura visível)
+        if self._fill is not None and shell_fade > 0.0:
+            p.setOpacity(shell_fade)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self._fill)
+            p.drawRoundedRect(frame, radius, radius)
+
+        # 2. Conteúdo (foto do cartão) deslizando e aparecendo DENTRO da moldura arredondada
+        if content_fade > 0.0:
+            p.setOpacity(content_fade)
+            clip = QPainterPath()
+            clip.addRoundedRect(frame, radius, radius)
+            p.setClipPath(clip)
+            offset = -int(round(SLIDE_PX * (1.0 - prog)))
+            p.drawPixmap(QPoint(0, self._gap + offset), self._snapshot)
+            p.setClipping(False)
+
+        # 3. Borda do cartão redesenhada na aresta atual (mantém cantos arredondados e contorno visível)
+        if self._edge is not None and shell_fade > 0.0 and frame.height() >= 2.0:
+            p.setOpacity(shell_fade)
             p.setPen(QPen(self._edge, 1.0))
             p.setBrush(Qt.BrushStyle.NoBrush)
             r = max(0.0, radius - 0.5)
@@ -202,17 +275,24 @@ class CollapsibleSection(QWidget):
         if self._open:
             self._place_content()
             self._content.show()
+        self._sync_ancestor_layouts()
         self.update()
 
 
-def _border_color(snapshot: QPixmap) -> QColor | None:
-    """A cor da borda do cartão fotografado: o pixel da coluna da esquerda, no meio da altura. None se transparente
+def _card_colors(snapshot: QPixmap) -> tuple[QColor | None, QColor | None]:
+    """Cor da borda (coluna 0) e do fundo interno do cartão fotografado. (None, None) se transparente
     (conteúdo sem cartão em volta: nada a redesenhar)."""
     image = snapshot.toImage()
-    if image.width() < 1 or image.height() < 1:
-        return None
-    color = image.pixelColor(0, image.height() // 2)
-    return color if color.alpha() > 0 else None
+    w, h = image.width(), image.height()
+    if w < 1 or h < 1:
+        return None, None
+    mid_y = h // 2
+    edge = image.pixelColor(0, mid_y)
+    if edge.alpha() == 0:
+        return None, None
+    inset = min(w - 1, max(2, int(round(4 * snapshot.devicePixelRatio()))))
+    fill = image.pixelColor(inset, mid_y)
+    return edge, (fill if fill.alpha() > 0 else None)
 
 
 def skin_supports_themes(specs, skin_key: str | None) -> bool:

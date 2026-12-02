@@ -36,6 +36,13 @@ def mock_state(font_family: str = "", skin_id: str = font_skins.DEFAULT_SKIN) ->
                   (cond.THUNDERSTORM, 15, 17, 11), (cond.SUNNY, 22, 25, 15))
         days = [DayView(short[i], full[i], c, tp, hi, lo) for i, (c, tp, hi, lo) in enumerate(sample)]
     state = CardState(font_family=font_family, skin_id=skin_id, animated=False)
+    if skin_id == font_skins.MIDNIGHT_SKIN:
+        from app.core.config_manager import config_manager
+        from app.widgets.weather import midnight_themes
+        mt_id = midnight_themes.normalize_theme(config_manager.get_weather("midnight_theme", midnight_themes.CLASSIC_THEME))
+        state.midnight_theme = mt_id
+        if mt_id == midnight_themes.SKY_HOURS_THEME:
+            state.midnight_preview_minute = 18 * 60 + 12
     names = {key: t(f"weather_cond_{key}") for key in cond.ALL_CONDITIONS}
     state.set_days("San Francisco", days, names, PAST, animate=False)
     return state

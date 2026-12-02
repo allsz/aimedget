@@ -53,6 +53,7 @@ WAVE_MIN_W = 34.0        # o quanto a queda pode encolher perto de uma ponta (in
 DRAG_THRESHOLD = 4.0    # quanto o mouse precisa andar apertado para ser "arrastar" e não um clique
 RISE_RATE = 24.0         # frequência da mola de subida (rad/s): a colina nasce devagar, acelera e assenta sem salto
 FALL_RATE = 13.0         # frequência da mola de retração (rad/s): mais lenta, ~0,4 s para voltar ao normal
+GLIDE_RATE = 13.5        # frequência da mola do deslizamento do botão (troca de tema / redefinir / cor digitada)
 SKEW_SPEED = 650.0       # velocidade do botão (px/s) em que a inclinação da colina chega ao máximo
 SKEW_SMOOTH = 0.07       # constante de tempo (s) do filtro da velocidade: tira o ruído dos passos de 1 grau
 TRAIL_GAIN = 0.55        # quanto o lado de TRÁS da colina alarga na velocidade máxima (a cauda arrasta)
@@ -67,6 +68,9 @@ class HueSlider(QWidget):
     def __init__(self, hue: int = 33, theme: HubTheme = THEME_DARK, parent: QWidget | None = None):
         super().__init__(parent)
         self._hue = int(hue) % 360
+        self._render_hue = float(self._hue)
+        self._hue_v = 0.0
+        self._gliding = False
         self._theme = theme
         self._dragging = False
         self._press_x = 0.0
@@ -92,12 +96,26 @@ class HueSlider(QWidget):
     def hue(self) -> int:
         return self._hue
 
-    def set_hue(self, hue: int):
-        """Move o botão sem emitir sinais (uso programático, ex.: restaurar o padrão)."""
+    def render_hue(self) -> float:
+        """Posição visual atual do botão na barra (acompanha `hue()` suavemente quando animado)."""
+        return self._render_hue if self._gliding else float(self._hue)
+
+    def set_hue(self, hue: int, animated: bool = False):
+        """Move o botão sem emitir sinais (uso programático, ex.: trocar de tema ou restaurar o padrão)."""
         hue = max(0, min(359, int(hue)))
-        if hue != self._hue:
-            self._hue = hue
-            self.update()
+        cur = self.render_hue()
+        if hue == self._hue and abs(cur - hue) < 0.05:
+            return
+        self._hue = hue
+        if animated and animations_enabled() and self.isVisible():
+            self._render_hue = cur
+            self._gliding = True
+            self._start_timer()
+        else:
+            self._gliding = False
+            self._render_hue = float(hue)
+            self._hue_v = 0.0
+        self.update()
 
     def set_theme(self, theme: HubTheme):
         self._theme = theme
@@ -128,14 +146,17 @@ class HueSlider(QWidget):
 
     def _knob_x(self) -> float:
         track = self._track_rect()
-        return track.left() + track.width() * (self._hue / 359.0)
+        return track.left() + track.width() * (self.render_hue() / 359.0)
 
     # --- Entrada ---
 
     def _move_to(self, x: float):
         hue = self._hue_at(x)
-        if hue != self._hue:
+        if hue != self._hue or self._gliding:
             self._hue = hue
+            self._gliding = False
+            self._render_hue = float(hue)
+            self._hue_v = 0.0
             self.update()
             self.hueChanged.emit(hue)
 
@@ -179,6 +200,9 @@ class HueSlider(QWidget):
         new = max(0, min(359, new))
         if new != self._hue:
             self._hue = new
+            self._gliding = False
+            self._render_hue = float(new)
+            self._hue_v = 0.0
             self.update()
             self.hueChanged.emit(new)
             self.hueCommitted.emit(new)
@@ -221,8 +245,23 @@ class HueSlider(QWidget):
         goal = max(-1.0, min(1.0, speed / SKEW_SPEED)) if self._wave_drag else 0.0
         self._skew += (goal - self._skew) * (1.0 - math.exp(-dt / SKEW_SMOOTH))
 
+        # Deslizamento suave do botão quando movido programaticamente (troca de tema, redefinir, cor digitada)
+        target_hue = float(self._hue)
+        if self._gliding:
+            he = self._render_hue - target_hue
+            hk = self._hue_v + GLIDE_RATE * he
+            hdecay = math.exp(-GLIDE_RATE * dt)
+            self._render_hue = max(0.0, min(359.0, target_hue + (he + hk * dt) * hdecay))
+            self._hue_v = (self._hue_v - hk * GLIDE_RATE * dt) * hdecay
+            hue_settled = abs(self._render_hue - target_hue) < 0.08 and abs(self._hue_v) < 0.8
+            if hue_settled:
+                self._gliding = False
+                self._render_hue, self._hue_v = target_hue, 0.0
+        else:
+            hue_settled = True
+
         settled = abs(self._lift - target) < 0.002 and abs(self._lift_v) < 0.02
-        if settled and abs(self._skew) < 0.01:
+        if settled and abs(self._skew) < 0.01 and hue_settled:
             self._lift, self._lift_v, self._skew = target, 0.0, 0.0
             self._prev_kx = None
             self._timer.stop()
@@ -334,7 +373,7 @@ class HueSlider(QWidget):
         kx = self._knob_x()
         center = QPointF(kx, self._knob_y())
         scale = 1.0 + KNOB_GROW * self._lift
-        picked = QColor(derive_accent(self._hue, is_dark)[0])
+        picked = QColor(derive_accent(int(round(self.render_hue())), is_dark)[0])
         if lifted:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(0, 0, 0, int(55 * self._lift)))

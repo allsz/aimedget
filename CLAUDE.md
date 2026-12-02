@@ -12,12 +12,20 @@ que estiverem secas.
   LIFT 260/24, GAP 280/22, LIFT_UP 520/30, SLIDE 420/34, SETTLE 380/30, CLOSE 280/34 (fechar/reabrir fileiras de
   um grupo de ancoragem, sem passar do ponto; `app/core/anchor_manager.py`), PIVOT 380/30 ("Giro em torno do
   clicado": alinhar ou reorganizar um grupo, os vizinhos giram em volta do clicado). Curvas: `app/widgets/weather/motion.py`.
-- **Nunca para o vazio (EdgeFit, `app/core/edge_fit.py`):** widget solto fica se 50 px dele estão numa tela, senão
-  volta com a SLIDE. Grupo (alinhar ou soltar) fica inteiro no monitor do clicado: espelha a fila, empurra ou vira o
+- **Nunca para o vazio (EdgeFit, `app/core/edge_fit.py`):** tudo é medido pela EXTENSÃO VISUAL (cartão + pixels
+  opacos das figurinhas, `visual_overhang`/`visual_rect` em `anchor_manager.py`, o mesmo contorno do brilho). Widget
+  solto fica só se está inteiro na área útil do monitor que tem mais dele (nunca na divisa), senão volta com a SLIDE.
+  Grupo (alinhar ou soltar) fica inteiro no monitor do clicado: espelha a fila, empurra ou vira o
   eixo, pelo menor custo; cabendo como pedido, nada muda. O que volta para dentro para, de cada borda que encosta
   (num canto, das duas), à folga do slider do alinhador: a do grupo, ou a última escolhida para widget sozinho; nunca
-  menos que 4 px (`edge_margin`). O que já cabia não ganha folga. Protótipos `mockups/widget-offscreen-pullback.html` e
-  `mockups/widget-stack-edge-aware.html`. Testes de ancoragem trocam `AnchorManager._screen_areas` por telas fixas.
+  menos que 4 px (`edge_margin`), contada do último pixel da figurinha. O que já cabia não ganha folga. Protótipos
+  `mockups/widget-offscreen-pullback.html` e `mockups/widget-stack-edge-aware.html`. Testes de ancoragem trocam
+  `AnchorManager._screen_areas` por telas fixas.
+- **Formato livre do Music na borda ("beauty safe"):** o canto para com o "Freio antes da borda" (`edge_fit.brake`,
+  60 px; protótipo `mockups/widget-edge-stop-resize.html`, estilo 01) e grava o que se vê. Qualquer outra mudança de
+  tamanho, arte ou monitor (troca de skin, "Tamanho padrão", escala do texto, tema, troca de monitores, mostrar) passa
+  por `schedule_screen_fit`: o cartão encolhe até as figurinhas caberem (`screen_fit_shape`, SEM gravar o tamanho
+  lembrado) e desliza para dentro (`AnchorManager.keep_on_screen`).
   Troca de área de trabalho virtual: `SlideFadeAnimator.sweep` (fica invisível 400 ms enquanto o Windows desliza,
   porque nesse tempo ele não desenha os widgets fixados; depois entra 24 px do lado da área nova com a SLIDE e fade;
   protótipo `mockups/virtual-desktop-switch.html`, variação B, "Depois do slide").

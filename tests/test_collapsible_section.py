@@ -289,6 +289,153 @@ class TimerPageThemeGalleryTests(unittest.TestCase):
         self.assertTrue(flags["windows"])
         self.assertFalse(flags[self.pack.id])
 
+    def test_collapsing_from_nothing_dot_keeps_its_gallery_and_never_jumps(self):
+        """Regressão: ao recolher de Nothing Dot para Anel de Foco, a página trocava para a galeria Windows
+        antes de fotografar — mostrando outra skin e dando um salto de altura (+63 px) antes de encolher."""
+        from app.hub.pages import TimerPage
+        page = TimerPage()
+        page.resize(900, 700)
+        page.show()
+        self.addCleanup(page.close)
+        QTest.qWait(100)
+        ctrl = page.bridge.timer_controller
+        original = ctrl.active_skin_name
+        self.addCleanup(ctrl.set_skin, original)
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            ctrl.set_skin("nothing_dot")
+            _finish(page.theme_section)
+            QTest.qWait(40)
+            start_h = page.theme_section.height()
+            heights = [start_h]
+            ctrl.set_skin("focus_ring")
+            # A galeria Nothing Dot continua sendo a fotografada ao recolher (nunca troca para a do Windows)
+            self.assertTrue(page.theme_picker.isHidden())
+            self.assertFalse(page.nothing_theme_picker.isHidden())
+            while page.theme_section.is_animating():
+                QTest.qWait(15)
+                heights.append(page.theme_section.height())
+            self.assertEqual(heights, sorted(heights, reverse=True))
+            self.assertEqual(heights[0], start_h)
+
+    def test_mid_collapse_switch_to_other_gallery_expands_monotonically(self):
+        """Trocar de Nothing Dot -> Anel de Foco -> Padrão no meio do recolhimento atualiza a foto para a
+        galeria Padrão e continua da altura atual na tela sem esticar para 1 coluna nem dar tranco no fim."""
+        from app.hub.pages import TimerPage
+        page = TimerPage()
+        page.resize(900, 700)
+        page.show()
+        self.addCleanup(page.close)
+        QTest.qWait(100)
+        ctrl = page.bridge.timer_controller
+        original = ctrl.active_skin_name
+        self.addCleanup(ctrl.set_skin, original)
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            ctrl.set_skin("nothing_dot")
+            _finish(page.theme_section)
+            QTest.qWait(40)
+            ctrl.set_skin("focus_ring")
+            QTest.qWait(cs.DURATION_MS // 3)
+            mid_h = page.theme_section.height()
+            ctrl.set_skin("windows")
+            self.assertFalse(page.theme_picker.isHidden())
+            self.assertTrue(page.nothing_theme_picker.isHidden())
+            heights = [mid_h, page.theme_section.height()]
+            while page.theme_section.is_animating():
+                QTest.qWait(15)
+                heights.append(page.theme_section.height())
+            QTest.qWait(30)
+            heights.append(page.theme_section.height())
+            self.assertEqual(heights, sorted(heights))
+
+    def test_parent_block_stays_in_lockstep_on_every_paint(self):
+        """Regressão do jitter/borda dupla: antes, setFixedHeight disparava um Paint intermediário com a seção
+        já na altura nova enquanto skin_block e o card abaixo ainda estavam na altura velha (cortando a borda de
+        baixo ao abrir e duplicando a borda de Tamanho ao recolher)."""
+        from PySide6.QtCore import QEvent, QObject
+        from app.hub.pages import TimerPage
+
+        page = TimerPage()
+        page.resize(1000, 850)
+        page.show()
+        self.addCleanup(page.close)
+        QTest.qWait(100)
+        ctrl = page.bridge.timer_controller
+        original = ctrl.active_skin_name
+        self.addCleanup(ctrl.set_skin, original)
+
+        sec = page.theme_section
+        block = sec.parentWidget()
+        skin_card = block.layout().itemAt(0).widget()
+        mismatches = []
+
+        class PaintSpy(QObject):
+            def eventFilter(self, obj, ev):
+                if obj is sec and ev.type() == QEvent.Type.Paint and sec.is_animating():
+                    if block.height() != skin_card.height() + sec.height():
+                        mismatches.append((sec.height(), block.height(), skin_card.height()))
+                return False
+
+        spy = PaintSpy()
+        sec.installEventFilter(spy)
+        self.addCleanup(sec.removeEventFilter, spy)
+
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            ctrl.set_skin("nothing_dot")
+            _finish(sec)
+            mismatches.clear()
+            for skin in ("focus_ring", "nothing_dot"):
+                ctrl.set_skin(skin)
+                _finish(sec)
+        self.assertEqual(mismatches, [])
+
+    def test_card_shell_remains_visible_until_after_title_fades_out(self):
+        """A moldura do cartão (fundo + borda) fica firme enquanto o título ainda está visível, e o título
+        some por completo antes da moldura apagar — evitando o nome 'Tema visual' flutuando fora do cartão."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QFrame
+
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        card = QFrame()
+        card.setObjectName("Card")
+        card.setStyleSheet(
+            "QFrame#Card { background: #171619; border: 1px solid #d02020; border-radius: 12px; }"
+            "QLabel { color: #ffffff; font-size: 14px; font-weight: 600; background: transparent; }"
+        )
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(22, 20, 22, 22)
+        card_lay.addWidget(QLabel("Tema visual"))
+        filler = QWidget()
+        filler.setFixedHeight(160)
+        card_lay.addWidget(filler)
+        section = CollapsibleSection(card, gap=16, opened=True)
+        lay.addWidget(section)
+        host.resize(400, 320)
+        host.show()
+        self.addCleanup(host.close)
+        QTest.qWait(20)
+
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            section.set_open(False)
+            section._anim.pause()
+            # No ponto em que o título acaba de sumir (CONTENT_FADE_START), a moldura do cartão ainda está firme
+            section._on_progress(cs.CONTENT_FADE_START)
+            img = QImage(section.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            section.render(img, QPoint(0, 0), section.rect(), QWidget.RenderFlag.DrawChildren)
+            top_border = img.pixelColor(section.width() // 2, 16)
+            self.assertGreater(top_border.alpha(), 180)
+            self.assertGreater(top_border.red(), top_border.green() + 40)
+            # Nenhum pixel branco do texto 'Tema visual' sobra visível quando prog <= CONTENT_FADE_START
+            bright_text_px = sum(
+                1 for y in range(18, section.height() - 2) for x in range(16, 160)
+                if img.pixelColor(x, y).lightness() > 80
+            )
+            self.assertEqual(bright_text_px, 0)
+            section._anim.resume()
+            _finish(section)
+
 
 if __name__ == "__main__":
     unittest.main()

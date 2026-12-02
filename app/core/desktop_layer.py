@@ -373,10 +373,17 @@ class ForegroundHook:
         return bool(self._hook)
 
     def close(self):
-        if self._hook:
-            _user32.UnhookWinEvent(self._hook)
+        hook = getattr(self, "_hook", None)
+        if hook:
+            try:
+                _user32.UnhookWinEvent(hook)
+            except Exception:
+                pass
         self._hook = None
         self._proc = None
+
+    def __del__(self):
+        self.close()
 
 
 HWND_TOPMOST = -1

@@ -112,6 +112,33 @@ def card_rect(w) -> Rect:
     return Rect.of(p.x() + r.x(), p.y() + r.y(), r.width(), r.height())
 
 
+NO_OVERHANG = (0.0, 0.0, 0.0, 0.0)
+
+
+def visual_overhang(w) -> tuple:
+    """
+    Quanto as figurinhas do tema passam do cartão, em px de tela: (esquerda, cima, direita, baixo), nunca negativo.
+    É o mesmo contorno que o brilho de ancorado segue (`visual_bounds`, os pixels opacos de cada figurinha).
+    Sem figurinhas (ou sem o contrato `anchor_sticker_info`), zeros: o cartão é tudo o que se vê.
+    """
+    fn = getattr(w, "anchor_sticker_info", None)
+    info = fn() if fn is not None else None
+    if not info or not info[0]:
+        return NO_OVERHANG
+    from app.core.theme_art import visual_bounds
+
+    stickers, lw, lh = info
+    card = _local_card(w)
+    box = visual_bounds(stickers, card, lw, lh)
+    return (max(0.0, card.left() - box.left()), max(0.0, card.top() - box.top()),
+            max(0.0, box.right() - card.right()), max(0.0, box.bottom() - card.bottom()))
+
+
+def visual_rect(w) -> Rect:
+    """O cartão na tela com as figurinhas: o que o EdgeFit mantém dentro do monitor."""
+    return edge_fit.grow(card_rect(w), visual_overhang(w))
+
+
 _SHAPE_WARNED: set = set()
 
 
@@ -596,7 +623,7 @@ class AnchorManager(QObject):
         g = self.group_of(key)
         if self._arranging(g):
             return          # o alinhamento em curso refaz o grupo a cada quadro com os tamanhos novos
-        if self._slide is not None and self._slide["group"] is g:
+        if self._slide is not None and self._slide["group"] is g and not self._slide.get("edge_fit"):
             self._finish_slide()
         if len(g.keys()) > 1 and not (self._drag and self._drag.group is g):
             self._overflow_rest.pop(id(g), None)
@@ -1136,15 +1163,65 @@ class AnchorManager(QObject):
         area = edge_fit.nearest_area(ref_rect, [a for _g, a in self._screen_areas()])
         return [area] if area is not None else []
 
+    def fit_room(self, w) -> Optional[tuple]:
+        """
+        Onde a arte de `w` pode ir: (área útil do monitor que tem mais dele, já sem a folga da borda; overhang de agora).
+        A folga é a de sempre do EdgeFit (a do grupo, ou a última escolhida no alinhador, nunca menos que 4 px).
+        None sem telas conhecidas.
+        """
+        screens = self._screen_areas()
+        if not screens:
+            return None
+        ov = visual_overhang(w)
+        area = edge_fit.nearest_area(edge_fit.grow(card_rect(w), ov), [a for _s, a in screens])
+        if area is None:
+            return None
+        key = getattr(w, "ANCHOR_KEY", None)
+        g = self.group_of(key) if key in KNOWN_KEYS else None
+        gap = self._inherited_gap(g, g) if g is not None else float(geo.GAP)
+        return edge_fit.inset(area, edge_fit.edge_margin(gap)), ov
+
+    def max_card_size(self, w) -> Optional[tuple]:
+        """Maior cartão (largura, altura em px de tela) cujas figurinhas ainda cabem no monitor de `w`, com a folga."""
+        room = self.fit_room(w)
+        if room is None:
+            return None
+        a, ov = room
+        return max(0.0, a.w - ov[0] - ov[2]), max(0.0, a.h - ov[1] - ov[3])
+
+    def screen_area_of(self, w) -> Optional[Rect]:
+        """Área útil do monitor que tem mais da extensão visual de `w` agora (para fixar o destino antes de crescer)."""
+        screens = self._screen_areas()
+        if not screens:
+            return None
+        return edge_fit.nearest_area(visual_rect(w), [a for _s, a in screens])
+
+    def keep_on_screen(self, w, area: Optional[Rect] = None, target_size: Optional[tuple[float, float]] = None):
+        """
+        Algo que não é o arraste mudou o tamanho ou a arte de `w` (tema, escala do texto, skin): se a extensão visual
+        saiu do monitor, volta como ao soltar (sozinho desliza; grupo se reorganiza). Durante um arraste, um
+        alinhamento ou uma troca de monitores não faz nada: quem está agindo já decide o lugar.
+        - `area`: monitor preferido (ex.: o da skin antiga antes de crescer), para nunca pular para o monitor vizinho.
+        - `target_size`: tamanho final `(w, h)` em px de tela quando o cartão está começando a animar o tamanho, para
+          deslizar para dentro em paralelo com o crescimento.
+        """
+        key = self._key(w)
+        if key is None or not self._visible(key) or self._drag is not None or self._arranging():
+            return
+        if self._screens.is_settling():
+            return
+        self._keep_on_screen_after_drop(key, area=area, target_size=target_size)
+
     def _fit_aligned_chain(self, keys: list, ref_key: str, ref_rect: Rect, axis: str, align: int, gap: float,
                            match_size: bool):
         """Árvore da fila alinhada e onde o clicado termina (o EdgeFit escolhe; sem tela conhecida, a de sempre)."""
-        sizes, start = {}, {}
+        sizes, start, ovs = {}, {}, {}
         for k in keys:
             w = self.window(k)
             if w is not None and self._present(k):
                 r = card_rect(w)
                 sizes[k] = (r.w, r.h)
+                ovs[k] = visual_overhang(w)
                 if self._visible(k):
                     start[k] = (r.l, r.t)
             else:
@@ -1158,7 +1235,7 @@ class AnchorManager(QObject):
         absent = {k for k in keys if not self._present(k)}
         pick, _cands = edge_fit.solve(mode="align", ref=ref_key, order=keys, sizes=sizes, start=start,
                                       areas=self._edge_area(ref_rect), axis=axis, ai=align, gap=gap, absent=absent,
-                                      margin=edge_fit.edge_margin(gap))
+                                      margin=edge_fit.edge_margin(gap), overhang=ovs)
         if pick is None:
             return edge_fit.chain_tree(keys, axis, align, gap), (ref_rect.l, ref_rect.t)
         return pick.tree, pick.pos[ref_key]
@@ -1177,11 +1254,14 @@ class AnchorManager(QObject):
                          "root_goal": (float(root_goal[0]), float(root_goal[1])), "e": [0.0, 0.0]}
         return True
 
-    def _keep_on_screen_after_drop(self, key: str):
+    def _keep_on_screen_after_drop(self, key: str, area: Optional[Rect] = None,
+                                   target_size: Optional[tuple[float, float]] = None):
         """
-        Soltou o widget (ou o grupo) onde não há tela. Sozinho: fica se dá para pegar (PEEK_MIN px numa tela), senão
-        desliza para dentro (mola SLIDE), à distância da folga do slider (mínimo EDGE_MARGIN) das bordas. Grupo: se não cabe inteiro no monitor do arrastado, o EdgeFit escolhe entre
-        empurrar, espelhar a fila e virar o eixo, e o grupo gira em volta do arrastado até lá.
+        Soltou o widget (ou o grupo) fora de um monitor só. Tudo é julgado pela extensão visual (cartão + figurinhas).
+        Sozinho: fica se está inteiro na área útil do monitor que tem mais dele; senão desliza para dentro dela (mola
+        SLIDE), com o último pixel à folga do slider (mínimo EDGE_MARGIN) das bordas. Grupo: se não cabe inteiro no
+        monitor do arrastado, o EdgeFit escolhe entre empurrar, espelhar a fila e virar o eixo, e o grupo gira em volta
+        do arrastado até lá.
         """
         g = self.group_of(key)
         members = [k for k in g.keys() if self._present(k) and self._visible(k)]
@@ -1190,38 +1270,56 @@ class AnchorManager(QObject):
         if w is None or key not in members or not screens:
             return
         rects = {k: card_rect(self.window(k)) for k in members}
+        ovs = {k: visual_overhang(self.window(k)) for k in members}
         ref_rect = rects[key]
+        eval_ref = (Rect.of(ref_rect.l, ref_rect.t, float(target_size[0]), float(target_size[1]))
+                    if target_size is not None else ref_rect)
+        avail = [a for _s, a in screens]
+        preferred = area if (area is not None and any(a == area for a in avail)) else None
         anim = animations_enabled()
         if len(members) == 1:
-            if edge_fit.peek_ok(ref_rect, [s for s, _a in screens]):
+            vis = edge_fit.grow(eval_ref, ovs[key])
+            target_area = preferred if preferred is not None else edge_fit.nearest_area(vis, avail)
+            if target_area is None or edge_fit.inside(vis, target_area):
                 return
-            area = edge_fit.nearest_area(ref_rect, [a for _s, a in screens])
             margin = edge_fit.edge_margin(self._inherited_gap(g, g))    # a folga do grupo dele, ou a última escolhida
-            dx, dy = edge_fit.clamp_shift(ref_rect, edge_fit.inset(area, margin))
+            dx, dy = edge_fit.clamp_shift(vis, edge_fit.inset(target_area, margin))
             goal = {key: (ref_rect.l + dx, ref_rect.t + dy)}
             if not anim:
                 move_cards([(w, *goal[key])])
                 _persist(w)
                 return
-            self._slide = {"group": g, "st": {key: [ref_rect.l, ref_rect.t, 0.0, 0.0]}, "goal": goal,
-                           "spring": ARRANGE_SPRING}
+            if self._slide is not None and self._slide["group"] is not g:
+                self._finish_slide()
+            prev = self._slide["st"].get(key) if (self._slide is not None and self._slide["group"] is g) else None
+            st_key = list(prev) if prev is not None else [ref_rect.l, ref_rect.t, 0.0, 0.0]
+            self._slide = {"group": g, "st": {key: st_key}, "goal": goal,
+                           "spring": ARRANGE_SPRING, "edge_fit": True}
+            self._wake()
             return
-        areas = self._edge_area(ref_rect)
-        if edge_fit.all_covered(rects.values(), areas):
-            return
+        areas = [preferred] if preferred is not None else self._edge_area(eval_ref)
         sizes = self._sizes_of(g)
         if sizes is None:
+            return
+        if target_size is not None:
+            sizes = dict(sizes)
+            sizes[key] = (float(target_size[0]), float(target_size[1]))
+            pos_eval = geo.layout(g.tree, sizes, key, (ref_rect.l, ref_rect.t), self._absent_in(g))
+            eval_rects = {k: Rect.of(pos_eval[k][0], pos_eval[k][1], *sizes[k]) for k in members}
+        else:
+            eval_rects = rects
+        if edge_fit.all_covered((edge_fit.grow(r, ovs[k]) for k, r in eval_rects.items()), areas):
             return
         chain = edge_fit.chain_of(g.tree)
         if chain is not None:
             axis, ai, gap = chain
         else:
-            box = geo.union(rects.values())
+            box = geo.union(eval_rects.values())
             axis, ai, gap = ("x" if box.w > box.h else "y"), 0, float(self._group_gap(g) or geo.GAP)
         pick, _cands = edge_fit.solve(mode="drop", ref=key, order=g.keys(), sizes=sizes,
-                                      start={k: (r.l, r.t) for k, r in rects.items()}, areas=areas, axis=axis,
+                                      start={k: (r.l, r.t) for k, r in eval_rects.items()}, areas=areas, axis=axis,
                                       ai=ai, gap=gap, tree=g.tree, absent=self._absent_in(g),
-                                      chain_ok=chain is not None, margin=edge_fit.edge_margin(gap))
+                                      chain_ok=chain is not None, margin=edge_fit.edge_margin(gap), overhang=ovs)
         if pick is None:
             return
         if pick.tree is not g.tree:
@@ -1229,6 +1327,7 @@ class AnchorManager(QObject):
             self._save()
         self._boom = None           # a onda da junção ficaria no lugar antigo: o próprio giro já mostra o encaixe
         if anim and self._begin_arrange(g, key, pick.pos[key], w, True):
+            self._wake()
             return
         self._reflow(g, key, pick.pos[key])
         self.commit_group_layout(w)

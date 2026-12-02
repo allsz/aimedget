@@ -260,8 +260,8 @@ bottom-left  bottom  bottom-right
 
 A âncora acompanha o tamanho do cartão (largura variável no Caps; altura variável no mixer). A figurinha **pode passar da borda**
 do cartão: o app aumenta a janela transparente sozinho para não cortar. Isso vale também nos **widgets** (Música e Timer): se o tema
-tem figurinhas que passam da borda, o widget ganha uma margem transparente em volta do cartão (até **48 px**; o que passar disso é
-cortado). Sem figurinhas para fora, a janela continua do tamanho do cartão. No Timer, os primeiros 8 px já existem (a folga da
+tem figurinhas que passam da borda, o widget ganha uma margem transparente em volta do cartão (até **48 px do tema**, que crescem junto com a
+escala do widget; o que passar disso é cortado). Sem figurinhas para fora, a janela continua do tamanho do cartão. No Timer, os primeiros 8 px já existem (a folga da
 sombra). Nos widgets não existe `behind`: vira `below`, com aviso. A margem é só uma área transparente em volta do cartão;
 o cartão não muda de tamanho nem de lugar.
 

@@ -23,6 +23,7 @@ from app.services.weather_service import (
 )
 from app.widgets.weather import conditions as cond
 from app.widgets.weather import font_skins
+from app.widgets.weather import midnight_themes
 from app.widgets.weather.card_state import MSG_LOADING, MSG_NO_LOCATION, MSG_OFFLINE, PAST, DayView
 from app.ui_components.floating_card import MAX_SCALE, MIN_SCALE, is_rect_on_screen, place_card_default, restore_card_position
 from app.widgets.weather.weather_card import WeatherCard
@@ -133,6 +134,7 @@ class WeatherWidgetController(AnimatedVisibilityMixin, QObject):
     status_changed = Signal(bool)
     configure_requested = Signal()   # "Configurar" no menu do widget
     skin_changed = Signal(str)
+    midnight_theme_changed = Signal(str)
     scale_changed = Signal(float)
     desktop_mode_changed = Signal(bool)
     remember_position_changed = Signal(bool)
@@ -168,6 +170,10 @@ class WeatherWidgetController(AnimatedVisibilityMixin, QObject):
         self.skin.manage_cities_requested.connect(self.manage_cities_requested.emit)
 
         self.active_skin_name = font_skins.DEFAULT_SKIN
+        self.active_midnight_theme = midnight_themes.normalize_theme(
+            config_manager.get_weather("midnight_theme", midnight_themes.CLASSIC_THEME)
+        )
+        self.skin.state.midnight_theme = self.active_midnight_theme
         self.set_skin(config_manager.get_weather("skin", font_skins.DEFAULT_SKIN), save=False)
 
         self._reports: dict = self.service.cached_reports()   # chave da cidade -> WeatherReport
@@ -330,6 +336,18 @@ class WeatherWidgetController(AnimatedVisibilityMixin, QObject):
             config_manager.set_weather("skin", skin.id)
         self.skin.update()
         self.skin_changed.emit(skin.id)
+
+    def set_midnight_theme(self, theme_id: str, save: bool = True):
+        resolved = midnight_themes.normalize_theme(theme_id)
+        changed = resolved != self.active_midnight_theme
+        if changed:
+            self.skin.begin_skin_crossfade()
+        self.active_midnight_theme = resolved
+        self.skin.state.midnight_theme = resolved
+        if save:
+            config_manager.set_weather("midnight_theme", resolved)
+        self.skin.update()
+        self.midnight_theme_changed.emit(resolved)
 
     @staticmethod
     def available_skins() -> dict:

@@ -723,6 +723,8 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             config_manager.set_music_scale(new_scale)
         if self.isVisible():
             anchor_manager().member_resized(self)   # num grupo, os vizinhos acompanham o tamanho novo
+            if not self._is_resizing:
+                self.schedule_screen_fit()          # texto maior = figurinhas mais longe do cartão
         self.scale_changed.emit(new_scale)
         self.update()
 
@@ -817,7 +819,8 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         # Com formato antigo dividido, grava o de sempre (None faria o antigo voltar a valer)
         config_manager.set_music_card_shape(tuple(self.default_shape) if self.LEGACY_SHAPE_KEY else None,
                                             self.SHAPE_KEY)
-        self.animate_shape_to(*self.wanted_shape(), save=False)
+        self.animate_shape_to(*self.screen_fit_shape(*self.wanted_shape()), save=False)
+        self.schedule_screen_fit()
 
     def set_card_shape(self, w: float, h: float, save: bool = False):
         """Aplica o formato na hora: janela, áreas de clique e vizinhos ancorados acompanham."""
@@ -825,6 +828,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             return
         w, h = self._fit_shape(w, h)
         if abs(w - self.canvas_w) < 0.01 and abs(h - self.canvas_h) < 0.01:
+            self.canvas_w, self.canvas_h = w, h
             if save:
                 config_manager.set_music_card_shape((w, h), self.SHAPE_KEY)
             return
@@ -1026,8 +1030,75 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
                 self._resize_start_pos = event.globalPosition().toPoint()
                 self._resize_start_scale = self.scale
                 self._resize_start_shape = self.card_shape()
+                # O monitor (e a folga) vale para o arraste inteiro: é o que tem mais do widget agora
+                self._resize_room = anchor_manager().fit_room(self) if self.FREE_SHAPE else None
                 return True
         return False
+
+    def _braked_size(self, w_px: float, h_px: float) -> tuple[float, float]:
+        """
+        "Freio antes da borda" (mockups/widget-edge-stop-resize.html, estilo 01): o canto de baixo-direita para onde a
+        figurinha mais de fora fica à folga da borda do monitor; nos últimos BRAKE_PX ele anda cada vez menos.
+        """
+        room = getattr(self, "_resize_room", None)
+        if room is None:
+            return w_px, h_px
+        from app.core import edge_fit
+        from app.core.anchor_manager import visual_overhang
+        area, _ = room
+        ov = visual_overhang(self)          # a de agora: figurinhas encolhem um pouco em cartões pequenos
+        o = self.card_origin()
+        return (edge_fit.brake(w_px, area.r - ov[2] - o.x()), edge_fit.brake(h_px, area.b - ov[3] - o.y()))
+
+    # --- Sempre inteiro na tela (EdgeFit com as figurinhas) ---
+
+    SCREEN_FIT_DELAY_MS = 120   # espera o tamanho parar de mudar (mola de escala, slider do Hub) antes de conferir
+
+    def screen_fit_shape(self, w: float, h: float) -> tuple[float, float]:
+        """
+        O formato (w, h) do desenho limitado ao maior cartão cujas figurinhas cabem no monitor do widget, com a folga.
+        Só para mostrar: o tamanho lembrado da skin não muda (como o lado do grupo em `wanted_shape`).
+        """
+        size = anchor_manager().max_card_size(self)
+        if size is None:
+            return w, h
+        s = float(self.scale) or 1.0
+        return self._fit_shape(min(w, size[0] / s), min(h, size[1] / s))
+
+    def schedule_screen_fit(self, area=None):
+        """Pede uma conferência de borda assim que o tamanho, a arte ou o monitor pararem de mudar."""
+        if area is not None:
+            self._preferred_screen_area = area
+        timer = getattr(self, "_screen_fit_timer", None)
+        if timer is None:
+            from PySide6.QtCore import QTimer
+            timer = self._screen_fit_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(self.SCREEN_FIT_DELAY_MS)
+            timer.timeout.connect(self._run_screen_fit)
+        timer.start()
+
+    def _run_screen_fit(self):
+        """
+        Algo que não é o canto mudou o tamanho, a arte ou o monitor. Se as figurinhas não cabem no monitor, o cartão
+        encolhe até caber (mola de formato, sem gravar); depois, se ainda passa da borda, desliza para dentro como ao
+        soltar (SLIDE). Enquanto o usuário arrasta ou o tamanho ainda anda, espera.
+        """
+        if not self.isVisible() or anchor_manager().window(self.ANCHOR_KEY) is not self:
+            return          # oculto, ou uma miniatura do Hub (nunca está na tela de verdade)
+        if self._is_resizing or self.is_scale_animating():
+            self.schedule_screen_fit()
+            return
+        if self.FREE_SHAPE:
+            w, h = self.card_shape()
+            fw, fh = self.screen_fit_shape(w, h)
+            if fw < w - 0.5 or fh < h - 0.5:
+                self.animate_shape_to(fw, fh, save=False)
+                self.schedule_screen_fit()     # termina de encolher; a próxima conferência só desliza
+                return
+        area = getattr(self, "_preferred_screen_area", None)
+        self._preferred_screen_area = None
+        anchor_manager().keep_on_screen(self, area=area)
 
     def handle_resize_move(self, event) -> bool:
         """
@@ -1039,7 +1110,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             if self.FREE_SHAPE:
                 s = float(self.scale) or 1.0
                 w0, h0 = self._resize_start_shape
-                w_px, h_px = self._snapped_shape(w0 * s + delta.x(), h0 * s + delta.y())
+                w_px, h_px = self._braked_size(*self._snapped_shape(w0 * s + delta.x(), h0 * s + delta.y()))
                 self.set_card_shape(w_px / s, h_px / s)
                 return True
             delta_scale = (delta.x() / self.canvas_w + delta.y() / self.canvas_h) / 2.0
@@ -1069,9 +1140,12 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         """Finaliza o redimensionamento e persiste a escala customizada."""
         if event.button() == Qt.MouseButton.LeftButton and self._is_resizing:
             self._is_resizing = False
+            self._resize_room = None
             if self.FREE_SHAPE:
+                # Grava o que se vê: o freio já deixou as figurinhas dentro do monitor
                 config_manager.set_music_card_shape(self.card_shape(), self.SHAPE_KEY)
                 config_manager.set_music_group_side(None)   # o canto é escolha do usuário: o lado do grupo sai
+                self.schedule_screen_fit()   # cartão pequeno perto da borda (o mínimo não cabe): desliza para dentro
                 self.update()
                 return True
             config_manager.set_music_scale(round(self.scale, 4))
@@ -1091,6 +1165,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         super().showEvent(event)
         self._desktop_pin_shown()          # camada: logo acima do desktop (fixado) ou sempre no topo
         anchor_manager().register(self)   # num grupo, volta ao lugar dele em relação aos outros widgets
+        self.schedule_screen_fit()        # o tamanho lembrado pode não caber neste monitor (outro, menor)
 
     def hideEvent(self, event):
         """Pausa o loop de animação enquanto oculto: zero wakeups de CPU em segundo plano."""
