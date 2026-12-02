@@ -124,3 +124,6 @@ class VolumePage(BaseHubPage):
             self.hk_picker.set_theme(theme)
         if hasattr(self, "theme_picker"):
             self.theme_picker.set_theme(theme)
+        for lbl_name in ("t_desc", "hk_desc"):
+            if hasattr(self, lbl_name):
+                getattr(self, lbl_name).setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")

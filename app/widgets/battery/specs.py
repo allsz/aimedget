@@ -9,7 +9,13 @@ from app.core.i18n import t
 from app.core.preview_registry import WidgetSpec, get_widget_spec, register_widget
 from app.services.battery.models import KIND_CONTROLLER, KIND_KEYBOARD, KIND_MOUSE, BatteryDevice
 from app.widgets.battery import layout as lay
-from app.widgets.battery.card_painter import THEME_DARK, THEME_LIGHT, paint_battery_card
+from app.widgets.battery.card_painter import (
+    THEME_BLACK,
+    THEME_DARK,
+    THEME_LAVENDER,
+    THEME_LIGHT,
+    paint_battery_card,
+)
 from app.widgets.battery.card_state import BatteryState
 
 _MOCK = (
@@ -35,12 +41,20 @@ def paint_battery(p: QPainter, rect: QRectF, state=None, theme=None):
     scale = min(rect.width() / w, rect.height() / h)
     tw, th = w * scale, h * scale
     target = QRectF(rect.x() + (rect.width() - tw) / 2.0, rect.y() + (rect.height() - th) / 2.0, tw, th)
-    light = bool(theme is not None and not getattr(theme, "is_dark", True))
+    mode = getattr(theme, "mode", None)
+    if mode == "true_dark":
+        card_mode = THEME_BLACK
+    elif mode == "lavender":
+        card_mode = THEME_LAVENDER
+    elif theme is not None and not getattr(theme, "is_dark", True):
+        card_mode = THEME_LIGHT
+    else:
+        card_mode = THEME_DARK
     from app.core.config_manager import config_manager
     accent = None
     if theme is not None and config_manager.get_battery("follow_accent", False):
         accent = QColor(theme.accent)
-    paint_battery_card(p, target, st, theme=THEME_LIGHT if light else THEME_DARK, accent=accent)
+    paint_battery_card(p, target, st, theme=card_mode, accent=accent)
 
 
 def init_battery_spec() -> WidgetSpec:

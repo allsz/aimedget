@@ -80,6 +80,7 @@ def paint_card(
     cache: dict | None = None,
     nothing_theme=None,
     hub_theme=None,
+    midnight_theme: str | None = None,
 ):
     """
     Desenha o cartão em `rect` (proporção 300:262).
@@ -121,7 +122,7 @@ def paint_card(
         return
 
     if state.skin_id == font_skins.MIDNIGHT_SKIN:
-        _paint_midnight_card(p, state, now, s, dpr)
+        _paint_midnight_card(p, state, now, s, dpr, midnight_theme=midnight_theme)
         p.setClipping(False)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(_white(0.10), 1.0 / s))
@@ -214,14 +215,203 @@ def _draw_midnight_icon(p: QPainter, icon_key: str, icon_rect: QRectF, s: float,
     p.restore()
 
 
-def _paint_midnight_card(p: QPainter, state: CardState, now: float, s: float, dpr: float):
-    # Fundo dinâmico com crossfade suave por condição (sol, chuva, tempestade, neve, noite)
-    sky_p = mo.EASE_IN_OUT(state.sky.progress(now))
-    if state.sky.previous is not None and sky_p < 1.0:
-        _paint_midnight_sky_layer(p, state.sky.previous, now, state.animated, 1.0 - sky_p)
-        _paint_midnight_sky_layer(p, state.sky.current, now, state.animated, sky_p)
+def _paint_midnight_sky_hours_layer(
+    p: QPainter,
+    condition: str,
+    minute_of_day: float,
+    now: float,
+    animated: bool,
+    opacity: float,
+):
+    """Fundo do tema Sky Hours para Midnight: 4 paradas por hora do dia + clima limpo."""
+    import math
+    from PySide6.QtGui import QLinearGradient
+    from app.widgets.weather import midnight_themes as mt
+
+    if opacity <= 0.005:
+        return
+
+    resolved = mt.sky_hours_for_minute(minute_of_day)
+    all_gray = mt.is_all_gray_condition(condition)
+    stops = tuple(mt.desaturate_to_gray(c, 0.95) for c in resolved.stops) if all_gray else resolved.stops
+
+    card_r = QRectF(0.0, 0.0, CARD_W, CARD_H)
+    p.save()
+    p.setOpacity(p.opacity() * opacity)
+
+    # 1. Gradiente vertical de 4 paradas (0%, 33%, 67%, 100%)
+    grad = QLinearGradient(0.0, 0.0, 0.0, CARD_H)
+    for pos, col in zip((0.0, 0.33, 0.67, 1.0), stops):
+        grad.setColorAt(pos, col)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(grad)
+    p.drawRect(card_r)
+
+    # 2. Véu atmosférico por condição (sem nuvenzinhas extras)
+    if condition in (cond.THUNDERSTORM, cond.THUNDERSTORM_NIGHT):
+        p.setBrush(QColor(15, 18, 38, 125))
+        p.drawRect(card_r)
+    elif condition in (cond.HEAVY_RAIN, cond.HEAVY_RAIN_NIGHT):
+        p.setBrush(QColor(15, 23, 42, 92))
+        p.drawRect(card_r)
+    elif condition in (cond.CLOUDY, cond.CLOUDY_NIGHT):
+        p.setBrush(QColor(71, 85, 105, 42))
+        p.drawRect(card_r)
+    elif condition in (cond.FOG, cond.FOG_NIGHT):
+        p.setBrush(QColor(148, 163, 184, 88))
+        p.drawRect(card_r)
+    elif condition in (cond.SNOW, cond.SNOW_NIGHT):
+        p.setBrush(QColor(100, 116, 139, 62))
+        p.drawRect(card_r)
+    elif mt.is_diagonal_split_condition(condition):
+        # Diagonal superior esquerda -> inferior direita (nuvem de chuva fraca no topo)
+        drift = math.sin(now * 0.4) * 10.0 if animated else 0.0
+        diag = QLinearGradient(0.0, 0.0, 260.0 + drift, 240.0)
+        base_r, base_g, base_b = (92, 106, 130) if resolved.is_moon > 0.5 else (132, 145, 163)
+        diag.setColorAt(0.0, QColor(base_r, base_g, base_b, 206))
+        diag.setColorAt(0.45, QColor(base_r, base_g, base_b, 132))
+        diag.setColorAt(0.75, QColor(base_r, base_g, base_b, 34))
+        diag.setColorAt(1.0, QColor(base_r, base_g, base_b, 0))
+        p.setBrush(diag)
+        p.drawRect(card_r)
+    elif mt.is_partly_cloudy_condition(condition):
+        # Lavagem suave do Celestial Peek
+        base_r, base_g, base_b = (110, 124, 148) if resolved.is_moon > 0.5 else (156, 168, 184)
+        p.setBrush(QColor(base_r, base_g, base_b, 56))
+        p.drawRect(card_r)
+
+    # 3. Estrelas à noite (quando não está encoberto) + partículas nativas (chuva, neve, neblina, relâmpago)
+    scene = cond.SCENES.get(condition)
+    if scene is not None:
+        paint_sky_particles(p, scene, now, animated, opacity=0.72)
+    if not all_gray and resolved.stars > 0.08 and condition not in (cond.CLEAR_NIGHT,):
+        night_scene = cond.SCENES.get(cond.CLEAR_NIGHT)
+        if night_scene is not None:
+            paint_sky_particles(p, night_scene, now, animated, opacity=resolved.stars * 0.65)
+    p.restore()
+
+
+def _draw_midnight_sky_hours_celestial(
+    p: QPainter,
+    condition: str,
+    minute_of_day: float,
+    icon_rect: QRectF,
+    now: float,
+    animated: bool,
+    opacity: float,
+    scale: float,
+):
+    """Sol/Lua preservado no topo direito + nuvem Celestial Peek para parcialmente nublado."""
+    import math
+    from PySide6.QtGui import QPainterPath, QRadialGradient
+    from app.widgets.weather import midnight_themes as mt
+
+    if opacity <= 0.01:
+        return
+
+    resolved = mt.sky_hours_for_minute(minute_of_day)
+    if condition in (cond.THUNDERSTORM, cond.THUNDERSTORM_NIGHT):
+        orb_op = 0.14
+    elif condition in (cond.HEAVY_RAIN, cond.HEAVY_RAIN_NIGHT):
+        orb_op = 0.18
+    elif condition in (cond.CLOUDY, cond.CLOUDY_NIGHT, cond.FOG, cond.FOG_NIGHT, cond.SNOW, cond.SNOW_NIGHT):
+        orb_op = 0.36
+    elif mt.is_diagonal_split_condition(condition):
+        orb_op = 0.45
     else:
-        _paint_midnight_sky_layer(p, state.sky.current, now, state.animated, 1.0)
+        orb_op = 0.98
+
+    norm_elev = max(-1.0, min(1.0, resolved.sun_deg / 62.0))
+    arc_dy = (1.0 - abs(norm_elev)) * 4.5 - (norm_elev * 3.5 if norm_elev > 0.0 else 0.0)
+    center = QPointF(icon_rect.center().x(), icon_rect.center().y() + arc_dy)
+    is_moon = resolved.is_moon > 0.5
+    radius = 12.0 if is_moon else 14.0
+    halo_r = 26.0 if is_moon else 31.0
+
+    p.save()
+    p.setOpacity(p.opacity() * opacity)
+    p.translate(center)
+    p.scale(scale, scale)
+    p.translate(-center)
+
+    # Halo + orbe solar/lunar
+    p.save()
+    p.setOpacity(p.opacity() * orb_op)
+    p.setPen(Qt.PenStyle.NoPen)
+
+    halo = QRadialGradient(center, halo_r)
+    h0 = QColor(resolved.orb_color)
+    h0.setAlpha(72 if is_moon else 112)
+    h1 = QColor(resolved.orb_color)
+    h1.setAlpha(0)
+    halo.setColorAt(0.0, h0)
+    halo.setColorAt(1.0, h1)
+    p.setBrush(halo)
+    p.drawEllipse(center, halo_r, halo_r)
+
+    orb = QRadialGradient(QPointF(center.x() - radius * 0.3, center.y() - radius * 0.3), radius * 1.4)
+    orb.setColorAt(0.0, QColor("#FFFFFF"))
+    orb.setColorAt(1.0, resolved.orb_color)
+    p.setBrush(orb)
+    p.drawEllipse(center, radius, radius)
+
+    if is_moon:
+        crescent_clip = QPainterPath()
+        crescent_clip.addEllipse(center, radius, radius)
+        p.setClipPath(crescent_clip)
+        mask_col = QColor(resolved.stops[0])
+        mask_col.setAlpha(int(round(resolved.is_moon * 48)))
+        p.setBrush(mask_col)
+        p.drawEllipse(QPointF(center.x() + radius * 0.56, center.y() - radius * 0.28), radius, radius)
+        p.setClipping(False)
+    p.restore()
+
+    # Celestial Peek: nuvem fosca translúcida encaixada logo abaixo/esquerda do Sol ou da Lua
+    if mt.is_partly_cloudy_condition(condition):
+        sway = math.sin(now * 0.7) * 3.0 if animated else 0.0
+        cx = center.x() - 4.0 + sway
+        cy = center.y() + 10.0
+        cloud_col = QColor(196, 210, 232, 200) if is_moon else QColor(244, 248, 252, 212)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(cloud_col)
+        p.drawEllipse(QPointF(cx - 12.0, cy + 2.5), 8.0, 8.0)
+        p.drawEllipse(QPointF(cx - 1.5, cy - 1.5), 10.5, 10.5)
+        p.drawEllipse(QPointF(cx + 10.0, cy + 2.5), 7.5, 7.5)
+        p.drawRoundedRect(QRectF(cx - 19.5, cy + 0.5, 37.0, 10.0), 5.0, 5.0)
+
+    p.restore()
+
+
+def _paint_midnight_card(
+    p: QPainter,
+    state: CardState,
+    now: float,
+    s: float,
+    dpr: float,
+    midnight_theme: str | None = None,
+):
+    from app.widgets.weather import midnight_themes as mt
+
+    active_theme = mt.normalize_theme(midnight_theme if midnight_theme is not None else state.midnight_theme)
+    use_sky_hours = active_theme == mt.SKY_HOURS_THEME
+
+    day_view = state.days[state.selected] if (state.days and 0 <= state.selected < len(state.days)) else None
+    cur_minute = mt.minute_for_day_view(day_view, state.sky.current, state.midnight_preview_minute)
+
+    # Fundo dinâmico com crossfade suave por condição (anterior em 1.0 + novo surgindo por cima evita transparência)
+    sky_p = mo.EASE_IN_OUT(state.sky.progress(now))
+    if use_sky_hours:
+        if state.sky.previous is not None and sky_p < 1.0:
+            _paint_midnight_sky_hours_layer(p, state.sky.previous, cur_minute, now, state.animated, 1.0)
+            _paint_midnight_sky_hours_layer(p, state.sky.current, cur_minute, now, state.animated, sky_p)
+        else:
+            _paint_midnight_sky_hours_layer(p, state.sky.current, cur_minute, now, state.animated, 1.0)
+    else:
+        if state.sky.previous is not None and sky_p < 1.0:
+            _paint_midnight_sky_layer(p, state.sky.previous, now, state.animated, 1.0)
+            _paint_midnight_sky_layer(p, state.sky.current, now, state.animated, sky_p)
+        else:
+            _paint_midnight_sky_layer(p, state.sky.current, now, state.animated, 1.0)
 
     if state.message:
         f_msg = _font("", 14.0, QFont.Weight.DemiBold)
@@ -263,7 +453,13 @@ def _paint_midnight_card(p: QPainter, state: CardState, now: float, s: float, dp
     # 2. Topo direito: Ícone climático com crossfade + escala suave
     icon_rect = QRectF(CARD_W - 20.0 - 44.0, 18.0, 44.0, 44.0)
     ic_p = mo.EASE_IN_OUT(state.icon.progress(now))
-    if state.icon.previous is not None and ic_p < 1.0:
+    if use_sky_hours:
+        if state.sky.previous is not None and ic_p < 1.0:
+            _draw_midnight_sky_hours_celestial(p, state.sky.previous, cur_minute, icon_rect, now, state.animated, 1.0 - ic_p, 1.0 - 0.14 * ic_p)
+            _draw_midnight_sky_hours_celestial(p, state.sky.current, cur_minute, icon_rect, now, state.animated, ic_p, 0.86 + 0.14 * ic_p)
+        else:
+            _draw_midnight_sky_hours_celestial(p, state.sky.current, cur_minute, icon_rect, now, state.animated, 1.0, 1.0)
+    elif state.icon.previous is not None and ic_p < 1.0:
         _draw_midnight_icon(p, state.icon.previous, icon_rect, s, dpr, 1.0 - ic_p, 1.0 - 0.14 * ic_p)
         _draw_midnight_icon(p, state.icon.current, icon_rect, s, dpr, ic_p, 0.86 + 0.14 * ic_p)
     else:

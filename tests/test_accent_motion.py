@@ -393,7 +393,7 @@ class HubAccentFlowTests(unittest.TestCase):
         for r in hub._wipe_carved_rects():
             live = live.subtracted(QRegion(r))
         buttons = hub.page_gen._theme_group.buttons
-        self.assertEqual(len(buttons), 4)
+        self.assertEqual(len(buttons), 5)
         for key, b in buttons.items():
             rect = QRect(b.mapTo(hub.shell, QPoint(0, 0)), b.size())
             self.assertFalse(live.intersects(rect), key)
@@ -464,6 +464,35 @@ class HubAccentFlowTests(unittest.TestCase):
         self.assertTrue(hub._accent_wipe.is_running())
         hub._on_navigation("ov")
         self.assertFalse(hub._accent_wipe.is_running())
+
+    def test_hue_slider_glides_on_lavender_mode_and_on_reset(self):
+        """Trocar para Lavanda ou clicar Redefinir desliza o botão suavemente pela barra de matiz."""
+        from app.hub.theme import DEFAULT_ACCENT_HUE, THEME_LAVENDER, hue_of
+        hub = self._hub()
+        page = hub.page_gen
+        slider = page.hue_slider
+        # Sem cor personalizada: trocar para Lavanda move o botão do âmbar (33) para o lavanda (251)
+        page._accent_spec = None
+        slider.set_hue(DEFAULT_ACCENT_HUE, animated=False)
+        with mock.patch.object(hs, "animations_enabled", return_value=True):
+            page.set_theme(THEME_LAVENDER)
+            self.assertEqual(slider.hue(), hue_of(THEME_LAVENDER.accent))
+            self.assertEqual(page.accent_edit.text(), THEME_LAVENDER.accent)
+            # Ainda no início do movimento (não saltou na hora)
+            self.assertLess(slider.render_hue(), slider.hue())
+            _settle(slider)
+            self.assertAlmostEqual(slider.render_hue(), float(slider.hue()), places=1)
+
+            # Voltar para modo escuro e testar Redefinir de uma cor personalizada (210 -> âmbar 33)
+            page.set_theme(THEME_DARK)
+            _settle(slider)
+            slider.set_hue(210, animated=False)
+            page._accent_spec = 210
+            page._reset_accent()
+            self.assertEqual(slider.hue(), DEFAULT_ACCENT_HUE)
+            self.assertGreater(slider.render_hue(), float(DEFAULT_ACCENT_HUE))
+            _settle(slider)
+            self.assertAlmostEqual(slider.render_hue(), float(DEFAULT_ACCENT_HUE), places=1)
 
 
 if __name__ == "__main__":

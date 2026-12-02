@@ -160,7 +160,7 @@ class ThemeSwatchButton(QAbstractButton):
         return r.adjusted(-expand, -expand, expand, expand)
 
     def _inner_border_color(self) -> QColor:
-        if self._mode == "light":
+        if self._mode in ("light", "lavender"):
             return QColor(0, 0, 0, 44)
         if self._mode in ("dark", "true_dark"):
             return QColor(255, 255, 255, 62) if self._theme.is_dark else QColor(0, 0, 0, 40)
@@ -221,6 +221,9 @@ class ThemeSwatchButton(QAbstractButton):
 
         if self._mode == "light":
             p.setBrush(QColor(THEME_LIGHT.bg))
+            p.drawRect(swatch)
+        elif self._mode == "lavender":
+            p.setBrush(QColor("#CFBDF2"))
             p.drawRect(swatch)
         elif self._mode == "dark":
             p.setBrush(QColor(THEME_DARK.bg))

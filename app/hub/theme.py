@@ -94,7 +94,27 @@ THEME_TRUE_DARK = HubTheme(
     hover="#25252A",
 )
 
-THEME_MODES = ("system", "light", "dark", "true_dark")
+# Soft Pastel Lavender - paleta calma em tons de lavanda (#F7F5FE -> #302767)
+THEME_LAVENDER = HubTheme(
+    mode="lavender",
+    is_dark=False,
+    bg="#F2EDFC",         # Lavender 100
+    sidebar_bg="#E8DFF9", # Lavender 200
+    panel="#F7F5FE",      # Lavender 50 (cards)
+    panel2="#E8DFF9",     # Lavender 200 (bento, chips e item ativo)
+    line="#D9CBF5",       # Lavender 300 (bordas e divisores)
+    text="#302767",       # Lavender 900 (títulos)
+    body="#3E3377",       # Texto de leitura confortável
+    mute="#695B99",       # Texto secundário legível
+    accent="#513FA2",     # Lavender 800
+    accent_hover="#302767",
+    ink="#F7F5FE",        # Lavender 50 sobre o acento
+    stage_bg="#E8DFF9",   # Lavender 200
+    menu_bg="#F7F5FE",    # Lavender 50
+    hover="#DFD3F6",      # Realce suave em listas e menus
+)
+
+THEME_MODES = ("system", "light", "lavender", "dark", "true_dark")
 
 
 def get_windows_system_theme() -> str:
@@ -254,6 +274,8 @@ def resolve_theme(preference: str, accent=_UNSET) -> HubTheme:
         base = THEME_DARK if sys_mode == "dark" else THEME_LIGHT
     elif preference == "true_dark":
         base = THEME_TRUE_DARK
+    elif preference == "lavender":
+        base = THEME_LAVENDER
     elif preference == "dark":
         base = THEME_DARK
     else:

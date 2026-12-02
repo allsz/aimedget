@@ -569,3 +569,6 @@ class TimerPage(BaseHubPage):
         if hasattr(self, "_skin_cards"):
             for card in self._skin_cards.values():
                 card.set_theme(theme)
+        for lbl_name in ("s_pos", "sk_desc", "l1_sub", "ld_sub", "lst_sub", "ls_sub", "la_sub", "l2_sub", "hk_desc"):
+            if hasattr(self, lbl_name):
+                getattr(self, lbl_name).setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")

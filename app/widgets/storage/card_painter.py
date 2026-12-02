@@ -15,12 +15,18 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, 
 
 from app.core.i18n import t
 from app.core.typography import APP_FONT_FAMILY
-from app.hub.theme import THEME_DARK as HUB_DARK, THEME_LIGHT as HUB_LIGHT, THEME_TRUE_DARK as HUB_TRUE_DARK
+from app.hub.theme import (
+    THEME_DARK as HUB_DARK,
+    THEME_LAVENDER as HUB_LAVENDER,
+    THEME_LIGHT as HUB_LIGHT,
+    THEME_TRUE_DARK as HUB_TRUE_DARK,
+)
 from app.widgets.storage.card_state import CARD_W, PAN_H, ROW_H, StorageState
 
 RADIUS = 27.0
 
 THEME_LIGHT = "light"
+THEME_LAVENDER = "lavender"
 THEME_DARK = "dark"
 THEME_TRUE_DARK = "true_dark"
 
@@ -98,8 +104,25 @@ PALETTE_LIGHT = StoragePalette(
     detail=QColor("#525257"),
 )
 
+PALETTE_LAVENDER = StoragePalette(
+    surface=QColor(HUB_LAVENDER.bg),
+    fill1=QColor(48, 39, 103, 14),
+    fill2=QColor(48, 39, 103, 24),
+    fill3=QColor(48, 39, 103, 38),
+    border=QColor(HUB_LAVENDER.line),
+    text=QColor(HUB_LAVENDER.text),
+    text2=QColor(HUB_LAVENDER.body),
+    muted=QColor(HUB_LAVENDER.mute),
+    muted2=QColor("#6E609E"),
+    cap=QColor("#5C4E8E"),
+    size=QColor("#4E4182"),
+    path=QColor(HUB_LAVENDER.text),
+    detail=QColor("#5C4E8E"),
+)
+
 PALETTES = {
     THEME_LIGHT: PALETTE_LIGHT,
+    THEME_LAVENDER: PALETTE_LAVENDER,
     THEME_DARK: PALETTE_DARK,
     THEME_TRUE_DARK: PALETTE_TRUE_DARK,
 }
@@ -110,6 +133,8 @@ def resolve_storage_palette(light: bool = False, theme=None) -> StoragePalette:
         mode = getattr(theme, "mode", theme) if not isinstance(theme, str) else theme
         if mode in ("true_dark", "black", "oled"):
             return PALETTE_TRUE_DARK
+        if mode == "lavender":
+            return PALETTE_LAVENDER
         if mode == "light":
             return PALETTE_LIGHT
         if mode == "dark":

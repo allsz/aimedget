@@ -18,6 +18,7 @@ from app.hub.theme import (
     DEFAULT_ACCENT_HUE,
     HubTheme,
     THEME_DARK,
+    THEME_LAVENDER,
     THEME_LIGHT,
     derive_accent,
     fit_accent,
@@ -138,6 +139,7 @@ class GeneralPage(BaseHubPage):
 
         self._theme_modes = [
             ("light", "gen_theme_light"),
+            ("lavender", "gen_theme_lavender"),
             ("dark", "gen_theme_dark"),
             ("true_dark", "gen_theme_true_dark"),
             ("system", "gen_theme_system"),
@@ -187,7 +189,7 @@ class GeneralPage(BaseHubPage):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(6)
         spec = self._accent_spec
-        start_hue = DEFAULT_ACCENT_HUE if spec is None else (hue_of(spec) if isinstance(spec, str) else spec)
+        start_hue = self._default_hue() if spec is None else (hue_of(spec) if isinstance(spec, str) else spec)
         self._hue_slot = QWidget(accent_box)
         self._hue_slot.setFixedHeight(30)
         self._hue_slot.installEventFilter(self)
@@ -431,11 +433,25 @@ class GeneralPage(BaseHubPage):
 
     # --- Cor de destaque ---
 
+    def _default_accent(self, theme: HubTheme | None = None) -> str:
+        """Cor de destaque padrão do modo atual (lavanda em Lavanda; âmbar nos demais modos)."""
+        th = theme or self._theme
+        if th.mode == "lavender":
+            return THEME_LAVENDER.accent
+        return (THEME_DARK if th.is_dark else THEME_LIGHT).accent
+
+    def _default_hue(self, theme: HubTheme | None = None) -> int:
+        """Matiz padrão do modo atual para posicionar o seletor."""
+        th = theme or self._theme
+        if th.mode == "lavender":
+            return hue_of(THEME_LAVENDER.accent)
+        return DEFAULT_ACCENT_HUE
+
     def _shown_accent(self) -> str:
         """A cor de destaque em uso, como o campo de texto a mostra."""
         spec = self._accent_spec
         if spec is None:
-            return (THEME_DARK if self._theme.is_dark else THEME_LIGHT).accent
+            return self._default_accent()
         if isinstance(spec, str):
             return spec
         return derive_accent(spec, self._theme.is_dark)[0]
@@ -524,14 +540,14 @@ class GeneralPage(BaseHubPage):
                 self._sync_accent_field()
             return
         self._set_accent_invalid(False)
-        self.hue_slider.set_hue(hue_of(color))
         self._emit_accent(color, True)
+        self.hue_slider.set_hue(hue_of(color), animated=True)
         self.accent_edit.setText(color)
         self._update_accent_swatch()
 
     def _reset_accent(self):
-        self.hue_slider.set_hue(DEFAULT_ACCENT_HUE)
         self._emit_accent(None, True)
+        self.hue_slider.set_hue(self._default_hue(), animated=True)
         self.accent_edit.clearFocus()
         self._sync_accent_field()
 
@@ -600,13 +616,16 @@ class GeneralPage(BaseHubPage):
             self.s_min.set_theme(theme)
         if hasattr(self, "s2"):
             self.s2.set_theme(theme)
-        if hasattr(self, "d_min"):
-            self.d_min.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
+        for lbl_name in ("d1", "d_min", "d2"):
+            if hasattr(self, lbl_name):
+                getattr(self, lbl_name).setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
         if hasattr(self, "d_acc"):
             tone = warning_color(theme) if self._accent_invalid else theme.mute
             self.d_acc.setStyleSheet(f"color: {tone}; font-size: 12.5px;")
         if hasattr(self, "hue_slider"):
             self.hue_slider.set_theme(theme)
+            if self._accent_spec is None:
+                self.hue_slider.set_hue(self._default_hue(theme), animated=True)
         if hasattr(self, "accent_edit"):
             self._style_accent_field()
             self._sync_accent_field()

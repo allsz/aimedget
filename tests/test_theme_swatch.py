@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 from app.core.i18n import i18n
 from app.hub.components.theme_swatch import ThemeSwatchButton, ThemeSwatchGroup
 from app.hub.pages import GeneralPage
-from app.hub.theme import THEME_DARK, THEME_LIGHT, THEME_TRUE_DARK
+from app.hub.theme import THEME_DARK, THEME_LAVENDER, THEME_LIGHT, THEME_TRUE_DARK
 
 
 def _render(widget) -> QImage:
@@ -30,6 +30,7 @@ class TestThemeSwatch(unittest.TestCase):
     def test_solid_and_diagonal_system_colors(self):
         """Cada círculo usa a cor real do modo; Sistema divide 50/50 na diagonal (Claro topo-esq / Escuro base-dir)."""
         light_btn = ThemeSwatchButton("light", "Light", THEME_LIGHT)
+        lav_btn = ThemeSwatchButton("lavender", "Lavender", THEME_LIGHT)
         dark_btn = ThemeSwatchButton("dark", "Dark", THEME_DARK)
         oled_btn = ThemeSwatchButton("true_dark", "OLED", THEME_TRUE_DARK)
         sys_btn = ThemeSwatchButton("system", "System", THEME_DARK)
@@ -38,6 +39,7 @@ class TestThemeSwatch(unittest.TestCase):
         cy = ThemeSwatchButton.HIT_SIZE // 2
 
         self.assertEqual(_render(light_btn).pixelColor(cx, cy), QColor(THEME_LIGHT.bg))
+        self.assertEqual(_render(lav_btn).pixelColor(cx, cy), QColor("#CFBDF2"))
         self.assertEqual(_render(dark_btn).pixelColor(cx, cy), QColor(THEME_DARK.bg))
         self.assertEqual(_render(oled_btn).pixelColor(cx, cy), QColor(THEME_TRUE_DARK.bg))
 
@@ -108,16 +110,25 @@ class TestThemeSwatch(unittest.TestCase):
             self.assertFalse(hasattr(page, "d3"))
             self.assertFalse(hasattr(page, "d4"))
             self.assertEqual(page._theme_chips["light"].toolTip(), "Light")
+            self.assertEqual(page._theme_chips["lavender"].toolTip(), "Lavender")
             self.assertEqual(page._theme_chips["true_dark"].toolTip(), "OLED")
             self.assertEqual(page._theme_chips["system"].accessibleName(), "System")
 
             i18n.set_language("pt")
             page.retranslate_ui()
             self.assertEqual(page._theme_chips["light"].toolTip(), "Claro")
+            self.assertEqual(page._theme_chips["lavender"].toolTip(), "Lavanda")
             self.assertEqual(page._theme_chips["system"].toolTip(), "Sistema")
             self.assertEqual(page._theme_chips["dark"].accessibleName(), "Escuro")
         finally:
             i18n.set_language(orig)
+
+    def test_general_page_switches_away_from_lavender_without_stale_mute_color(self):
+        page = GeneralPage(current_pref="lavender", current_lang="en", theme=THEME_LAVENDER)
+        page.set_theme(THEME_DARK)
+        for lbl in (page.d1, page.d_min, page.d2, page.d_acc, page.d_update, page.d_auto_update):
+            self.assertNotIn(THEME_LAVENDER.mute.lower(), lbl.styleSheet().lower())
+            self.assertIn(THEME_DARK.mute.lower(), lbl.styleSheet().lower())
 
 
 if __name__ == "__main__":

@@ -251,3 +251,8 @@ class LockKeysPage(BaseHubPage):
         if hasattr(self, "offset_slider"):
             self.offset_slider.set_theme(theme)
             self.offset_desc.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
+        for lbl_name in ("t_desc", "hk_desc"):
+            if hasattr(self, lbl_name):
+                getattr(self, lbl_name).setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
+        for _lbl_n, _nk, lbl_d, _dk in getattr(self, "_opt_labels", ()):
+            lbl_d.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
