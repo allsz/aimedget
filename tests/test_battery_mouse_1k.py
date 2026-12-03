@@ -64,8 +64,11 @@ class Mouse1KTests(unittest.TestCase):
         with recording():
             out = mouse_1k.read_devices([VXE_DONGLE] + ajazz_dongle())
         self.assertEqual(sorted((d.source, d.percent) for d in out), [("ajazz", 45.0), ("vxe", 45.0)])
-        self.assertEqual(sorted(Recorder.sent), [("feature", 0x25A7, mouse_1k.build_request()),
-                                                 ("output", 0x3554, mouse_1k.build_request())])
+        self.assertEqual(sorted(Recorder.sent), [
+            ("feature", 0x25A7, mouse_1k.build_request(mouse_1k.CMD_ONLINE)),
+            ("feature", 0x25A7, mouse_1k.build_request()),
+            ("output", 0x3554, mouse_1k.build_request()),
+        ])
 
     def test_vxe_card_id_keeps_the_full_path(self):
         with recording():
@@ -139,6 +142,14 @@ class Mouse1KTests(unittest.TestCase):
         self.assertEqual([(d.name, d.percent, d.charging) for d in out], [("Redragon Mouse", 15.0, True)])
         self.assertEqual(out[0].id, "redragon:" + self.RED_DONGLE.path.lower())
         self.assertEqual(mouse_1k.present_ids([self.RED_DONGLE, self.RED_CABLE]), {out[0].id})
+
+    def test_redragon_cable_absorbs_stale_charging_dongle_without_online_cmd(self):
+        """Família sem check_online: dongle retém leitura charging=True em cache quando o cabo entra -> 1 cartão."""
+        stale_dongle_charging = bytes.fromhex("08040000000205010cbe00000000000077")
+        with self._by_pid({0xF5D5: stale_dongle_charging, 0xF55E: self.REDRAGON_WIRED_REPLY}):
+            out = mouse_1k.read_devices([self.RED_DONGLE, self.RED_CABLE])
+        self.assertEqual([(d.id, d.percent, d.charging) for d in out],
+                         [("redragon:" + self.RED_DONGLE.path.lower(), 15.0, True)])
 
     def test_redragon_cable_never_takes_a_silent_vxe_dongle(self):
         """VXE dormindo e Redragon no cabo, mesmo VID: famílias diferentes, o Redragon fica com o próprio cartão."""

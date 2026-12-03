@@ -6,9 +6,13 @@ from unittest import mock
 from app.services.battery import ajazz, hid_win, mouse_1k
 from app.services.battery.models import KIND_MOUSE
 
+REAL_ONLINE_REQUEST = bytes.fromhex("080300000000000000000000000000004a")
+REAL_ONLINE_TRUE = bytes.fromhex("0903000000010100000000000000000047")    # captura real (enlace ativo)
+REAL_ONLINE_FALSE = bytes.fromhex("0903000000010000000000000000000048")   # captura real FA7C sem mouse no ar
 REAL_REQUEST = bytes.fromhex("0804000000000000000000000000000049")
-REAL_REPLY = bytes.fromhex("0904000000022d000000000000000000" "19")   # 45%, sem cabo
-WIRED_REPLY = bytes.fromhex("0904000000025f010000000000000000" "e6")  # 95%, carregando (mouse FA7B no cabo)
+REAL_REPLY = bytes.fromhex("0904000000022d000000000000000000" "19")       # 45%, sem cabo
+STALE_DONGLE_40 = bytes.fromhex("09040000000228010000000000000000" "1d")  # captura real FA7C: cache antigo 40% carregando
+WIRED_REPLY = bytes.fromhex("0904000000025f010000000000000000" "e6")      # 95%, carregando (mouse FA7B no cabo)
 
 
 def info(page, col, inst="7&19ddc0ef&0", n=0, pid=0xFA7C, feature=0, inp=0):
@@ -39,7 +43,12 @@ class FakeHandle:
 
     def set_feature(self, data):
         FakeHandle.sent.append((self.info.usage_page, bytes(data)))
-        FakeHandle.queue.setdefault(self.key, []).extend(FakeHandle.replies.get(self.key, []))
+        configured = FakeHandle.replies.get(self.key, [])
+        if isinstance(configured, dict):
+            cmd = data[1] if len(data) > 1 else None
+            FakeHandle.queue.setdefault(self.key, []).extend(configured.get(cmd, []))
+        else:
+            FakeHandle.queue.setdefault(self.key, []).extend(configured)
         return True
 
     def read(self, timeout_ms):
@@ -73,13 +82,14 @@ class AjazzTests(unittest.TestCase):
 
     def test_reads_the_mouse_and_skips_stale_reports(self):
         key = ajazz.device_key(dongle()[0].path)
-        with fake({key: [REAL_REPLY]}, stale=[bytes(17)]):
+        with fake({key: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_TRUE], mouse_1k.CMD_BATTERY: [REAL_REPLY]}},
+                  stale=[bytes(17)]):
             out = ajazz.read_devices(dongle())
         self.assertEqual(len(out), 1)
         d = out[0]
         self.assertEqual((d.name, d.kind, d.source, d.percent, d.charging),
                          ("AJAZZ Mouse", KIND_MOUSE, "ajazz", 45.0, False))
-        self.assertEqual(FakeHandle.sent, [(0xFF02, REAL_REQUEST)])            # o pedido vai na FF02
+        self.assertEqual(FakeHandle.sent, [(0xFF02, REAL_ONLINE_REQUEST), (0xFF02, REAL_REQUEST)])
 
     def test_sleeping_mouse_is_hidden(self):
         key = ajazz.device_key(dongle()[0].path)
@@ -154,6 +164,83 @@ class AjazzTests(unittest.TestCase):
         with fake({ajazz.device_key(a[0].path): [REAL_REPLY], ajazz.device_key(b[0].path): [REAL_REPLY]}):
             out = ajazz.read_devices(a + b)
         self.assertEqual([d.name for d in out], ["AJAZZ Mouse 1", "AJAZZ Mouse 2"])
+
+    def test_parse_online_reply(self):
+        self.assertIs(mouse_1k.parse_online_reply(REAL_ONLINE_TRUE, 0x09), True)
+        self.assertIs(mouse_1k.parse_online_reply(REAL_ONLINE_FALSE, 0x09), False)
+        self.assertIsNone(mouse_1k.parse_online_reply(REAL_REPLY, 0x09))
+        self.assertIsNone(mouse_1k.parse_online_reply(REAL_ONLINE_FALSE[:-1] + b"\x00", 0x09))
+
+    def test_live_capture_wired_on_with_stale_dongle_40_gives_single_card(self):
+        """Captura real do AJ139 PRO no cabo com chave ligada: dongle FA7C responde 0x03=offline (mas ainda tem
+        40% carregando preso em cache no 0x04), cabo FA7B responde 95% carregando -> 1 cartão com o id do dongle."""
+        wired = [info(0xFF01, 5, "7&2c3b84ca&0", 4, pid=0xFA7B, inp=17),
+                 info(0xFF02, 7, "7&2c3b84ca&0", 6, pid=0xFA7B, feature=17)]
+        dkey = ajazz.device_key(dongle()[0].path)
+        wkey = ajazz.device_key(wired[0].path)
+        with fake({
+            dkey: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_FALSE], mouse_1k.CMD_BATTERY: [STALE_DONGLE_40]},
+            wkey: {mouse_1k.CMD_BATTERY: [WIRED_REPLY]},
+        }):
+            out = ajazz.read_devices(dongle() + wired)
+        self.assertEqual([(d.id, d.name, d.percent, d.charging) for d in out],
+                         [(f"ajazz:{dkey}", "AJAZZ Mouse", 95.0, True)])
+        self.assertEqual(mouse_1k.present_ids(dongle() + wired), {f"ajazz:{dkey}"})
+
+    def test_dongle_offline_with_stale_40_alone_emits_no_ghost_card(self):
+        """Mouse desligado longe do cabo: dongle responde 0x03=offline e o cache antigo 40% nunca aparece."""
+        dkey = ajazz.device_key(dongle()[0].path)
+        with fake({dkey: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_FALSE], mouse_1k.CMD_BATTERY: [STALE_DONGLE_40]}}):
+            self.assertEqual(ajazz.read_devices(dongle()), [])
+        self.assertEqual(FakeHandle.sent, [(0xFF02, REAL_ONLINE_REQUEST)])
+
+    def test_four_state_transition_matrix_keeps_single_stable_card_id(self):
+        """Matriz completa: sem fio -> cabo+chave ON -> cabo+chave OFF -> sem fio de novo: sempre 1 cartão, mesmo id."""
+        from app.services.battery.service import DeviceTracker
+        wired = [info(0xFF01, 5, "7&2c3b84ca&0", 4, pid=0xFA7B, inp=17),
+                 info(0xFF02, 7, "7&2c3b84ca&0", 6, pid=0xFA7B, feature=17)]
+        dkey = ajazz.device_key(dongle()[0].path)
+        wkey = ajazz.device_key(wired[0].path)
+        expected_id = f"ajazz:{dkey}"
+        tracker = DeviceTracker()
+
+        # 1) Dongle sozinho, sem fio
+        with fake({dkey: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_TRUE], mouse_1k.CMD_BATTERY: [REAL_REPLY]}}):
+            s1 = tracker.update(ajazz.read_devices(dongle()), present=mouse_1k.present_ids(dongle()))
+        self.assertEqual([(d.id, d.percent, d.charging) for d in s1], [(expected_id, 45.0, False)])
+
+        # 2) Plugou o cabo com chave ON (dongle offline com cache antigo 40%)
+        both = dongle() + wired
+        with fake({dkey: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_FALSE], mouse_1k.CMD_BATTERY: [STALE_DONGLE_40]},
+                   wkey: {mouse_1k.CMD_BATTERY: [WIRED_REPLY]}}):
+            s2 = tracker.update(ajazz.read_devices(both), present=mouse_1k.present_ids(both))
+        self.assertEqual([(d.id, d.percent, d.charging) for d in s2], [(expected_id, 95.0, True)])
+
+        # 3) Desligou a chave no cabo (dongle continua offline, cabo continua 95% carregando)
+        with fake({dkey: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_FALSE]},
+                   wkey: {mouse_1k.CMD_BATTERY: [WIRED_REPLY]}}):
+            s3 = tracker.update(ajazz.read_devices(both), present=mouse_1k.present_ids(both))
+        self.assertEqual([(d.id, d.percent, d.charging) for d in s3], [(expected_id, 95.0, True)])
+
+        # 4) Tirou o cabo e ligou sem fio (95%, descarregando)
+        wireless_95 = bytes.fromhex("0904000000025f000000000000000000e7")
+        with fake({dkey: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_TRUE], mouse_1k.CMD_BATTERY: [wireless_95]}}):
+            s4 = tracker.update(ajazz.read_devices(dongle()), present=mouse_1k.present_ids(dongle()))
+        self.assertEqual([(d.id, d.percent, d.charging) for d in s4], [(expected_id, 95.0, False)])
+
+    def test_distinct_online_dongle_and_wired_mouse_stay_two_cards(self):
+        """Dois mouses AJAZZ de verdade: um ativo no dongle (0x03=online) e outro no cabo -> 2 cartões."""
+        wired = [info(0xFF01, 5, "7&other&0", 4, pid=0xFA7B, inp=17),
+                 info(0xFF02, 7, "7&other&0", 6, pid=0xFA7B, feature=17)]
+        dkey = ajazz.device_key(dongle()[0].path)
+        wkey = ajazz.device_key(wired[0].path)
+        with fake({
+            dkey: {mouse_1k.CMD_ONLINE: [REAL_ONLINE_TRUE], mouse_1k.CMD_BATTERY: [REAL_REPLY]},
+            wkey: {mouse_1k.CMD_BATTERY: [WIRED_REPLY]},
+        }):
+            out = ajazz.read_devices(dongle() + wired)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(sorted((d.percent, d.charging) for d in out), [(45.0, False), (95.0, True)])
 
 
 if __name__ == "__main__":
