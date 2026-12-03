@@ -910,10 +910,17 @@ class TestCitiesCardNoJitter(TestAddCityNoStrayWindow):
             time.sleep(0.004)
 
     def _heights(self, page, sec):
+        """Alturas do cartão por `sec` segundos e, se ainda houver animação (PC lento), até ela terminar."""
+        from app.hub.components.fold import Fold
+
+        def busy():
+            return page.city_list.is_animating() or any(f.is_animating() for f in page.findChildren(Fold))
+
         card = page.city_list.parentWidget()
         out = [card.height()]
         end = time.time() + sec
-        while time.time() < end:
+        limit = end + 8.0
+        while time.time() < end or (busy() and time.time() < limit):
             QCoreApplication.processEvents()
             out.append(card.height())
             time.sleep(0.004)

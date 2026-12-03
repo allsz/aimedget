@@ -160,3 +160,14 @@ except ModuleNotFoundError:
 if _hub_theme is not None:
     _hub_theme.real_get_windows_system_theme = _hub_theme.get_windows_system_theme
     _hub_theme.get_windows_system_theme = lambda: "dark"
+
+# Os cliques do usuário no PC nunca chegam aos testes: o mixer some quando o mouse é apertado fora dele (lido do estado
+# global do Windows), e clicar em qualquer lugar durante a suíte na tela escondia o mixer no meio de um teste. Os testes
+# do clique fora trocam `_buttons_down` com mock.patch.
+try:
+    from app.widgets.volume_mixer import mixer_flyout as _mixer_flyout
+except ModuleNotFoundError:
+    _mixer_flyout = None
+
+if _mixer_flyout is not None:
+    _mixer_flyout.VolumeMixerFlyout._buttons_down = lambda self: False
