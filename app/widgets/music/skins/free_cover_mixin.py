@@ -11,7 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 
 from app.core.motion_curves import clamp, lerp
-from app.core.typography import get_ui_font
+from app.core.typography import get_ui_font, set_text_opacity
 from app.core.widget_animator import animations_enabled
 from app.widgets.music.skins.free_layout import Layout, Placed, cover_layout
 from app.widgets.music.skins.idle_backdrop import current_idle_hub, idle_backdrop_palette
@@ -157,7 +157,7 @@ class FreeCoverMixin:
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, spacing)
         f = r.h / target.h if target.h > 0 else 1.0   # entre faixas o texto cresce/encolhe junto com a peça
         painter.save()
-        painter.setOpacity(alpha * r.a)
+        set_text_opacity(painter, alpha * r.a)
         painter.setFont(font)
         painter.setPen(color)
         painter.translate(r.x, r.y + dy)

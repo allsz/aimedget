@@ -6,7 +6,7 @@ from PySide6.QtGui import QPainter, QPainterPath, QColor, QPen, QFont, QFontMetr
 from PySide6.QtSvg import QSvgRenderer
 
 from app.core.paths import get_vinyl_asset, get_provider_icon_path
-from app.core.typography import get_ui_font
+from app.core.typography import get_ui_font, set_text_opacity
 from app.core.colorimetry import (
     lerp_palette,
     palettes_are_close,
@@ -659,7 +659,7 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
             if not r.visible:
                 continue
             painter.save()
-            painter.setOpacity(painter.opacity() * r.a)
+            set_text_opacity(painter, painter.opacity() * r.a)
             painter.setFont(font_time)
             painter.setPen(time_col)
             x = r.x if key == "time_l" else r.x - r.w
@@ -719,7 +719,7 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
             font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, spacing)
         f = r.h / target.h if target.h > 0 else 1.0   # entre faixas o texto cresce/encolhe junto com a peça
         painter.save()
-        painter.setOpacity(alpha * r.a)
+        set_text_opacity(painter, alpha * r.a)
         painter.setFont(font)
         painter.setPen(color)
         painter.translate(r.x, r.y + dy)
