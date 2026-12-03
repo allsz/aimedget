@@ -173,11 +173,11 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
     # --- Cor do anel ---
 
     def set_follow_accent(self, enabled: bool):
-        """Anel na cor de destaque do app (ligado) ou no verde padrão: dissolve para a cor nova, sem corte."""
+        """Anel na cor de destaque do app (ligado) ou no verde padrão: onda diagonal (380 ms), sem apagar o cartão."""
         enabled = bool(enabled)
         if enabled == bool(config_manager.get_battery("follow_accent", False)):
             return
-        self.skin.begin_skin_crossfade()
+        self.skin.begin_accent_transition()
         config_manager.set_battery("follow_accent", enabled)
         self.skin.update()
         self.ring_color_changed.emit()
