@@ -64,6 +64,16 @@ def test_hysteresis_keeps_side_near_the_tie():
     assert contrast.pick_ink(0.9, light, dark, current="light", hysteresis=1.12) == "dark"
 
 
+def test_tie_moves_the_balance_and_keeps_the_default():
+    light, dark = contrast.luminance_of(LIGHT_INK), contrast.luminance_of(DARK_INK)
+    assert contrast.pick_ink(0.40, light, dark) == "dark"                # sem `tie`: a conta de sempre (Hub, OSD)
+    assert contrast.pick_ink(0.40, light, dark, tie=0.50) == "light"
+    assert contrast.pick_ink(0.51, light, dark, tie=0.50) == "dark"
+    # A histerese continua valendo em volta do novo empate
+    assert contrast.pick_ink(0.51, light, dark, current="light", hysteresis=1.12, tie=0.50) == "light"
+    assert contrast.pick_ink(0.49, light, dark, current="dark", hysteresis=1.12, tie=0.50) == "dark"
+
+
 def test_contrast_ratio_matches_wcag():
     assert contrast.contrast_ratio("#FFFFFF", "#000000") == pytest.approx(21.0)
     assert contrast.contrast_ratio(QColor("#777777"), "#777777") == pytest.approx(1.0)
@@ -87,6 +97,78 @@ def test_grip_follows_the_widget_background():
     assert _sample(_Surface("#F2F2F2")) == DARK_INK
     assert _sample(_Surface("#101114")) == LIGHT_INK
     assert _sample(_Surface("#3A2A6B")) == LIGHT_INK
+
+
+def test_mid_tones_get_white_with_a_shade():
+    """Roxo do Exclusivo e cinza do "Nublado" (Meia-Noite, Horas do céu): o grafite se confundia com o fundo."""
+    for bg in ("#B78AF0", "#B0B3B8", "#A0A6AE"):
+        w = _Surface(bg)
+        assert _sample(w) == LIGHT_INK, bg
+        assert 0.3 < w.ink.shade() <= 1.0, bg
+    for bg in ("#101114", "#3A2A6B"):       # fundo escuro: branco puro, sem sombra
+        w = _Surface(bg)
+        _sample(w)
+        assert w.ink.shade() == 0.0, bg
+    for bg in ("#F4EEDF", "#E8C7D0", "#FFFFFF"):   # claro de verdade: grafite, sem sombra
+        w = _Surface(bg)
+        assert _sample(w) == DARK_INK, bg
+        assert w.ink.shade() == 0.0, bg
+
+
+def test_cloudy_sky_hours_is_white_all_day():
+    from app.widgets.weather import card_painter as cp, conditions as cond
+    from app.widgets.weather.card_state import CardState, DayView
+
+    class _Card(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.resize(int(cp.CARD_W), int(cp.CARD_H))
+            self.state = CardState(skin_id="midnight", midnight_theme="sky_hours", animated=False)
+            self.ink = GripInk(self)
+
+        def paintEvent(self, event):
+            p = QPainter(self)
+            cp.paint_card(p, QRectF(self.rect()), self.state, 1.0)
+            m = cp.RADIUS * 0.54
+            paint_resize_grip(p, self.ink, self.width() - m, self.height() - m)
+            p.end()
+
+    w = _Card()
+    with mock.patch.object(resize_grip, "animations_enabled", return_value=False):
+        for condition, hours, expected in ((cond.CLOUDY, range(24), "light"), (cond.SUNNY, (12,), "dark"),
+                                           (cond.CLOUDY, (12,), "light")):   # voltando do grafite, sem prender nele
+            for hour in hours:
+                day = DayView(f"{hour:02d}h", f"{hour:02d}h", condition, 20, 22, 18)
+                w.state.set_days("X", [day] * 5, {condition: condition}, 0.0, False)
+                w.grab()
+                assert w.ink.refresh() == expected, (condition, hour)
+
+
+def test_shade_change_animates_and_ends_clean():
+    w = _Surface("#101114")
+    with mock.patch.object(resize_grip, "animations_enabled", return_value=True):
+        _sample(w)
+        w.bg = QColor("#B78AF0")
+        w.ink.refresh()
+        assert w.ink.side == "light"
+        assert w.ink._anim.state() == w.ink._anim.State.Running   # a sombra entra aos poucos
+        assert w.ink.shade() == 0.0
+        assert w.ink.color() == LIGHT_INK                          # a tinta não passa por outra cor
+        w.ink._on_mix(0.5)
+        half = w.ink.shade()
+        w.ink._anim.setCurrentTime(w.ink._anim.duration())
+        assert 0.0 < half < w.ink.shade()
+        assert w.ink._mix == 1.0
+
+
+def test_shade_change_without_animations_is_instant():
+    w = _Surface("#101114")
+    with mock.patch.object(resize_grip, "animations_enabled", return_value=False):
+        _sample(w)
+        w.bg = QColor("#B78AF0")
+        w.ink.refresh()
+        assert w.ink._anim.state() != w.ink._anim.State.Running
+        assert w.ink.shade() > 0.3
 
 
 def test_grip_is_not_painted_into_its_own_sample():

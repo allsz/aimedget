@@ -46,6 +46,11 @@ que estiverem secas.
   dois visuais tem figurinhas, "Encolhe e salta" (elas se recolhem, depois saem da borda), senão só a mola de morph
   (`app/widgets/volume_mixer/skin_transition.py`, protótipo `mockups/skin-switch-transition.html`). A janela guarda a folga
   da arte antiga até o fim; o card desliza ao lugar novo (a âncora depende da arte).
+- **Troca de skin do Music ("Mola" = Carry over):** 420 ms, protótipo `mockups/music-skin-transition.html` (estilo 01),
+  código em `app/widgets/music/skins/carry_over.py`. Capa, título, artista, play e barra voam (SLIDE) e o cartão muda de
+  tamanho junto (MORPH). Skin nova: todo desenho passa por `_draws(peça)` e `carry_cover()` diz onde está a capa.
+  Os outros efeitos (`app/core/skin_switch.py`) valem para todos os widgets, inclusive fixados no desktop, e nunca
+  deixam o cartão transparente: o antigo só some depois que o novo o cobre.
 - **Formato livre do Music (Vinil, Capa Completa, Ecos):** largura e altura do desenho são livres (canto do widget,
   "Igualar tamanho" da ancoragem via `match_card_size`); a escala é só o tamanho do texto. Cada skin troca de FAIXA
   pelo formato (`app/widgets/music/skins/free_layout.py`); na troca, `LayoutMotion` desliza as peças (SLIDE) e some/
@@ -56,7 +61,7 @@ que estiverem secas.
 - **Tamanho por skin do Music:** cada skin lembra o seu (`SHAPE_KEY`: `card_shape_vinyl`/`_fullcover`/`_ripple`/
   `_stacked`; o antigo `card_shape` só vale até a skin gravar o dela). Num grupo que igualou o tamanho, o lado do
   grupo (`group_side`) vence em qualquer skin enquanto agrupado, sem gravar no tamanho lembrado; o canto do widget
-  apaga esse lado. Trocar de skin na tela = "Live settle": a nova nasce do tamanho da antiga (o efeito de "Troca de
+  apaga esse lado. Trocar de skin na tela (efeitos que não o Mola) = "Live settle": a nova nasce do tamanho da antiga (o efeito de "Troca de
   skin" nunca estica foto) e, no fim do efeito, vai ao dela com `animate_shape_to` (`swap_skin_windows(after=...)`).
   "Tamanho padrão" (menu Skins) só aparece com tamanho diferente do de sempre. Protótipo
   `mockups/skin-size-memory-switch.html`.

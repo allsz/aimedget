@@ -362,27 +362,36 @@ class SlideFadeAnimator(QObject):
 SKIN_SWAP_MS = 150
 
 
-def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], None] | None = None) -> bool:
+def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], None] | None = None,
+                      carry: Callable[[], object] | None = None) -> bool:
     """
     Troca com o efeito escolhido no Hub (app/core/skin_switch.py): fotografa as duas skins, mostra a nova invisível,
     fecha a antiga e deixa uma janela por cima animar as fotos; no fim a nova aparece de verdade. False = usar o
-    dissolver de antes (efeito "fade", ou widget fixado na área de trabalho: a janela por cima ficaria acima dos apps).
+    dissolver de antes (efeito "fade"). Fixado na área de trabalho, a janela do efeito fica no nível do desktop.
+    `carry`: monta o "Carry over" do Music (usado no efeito "morph"); None dele = o morph comum.
     """
     from app.core import skin_switch
 
     effect = skin_switch.current_effect()
     pinned = getattr(old_skin, "desktop_mode_target", None)
-    if effect == "fade" or (callable(pinned) and pinned()):
+    if effect == "fade":
         return False
+    pinned = bool(callable(pinned) and pinned())
     running = getattr(old_skin, "_skin_switch_overlay", None)
     if running is not None:
         try:
             running.finish()        # troca seguida de outra: a anterior assenta antes de fotografar
         except RuntimeError:
             pass
+    scene = None
+    if carry is not None and effect == "morph":
+        try:
+            scene = carry()
+        except Exception:
+            scene = None        # sem as peças, o morph comum
     try:
-        old_layer = skin_switch.window_layer(old_skin)
-        new_layer = skin_switch.window_layer(new_skin)
+        old_layer = scene.old_layer if scene is not None else skin_switch.window_layer(old_skin)
+        new_layer = scene.new_layer if scene is not None else skin_switch.window_layer(new_skin)
         card_tl = old_skin.mapToGlobal(skin_switch.window_card_rect(old_skin).topLeft().toPoint())
     except Exception:
         return False
@@ -398,8 +407,8 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], 
             new_skin._skin_switch_overlay = None
         except RuntimeError:
             return
-        if after is not None:
-            after()
+        if after is not None and scene is None:
+            after()             # o "Carry over" já levou o tamanho e a posição junto
 
     def _close_old():
         try:
@@ -408,7 +417,7 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], 
         except RuntimeError:
             pass
 
-    overlay = skin_switch.SkinSwitchOverlay(effect, old_layer, new_layer, card_tl, _done)
+    overlay = skin_switch.SkinSwitchOverlay(effect, old_layer, new_layer, card_tl, _done, pinned=pinned, scene=scene)
     new_skin._skin_switch_overlay = overlay
     # A antiga só fecha com o efeito JÁ NA TELA. Fechando antes, o primeiro quadro da janela do efeito chegava um
     # quadro do DWM depois e o que estava atrás do widget aparecia por 1-2 quadros (a piscada; medida com
@@ -418,7 +427,7 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], 
 
 
 def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: bool, duration_ms: int = SKIN_SWAP_MS,
-                      after: Callable[[], None] | None = None):
+                      after: Callable[[], None] | None = None, carry: Callable[[], object] | None = None):
     """
     Troca uma janela de skin antiga por uma nova sem piscar e sem ativar o Hub no fundo.
 
@@ -426,8 +435,7 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
     próxima janela do processo (o Hub) quando a skin antiga fecha. Com animações ligadas,
     faz um crossfade rápido (~150 ms) entre a antiga e a nova.
 
-    `after` roda quando a skin nova já é a janela de verdade na tela (fim do efeito; no dissolver e sem animação,
-    logo): o Music leva a skin nova do tamanho da antiga ao dela daí, ao vivo.
+    `after` roda quando a skin nova já é a janela de verdade na tela (fim do efeito; sem animação, logo): o Music leva a skin nova do tamanho da antiga ao dela daí, ao vivo.
     """
     if not was_visible:
         if old_skin is not None:
@@ -451,7 +459,7 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
             after()
         return
 
-    if _swap_with_effect(old_skin, new_skin, after):
+    if _swap_with_effect(old_skin, new_skin, after, carry):
         return
 
     old_skin.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -489,6 +497,9 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
             old_skin.deleteLater()
         except RuntimeError:
             pass
+        # Só agora o tamanho anda: antes, a nova encolhia com a antiga inteira por baixo, que sumia de uma vez
+        if after is not None:
+            after()
 
     anim.valueChanged.connect(_on_step)
     anim.finished.connect(_on_done)
@@ -497,5 +508,3 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
         prev_anim.stop()
     new_skin._skin_swap_anim = anim
     anim.start()
-    if after is not None:
-        after()             # a nova já está na tela (dissolvendo): o tamanho anda junto

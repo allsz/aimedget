@@ -669,6 +669,11 @@ class SkinSwitchSettle(FreeShapeBase):
         self.ctrl.set_skin("vinyl")
         new = self.ctrl.skin
         self.assertIsNot(new, old)
+        self.assertFalse(new.is_shape_animating())                  # primeiro a antiga some, depois o tamanho anda
+        end = time.perf_counter() + 5.0
+        while not new.is_shape_animating() and time.perf_counter() < end:
+            _app.processEvents()
+            time.sleep(0.002)
         self.assertTrue(new.is_shape_animating())
         sizes = self._settle(new)
         self.assertEqual(new.card_shape(), (1300.0, 700.0))
@@ -679,7 +684,7 @@ class SkinSwitchSettle(FreeShapeBase):
         self.assertEqual(config_manager.get_music_card_shape("card_shape_vinyl"), (1300.0, 700.0))
 
     def test_effect_sees_two_equal_cards_and_the_size_moves_after_it(self):
-        config_manager.set_skin_switch_effect("morph")
+        config_manager.set_skin_switch_effect("press")
         self.ctrl.set_skin("vinyl")
         new = self.ctrl.skin
         overlay = new._skin_switch_overlay

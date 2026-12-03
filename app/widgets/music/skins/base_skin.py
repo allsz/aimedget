@@ -132,6 +132,61 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     def _update_orbs(self):
         super().update()
 
+    # --- Peças da troca de skin "Carry over" (carry_over.py) ---
+    # Com `_carry_part` a skin pinta só uma peça: "bg", "back", "shade", "front", "title", "artist", "play" ou "bar".
+    # `_carry_cover`: a capa está voando por fora, então nenhuma peça a pinta.
+
+    _carry_part: str | None = None
+    _carry_cover: bool = False
+    _carry_live: bool = False
+
+    def _draws(self, part: str) -> bool:
+        return self._carry_part is None or self._carry_part == part
+
+    def _sheet_radius(self, radius: float) -> float:
+        """Fundo e vinheta sozinhos são pintados até os cantos: quem recorta é o cartão da troca, com outro raio."""
+        return 0.0 if self._carry_part in ("bg", "shade") else radius
+
+    def carry_ready(self) -> bool:
+        """Parada o bastante para as peças voarem (sem troca de faixa, onda da capa ou arraste no meio)."""
+        motion = getattr(self, "_motion", None)
+        return not (self._is_resizing or getattr(self, "_idle_trans_active", False)
+                    or (motion is not None and motion.busy))
+
+    def carry_cover(self):
+        """(retângulo no desenho, raio, ângulo em graus, âncora vertical do recorte) da capa."""
+        raise NotImplementedError
+
+    def skip_entrance(self):
+        """Recém-montada numa troca de skin: já nasce com as cores da capa, sem transição própria."""
+        self.current_palette = self.target_palette
+
+    def carry_freeze(self):
+        """Invisível por baixo da troca: para o relógio e a pintura (o formato anda sem refazer o fundo)."""
+        self._carry_live = True
+        self._carry_t0 = time.perf_counter()
+        timer = getattr(self, "timer", None)
+        if timer is not None:
+            timer.stop()
+        self.setUpdatesEnabled(False)
+
+    def carry_thaw(self):
+        if not self._carry_live:
+            return
+        self._carry_live = False
+        now = time.perf_counter()
+        self._carry_resumed(now - self._carry_t0)
+        if hasattr(self, "last_tick"):
+            self.last_tick = now
+        self.setUpdatesEnabled(True)
+        timer = getattr(self, "timer", None)
+        if timer is not None and self.isVisible():
+            timer.start()
+        self.repaint()      # o quadro certo já está pronto quando a janela reaparece
+
+    def _carry_resumed(self, paused_s: float):
+        """Skins com animação marcada por hora de início a empurram pelo tempo parado."""
+
     def _uses_idle_backdrop(self) -> bool:
         """True quando a skin usa o fundo ocioso reativo ao tema do app (sem capa de álbum)."""
         return self.USES_APP_IDLE_BACKDROP and (self.album_pixmap is None or self.album_pixmap.isNull())
@@ -884,7 +939,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self.update()
 
     def is_shape_animating(self) -> bool:
-        return self._shape_anim is not None and self._shape_anim.is_active()
+        return self._carry_live or (self._shape_anim is not None and self._shape_anim.is_active())
 
     def animate_shape_to(self, w: float, h: float, save: bool = True):
         """Leva o formato até (w, h) com a mola de tamanho. Sem animações do Windows ou oculto, vale na hora."""
@@ -1044,7 +1099,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         A cor vem do que está pintado embaixo dele (capa, gradiente, tema pastel): ver `GripInk`.
         Oculto quando não em hover ou não em redimensionamento ativo.
         """
-        if not self._hovered and not self._is_resizing or self._grip_held:
+        if self._carry_part is not None or not self._hovered and not self._is_resizing or self._grip_held:
             return
 
         painter.save()
@@ -1213,7 +1268,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         anim = getattr(self, "_scale_animator", None)
         if anim is not None and anim.is_active():   # oculto não anima: assenta no tamanho final
             anim.finish()
-        if self.is_shape_animating():
+        if self._shape_anim is not None and self._shape_anim.is_active():
             self._shape_anim.finish()
         self._desktop_pin_hidden()
         super().hideEvent(event)

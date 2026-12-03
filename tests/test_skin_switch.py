@@ -127,15 +127,68 @@ def test_window_swap_without_animations_is_instant(_app_and_config):
     new.close()
 
 
-def test_pinned_widget_keeps_the_plain_fade(_app_and_config):
-    """Fixado na área de trabalho, uma janela por cima ficaria acima dos apps: usa o dissolver de sempre."""
+def test_pinned_widget_plays_the_chosen_effect_without_topping_the_apps(_app_and_config):
+    """Fixado na área de trabalho, o efeito escolhido também toca; a janela dele não é "sempre no topo"."""
+    from PySide6.QtCore import Qt
     _app_and_config["e"] = "flip"
     old, new = _Card("#ff0000", 200, 120), _Card("#0000ff", 240, 140)
     old.desktop_mode_target = lambda: True
     old.show()
     with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
         widget_animator.swap_skin_windows(old, new, True)
-    assert getattr(new, "_skin_switch_overlay", None) is None
+    overlay = new._skin_switch_overlay
+    assert overlay.effect == "flip" and overlay.pinned
+    assert not overlay.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    overlay.finish()
+    assert new.windowOpacity() == 1.0 and not old.isVisible()
+    new.close()
+
+
+@pytest.mark.native
+def test_pinned_effect_window_sits_on_the_desktop_layer(_app_and_config):
+    from app.core import desktop_layer
+    _app_and_config["e"] = "flip"
+    old, new = _Card("#ff0000", 200, 120), _Card("#0000ff", 240, 140)
+    old.desktop_mode_target = lambda: True
+    old.move(100, 100)
+    new.move(100, 100)
+    old.show()
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
+        widget_animator.swap_skin_windows(old, new, True)
+    overlay = new._skin_switch_overlay
+    end = time.perf_counter() + 0.25
+    while time.perf_counter() < end:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    hwnd = int(overlay.winId())
+    assert not desktop_layer._user32.GetWindowLongW(hwnd, desktop_layer.GWL_EXSTYLE) & desktop_layer.WS_EX_TOPMOST
+    assert desktop_layer.owner_of(hwnd) == desktop_layer.desktop_host()
+    from shiboken6 import isValid
+    assert not isValid(old) or not old.isVisible()   # o efeito chegou à tela e a antiga fechou
+    overlay.finish()
+    new.close()
+
+
+@pytest.mark.parametrize("effect", [e for e in ss.EFFECTS if e != "flip"])
+def test_the_card_never_turns_see_through(effect):
+    """Os dois cartões meio-transparentes ao mesmo tempo deixavam o desktop aparecer (no Subir, 46%)."""
+    for i in range(101):
+        alpha = _frame(effect, i / 100, _layer("#ff0000", 240, 140), _layer("#0000ff", 240, 140)).pixelColor(160, 110)
+        assert alpha.alphaF() > 0.97, f"{effect} em t={i / 100}"
+
+
+def test_plain_fade_only_resizes_after_the_old_card_is_gone(_app_and_config):
+    _app_and_config["e"] = "fade"
+    old, new = _Card("#ff0000", 200, 120), _Card("#0000ff", 200, 120)
+    old.show()
+    seen = []
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
+        widget_animator.swap_skin_windows(old, new, True, after=lambda: seen.append(old.isVisible()))
+    assert seen == []
+    anim = new._skin_swap_anim
+    anim.setCurrentTime(anim.duration())
+    QApplication.processEvents()
+    assert seen == [False]
     new.close()
 
 

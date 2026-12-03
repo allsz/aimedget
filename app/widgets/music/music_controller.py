@@ -91,6 +91,12 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         last_state = None
 
         if old_skin is not None:
+            running = getattr(old_skin, "_skin_switch_overlay", None)
+            if running is not None:      # troca no meio de outra: a anterior assenta antes de medir a antiga
+                try:
+                    running.finish()
+                except RuntimeError:
+                    pass
             old_pos = old_skin.card_origin()   # posição do CARTÃO: a skin nova pode ter margem diferente
             was_visible = self._is_shown()
             if was_visible:
@@ -145,6 +151,8 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
 
         if last_state is not None:
             self.skin.on_media_updated(*last_state)
+            if was_visible:
+                self.skin.skip_entrance()
 
         # Cada skin lembra o seu tamanho. Na tela, a nova nasce do tamanho da antiga (o efeito de troca vê dois
         # cartões iguais, nada é esticado) e depois vai ao dela re-arranjando ao vivo, como no canto do widget.
@@ -182,7 +190,21 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
             except RuntimeError:
                 pass
 
-        swap_skin_windows(old_skin, self.skin, was_visible, after=_settle)
+        carry = None
+        if settle_to is not None:
+            def carry(old=old_skin, skin=self.skin, target=settle_to, area=old_area):
+                """Efeito "Mola": as peças voam e o tamanho anda junto (carry_over.py)."""
+                from app.core.anchor_manager import anchor_manager
+                from app.widgets.music.skins import carry_over
+                final = skin.screen_fit_shape(*target)
+                s = float(skin.scale) or 1.0
+
+                def begin():
+                    anchor_manager().keep_on_screen(skin, area=area, target_size=(final[0] * s, final[1] * s))
+
+                return carry_over.build(old, skin, final, begin, lambda: skin.schedule_screen_fit(area=area))
+
+        swap_skin_windows(old_skin, self.skin, was_visible, after=_settle, carry=carry)
 
         self.skin_changed.emit(skin_name)
 

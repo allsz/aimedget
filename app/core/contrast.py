@@ -41,13 +41,19 @@ def contrast_ratio(a, b) -> float:
 
 
 def pick_ink(background: float, light: float, dark: float, current: str | None = None,
-             hysteresis: float = 1.0) -> str:
+             hysteresis: float = 1.0, tie: float | None = None) -> str:
     """'light' ou 'dark': a tinta (pelas luminâncias) com mais contraste sobre o fundo `background`.
 
     `current` + `hysteresis` (> 1) evitam a troca de lado por pouco: a outra tinta só vence se contrastar
-    `hysteresis` vezes mais. Útil quando o fundo é vivo (capa de álbum, céu animado) e passa perto do empate."""
+    `hysteresis` vezes mais. Útil quando o fundo é vivo (capa de álbum, céu animado) e passa perto do empate.
+
+    `tie`: luminância do fundo em que as duas empatam, no lugar do empate da fórmula (~0,18 a 0,22). A razão da WCAG
+    favorece demais a tinta escura nos tons médios (cinza de nuvem, roxo vivo); quem desenha algo pequeno ali pode
+    levar o empate mais para o claro, e o resto da conta (histerese) continua a mesma."""
     c_light = contrast_between(background, light)
     c_dark = contrast_between(background, dark)
+    if tie is not None:
+        c_light *= contrast_between(tie, dark) / contrast_between(tie, light)
     if current == "light":
         return "dark" if c_dark > c_light * hysteresis else "light"
     if current == "dark":
