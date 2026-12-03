@@ -184,6 +184,8 @@ class _PeerSession:
         self.percent: Optional[float] = None
         self.charging = False
         self.buf = bytearray()
+        self.last_rx_at: float = time.monotonic()
+        self.last_req_at: float = 0.0
 
 
 # --- Registro do serviço ativo (para BatteryService.read_all_sources) ---
@@ -313,12 +315,58 @@ class KdeConnectService(QObject):
         self._connecting.clear()
         self._refresh_outputs(emit_battery=True)
 
-    def broadcast_if_needed(self):
-        """Só anuncia em UDP quando falta algum celular pareado se conectar (ou nenhum foi pareado ainda).
-        Evita que o KDE Connect Android abra uma nova conexão TCP a cada 10 s enquanto já está conectado."""
+    def _send_battery_request(self, sess: _PeerSession) -> bool:
+        """Envia `kdeconnect.battery.request` em uma sessão criptografada ativa."""
+        if not self._running or not sess.encrypted:
+            return False
+        try:
+            sess.sock.write(build_battery_request_packet())
+            sess.sock.flush()
+            sess.last_req_at = time.monotonic()
+            return True
+        except RuntimeError:
+            return False
+
+    def request_battery_all(self):
+        """Pede leitura imediata de bateria a todos os celulares pareados conectados (e anuncia se algum está ausente)."""
         if not self._running:
             return
         paired = self._get_paired()
+        missing = False
+        for did in paired:
+            sess = self._sessions.get(did)
+            if sess is not None and sess.encrypted:
+                self._send_battery_request(sess)
+            else:
+                missing = True
+        if missing or not paired:
+            self.broadcast_now()
+
+    def broadcast_if_needed(self):
+        """Mantém sessões vivas e só anuncia em UDP quando falta algum celular pareado se conectar.
+        - Se um celular pareado conectou mas ainda está sem carga (`percent is None`), repete `battery.request` a cada 10 s.
+        - Se não recebe nenhum pacote há >= 60 s, envia `battery.request` como sonda leve; após >= 90 s sem resposta
+          à sonda, encerra o socket zumbi (meio-aberto no Windows) e anuncia em UDP para reconectar."""
+        if not self._running:
+            return
+        paired = self._get_paired()
+        now = time.monotonic()
+        stale: list[_PeerSession] = []
+        for did in paired:
+            sess = self._sessions.get(did)
+            if sess is None or not sess.encrypted:
+                continue
+            last_rx = getattr(sess, "last_rx_at", now)
+            last_req = getattr(sess, "last_req_at", 0.0)
+            if last_req > last_rx and (now - last_rx) >= 90.0:
+                stale.append(sess)
+            elif sess.percent is None:
+                self._send_battery_request(sess)
+            elif (now - last_rx) >= 60.0 and (now - last_req) >= 60.0:
+                self._send_battery_request(sess)
+        for sess in stale:
+            log.debug("kdeconnect: sessão zumbi %s sem resposta há >90 s; reconectando", sess.device_id[:8])
+            self._close_session(sess, notify=True)
         if paired and all(did in self._sessions and self._sessions[did].encrypted for did in paired):
             return
         self.broadcast_now()
@@ -427,6 +475,7 @@ class KdeConnectService(QObject):
                 sess.percent = old.percent
                 sess.charging = old.charging
             self._close_session(old, notify=False)
+        sess.last_rx_at = time.monotonic()
         self._sessions[sess.device_id] = sess
 
         if sess.device_id in paired:
@@ -444,11 +493,7 @@ class KdeConnectService(QObject):
         def _send_if_needed(s: _PeerSession = sess):
             if not self._running or s.percent is not None or self._sessions.get(s.device_id) is not s or not s.encrypted:
                 return
-            try:
-                s.sock.write(build_battery_request_packet())
-                s.sock.flush()
-            except RuntimeError:
-                pass
+            self._send_battery_request(s)
 
         _send_if_needed()
         QTimer.singleShot(600, self, _send_if_needed)
@@ -458,6 +503,7 @@ class KdeConnectService(QObject):
         chunk = bytes(sess.sock.readAll())
         if not chunk:
             return
+        sess.last_rx_at = time.monotonic()
         sess.buf.extend(chunk)
         while b"\n" in sess.buf:
             idx = sess.buf.index(b"\n")

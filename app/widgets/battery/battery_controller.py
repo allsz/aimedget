@@ -78,7 +78,7 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
         self.skin.configure_requested.connect(self.configure_requested.emit)
         self.skin.option_requested.connect(self._on_option_requested)
         self.skin.size_committed.connect(self._on_size_committed)
-        self.skin.refresh_requested.connect(self.service.refresh)
+        self.skin.refresh_requested.connect(self._on_refresh_requested)
         # Dispositivo ligado/desligado ou PC acordou: lê na hora (com rajada), sem esperar o intervalo
         self._sys_filter = SystemEventFilter(self.service.notify_change)
         self._sys_filter_installed = False
@@ -92,6 +92,11 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
     def _on_phone_battery_changed(self):
         if self.service.is_running():
             self.service.refresh()
+
+    def _on_refresh_requested(self):
+        if self.is_phone_battery_enabled():
+            self.phone_service.request_battery_all()
+        self.service.refresh()
 
     def is_phone_battery_enabled(self) -> bool:
         return bool(config_manager.get_battery("phone_enabled", False))
