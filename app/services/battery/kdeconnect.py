@@ -209,11 +209,15 @@ class KdeConnectService(QObject):
 
     def __init__(self, parent=None, storage_dir: Optional[Path] = None,
                  get_paired: Optional[Callable[[], dict]] = None,
-                 set_paired: Optional[Callable[[dict], None]] = None):
+                 set_paired: Optional[Callable[[dict], None]] = None,
+                 get_ignored: Optional[Callable[[], list[str]]] = None,
+                 set_ignored: Optional[Callable[[list[str]], None]] = None):
         super().__init__(parent)
         self._storage_dir = storage_dir or (Path(get_app_data_dir()) / "kdeconnect")
         self._get_paired = get_paired or (lambda: dict(config_manager.get_battery("paired_phones", {}) or {}))
         self._set_paired = set_paired or (lambda d: config_manager.set_battery("paired_phones", dict(d)))
+        self._get_ignored = get_ignored or (lambda: list(config_manager.get_battery("ignored_phones", []) or []))
+        self._set_ignored = set_ignored or (lambda ids: config_manager.set_battery("ignored_phones", sorted(set(ids))))
 
         self._device_id = ""
         self._device_name = socket.gethostname() or "Aimedget PC"
@@ -346,6 +350,8 @@ class KdeConnectService(QObject):
                 continue
             ident = parse_identity_body(pkt["body"])
             if not ident or ident["device_id"] == self._device_id:
+                continue
+            if ident["device_id"] in set(self._get_ignored()):
                 continue
             self._connect_to_peer(ident, sender)
 
@@ -594,10 +600,35 @@ class KdeConnectService(QObject):
                 sess.sock.flush()
         self._refresh_outputs(emit_battery=True)
 
+    def remove_device(self, device_id: str):
+        """Remove o celular do app: despareia (se pareado), fecha a sessão ativa e ignora até nova busca."""
+        paired = self._get_paired()
+        if device_id in paired:
+            paired.pop(device_id, None)
+            self._set_paired(paired)
+        ignored = set(self._get_ignored())
+        ignored.add(device_id)
+        self._set_ignored(sorted(ignored))
+        sess = self._sessions.get(device_id)
+        if sess is not None:
+            sess.pairing_state = "none"
+            sess.percent = None
+            if sess.encrypted:
+                sess.sock.write(build_pair_packet(False))
+                sess.sock.flush()
+            self._close_session(sess, notify=False)
+        self._refresh_outputs(emit_battery=True)
+
+    def clear_ignored(self):
+        """Permite redescobrir celulares removidos quando o usuário clica em '+ Adicionar celular'."""
+        if self._get_ignored():
+            self._set_ignored([])
+
     # --- Consultas de estado ---
 
     def peers(self) -> list[PhonePeer]:
         paired = self._get_paired()
+        ignored = set(self._get_ignored())
         out: list[PhonePeer] = []
         seen: set[str] = set()
         for dev_id, meta in sorted(paired.items(), key=lambda kv: str(kv[1].get("name", "")).casefold()):
@@ -615,7 +646,7 @@ class KdeConnectService(QObject):
                 device_type=sess.device_type if sess else "phone",
             ))
         for dev_id, sess in sorted(self._sessions.items(), key=lambda kv: kv[1].name.casefold()):
-            if dev_id in seen or not sess.encrypted:
+            if dev_id in seen or dev_id in ignored or not sess.encrypted:
                 continue
             out.append(PhonePeer(
                 device_id=dev_id,

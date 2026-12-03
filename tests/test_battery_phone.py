@@ -199,6 +199,9 @@ class _FakePhoneService(KdeConnectService):
         self._fake_peers: list[PhonePeer] = []
         self.started = False
         self.broadcasts = 0
+        self.unpaired_ids: list[str] = []
+        self.removed_ids: list[str] = []
+        self.cleared_ignored = 0
 
     def start(self) -> bool:
         self.started = True
@@ -214,6 +217,23 @@ class _FakePhoneService(KdeConnectService):
 
     def peers(self) -> list[PhonePeer]:
         return list(self._fake_peers)
+
+    def unpair(self, device_id: str):
+        self.unpaired_ids.append(device_id)
+        updated = []
+        for p in self._fake_peers:
+            if p.device_id == device_id:
+                updated.append(PhonePeer(device_id=p.device_id, name=p.name, paired=False, connected=True))
+            else:
+                updated.append(p)
+        self.push_peers(updated)
+
+    def remove_device(self, device_id: str):
+        self.removed_ids.append(device_id)
+        self.push_peers([p for p in self._fake_peers if p.device_id != device_id])
+
+    def clear_ignored(self):
+        self.cleared_ignored += 1
 
     def push_peers(self, peers: list[PhonePeer]):
         self._fake_peers = list(peers)
@@ -491,11 +511,121 @@ class PhoneBatteryCardTests(unittest.TestCase):
             i18n.set_language("en")
             self.assertIn("same network", t("battery_phone_step2").lower())
             self.assertEqual(t("battery_phone_not_found"), "Not found!")
+            self.assertEqual(t("battery_phone_remove"), "Remove")
             i18n.set_language("pt")
             self.assertIn("mesma rede", t("battery_phone_step2").lower())
             self.assertEqual(t("battery_phone_not_found"), "Não encontrei!")
+            self.assertEqual(t("battery_phone_remove"), "Remover")
         finally:
             i18n.set_language(prev)
+
+    def test_remove_device_auto_unpairs_and_ignores_until_cleared(self):
+        _app()
+        paired_store = {"p1": {"name": "Galaxy S21 Ultra 5G", "cert_sha256": "abc"}}
+        ignored_store: list[str] = []
+        with tempfile.TemporaryDirectory() as td:
+            svc = KdeConnectService(
+                storage_dir=Path(td) / "pc",
+                get_paired=lambda: dict(paired_store),
+                set_paired=lambda d: (paired_store.clear(), paired_store.update(d)),
+                get_ignored=lambda: list(ignored_store),
+                set_ignored=lambda ids: (ignored_store.clear(), ignored_store.extend(ids)),
+            )
+            fake_sock = mock.Mock()
+            fake_sock.state.return_value = 0
+            fake_sess = kdeconnect._PeerSession(fake_sock, incoming=False, device_id="p1", name="Galaxy S21 Ultra 5G")
+            fake_sess.encrypted = True
+            svc._sessions["p1"] = fake_sess
+
+            self.assertEqual([p.device_id for p in svc.peers()], ["p1"])
+            svc.remove_device("p1")
+            self.assertNotIn("p1", paired_store)
+            self.assertIn("p1", ignored_store)
+            self.assertEqual(svc.peers(), [])
+
+            svc.clear_ignored()
+            self.assertEqual(ignored_store, [])
+            svc.deleteLater()
+            QCoreApplication.processEvents()
+
+    def test_progressive_row_unpair_trapdoor_and_bin_remove_flow(self):
+        _app()
+        ctrl = _FakeController()
+        card = PhoneBatteryCard(ctrl, THEME_DARK)
+        card.resize(560, 400)
+        card.show()
+        QCoreApplication.processEvents()
+
+        with mock.patch("app.hub.components.fold.animations_enabled", return_value=False), \
+                mock.patch("app.hub.components.expandable_button.animations_enabled", return_value=False), \
+                mock.patch("app.hub.components.phone_battery_card.animations_enabled", return_value=False):
+            card.sw_enabled.setChecked(True)
+            ctrl.phone_service.push_peers([
+                PhonePeer(device_id="p1", name="Galaxy S21 Ultra 5G", paired=True, connected=True, percent=48.0, charging=False)
+            ])
+            row = card._rows["p1"]
+            # Pareado: mostra apenas Unpair (com soft_fill=True e danger=False, igual ao + Adicionar celular); lixeira oculta
+            self.assertTrue(row.btn_unpair.isVisible())
+            self.assertFalse(row.btn_unpair._danger)
+            self.assertTrue(row.btn_unpair._soft_fill)
+            self.assertFalse(row.btn_remove.isVisible())
+            self.assertFalse(row.btn_pair.isVisible())
+
+            # Desparear -> fluxo progressivo revela Parear + Lixeira (01 Minimal Taper)
+            row.btn_unpair.click()
+            self.assertEqual(ctrl.phone_service.unpaired_ids, ["p1"])
+            self.assertFalse(row.btn_unpair.isVisible())
+            self.assertTrue(row.btn_pair.isVisible())
+            self.assertTrue(row.btn_remove.isVisible())
+
+            # Clicar na Lixeira -> remove o celular do app e limpa a linha
+            row.btn_remove.click()
+            self.assertEqual(ctrl.phone_service.removed_ids, ["p1"])
+            self.assertNotIn("p1", card._rows)
+
+            # Abrir QR novamente limpa a lista de ignorados para permitir readicionar
+            overlay = card.open_qr_overlay("android")
+            self.assertGreaterEqual(ctrl.phone_service.cleared_ignored, 1)
+            overlay.close()
+
+        card.close()
+        card.deleteLater()
+        QCoreApplication.processEvents()
+
+    def test_animated_trapdoor_and_orb_drop_fx_complete_cleanly(self):
+        _app()
+        ctrl = _FakeController()
+        card = PhoneBatteryCard(ctrl, THEME_DARK)
+        card.resize(560, 400)
+        card.show()
+        QCoreApplication.processEvents()
+
+        with mock.patch("app.hub.components.fold.animations_enabled", return_value=False), \
+                mock.patch("app.hub.components.expandable_button.animations_enabled", return_value=False), \
+                mock.patch("app.hub.components.phone_battery_card.animations_enabled", return_value=True):
+            card.sw_enabled.setChecked(True)
+            ctrl.phone_service.push_peers([
+                PhonePeer(device_id="p1", name="Galaxy S21 Ultra 5G", paired=True, connected=True, percent=48.0, charging=False)
+            ])
+            QCoreApplication.processEvents()
+            row = card._rows["p1"]
+
+            # 1) Double Trapdoor Hinge -> Staggered Spring Pop
+            row.btn_unpair.click()
+            self.assertTrue(card._fx_overlay.is_running())
+            self.assertTrue(_spin(lambda: not card._fx_overlay.is_running(), timeout_s=2.0))
+            self.assertTrue(row.btn_pair.isVisible())
+            self.assertTrue(row.btn_remove.isVisible())
+
+            # 2) Orb Morph & Drop -> remove_device
+            row.btn_remove.click()
+            self.assertTrue(card._fx_overlay.is_running())
+            self.assertTrue(_spin(lambda: "p1" not in card._rows, timeout_s=3.0))
+            self.assertEqual(ctrl.phone_service.removed_ids, ["p1"])
+
+        card.close()
+        card.deleteLater()
+        QCoreApplication.processEvents()
 
 
 if __name__ == "__main__":

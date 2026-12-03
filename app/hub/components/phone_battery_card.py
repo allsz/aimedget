@@ -24,7 +24,7 @@ import time
 from typing import Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
@@ -41,11 +41,13 @@ from app.core.widget_animator import animations_enabled
 from app.hub.components.chips import chip, chip_row
 from app.hub.components.expandable_button import (
     ExpandableIconButton,
+    draw_bin_icon,
     draw_plus_icon,
     draw_unlink_icon,
 )
 from app.hub.components.fold import Fold
 from app.hub.components.help_badge import HelpBadge
+from app.hub.components.phone_row_fx import PhoneRowFxOverlay, ease_out_back, lerp
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.qr_poster_overlay import ANDROID_STORE_URL, IOS_STORE_URL, QrPosterOverlay
 from app.hub.components.tab_pill import Blend
@@ -94,6 +96,10 @@ class _SearchMorphButton(QAbstractButton):
         self._theme = theme
         self.update()
 
+    def set_pop_progress(self, progress: float):
+        self._pop_progress = max(0.0, min(1.0, float(progress)))
+        self.update()
+
     def _sync_spin_timer(self):
         should_spin = (not self._retry) and self.isVisible() and animations_enabled()
         if should_spin and not self._timer.isActive():
@@ -102,6 +108,11 @@ class _SearchMorphButton(QAbstractButton):
             self._timer.start()
         elif not should_spin and self._timer.isActive():
             self._timer.stop()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_fx_overlay") and self._fx_overlay is not None:
+            self._fx_overlay.sync_geometry()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -192,6 +203,7 @@ class _PulsingPairButton(QAbstractButton):
         self._theme = theme
         self._hovered = False
         self._pressed = False
+        self._pop_progress = 1.0
         self._t0 = time.perf_counter()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(30)
@@ -212,9 +224,18 @@ class _PulsingPairButton(QAbstractButton):
         self._theme = theme
         self.update()
 
+    def set_pop_progress(self, progress: float):
+        self._pop_progress = max(0.0, min(1.0, float(progress)))
+        self.update()
+
     def _sync_width(self):
         fm = QFontMetricsF(self._font)
         self.setFixedWidth(int(round(fm.horizontalAdvance(self._text) + 28.0)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_fx_overlay") and self._fx_overlay is not None:
+            self._fx_overlay.sync_geometry()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -255,6 +276,14 @@ class _PulsingPairButton(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         th = self._theme
         rect = QRectF(self.rect()).adjusted(2.0, 2.0, -2.0, -2.0)
+        if self._pop_progress < 0.999:
+            op = min(1.0, self._pop_progress * 1.6)
+            sc = lerp(0.72, 1.0, ease_out_back(self._pop_progress))
+            p.setOpacity(op)
+            cx, cy = rect.center().x(), rect.center().y()
+            p.translate(cx, cy)
+            p.scale(sc, sc)
+            p.translate(-cx, -cy)
         if self._pressed and animations_enabled():
             cx, cy = rect.center().x(), rect.center().y()
             p.translate(cx, cy)
@@ -317,6 +346,10 @@ class _MorphPhoneBadge(QWidget):
         self._theme = theme
         self.update()
 
+    def set_pop_progress(self, progress: float):
+        self._pop_progress = max(0.0, min(1.0, float(progress)))
+        self.update()
+
     def set_state(self, mode: str, percent: Optional[float] = None, animated: Optional[bool] = None):
         self._mode = mode
         if percent is not None:
@@ -337,6 +370,11 @@ class _MorphPhoneBadge(QWidget):
             self._pulse_timer.start()
         elif not need_pulse and self._pulse_timer.isActive():
             self._pulse_timer.stop()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_fx_overlay") and self._fx_overlay is not None:
+            self._fx_overlay.sync_geometry()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -393,9 +431,9 @@ class _MorphPhoneBadge(QWidget):
                 p.drawArc(arc_rect, int(round(ARC_START_DEG * 16)), int(round(-fill_span * 16)))
             p.restore()
 
-        # 3) Silhueta vetorial do celular (centralizada; sobe -4.5 px ao entrar no meio-anel)
+        # 3) Silhueta vetorial do celular (centralizada; alinha no centro do arco em -1.0 px ao entrar no meio-anel)
         p.save()
-        p.translate(cx, cy - 4.5 * m)
+        p.translate(cx, cy - 1.0 * m)
         icon_scale = 1.0 - 0.12 * m
         p.scale(icon_scale, icon_scale)
         if self._mode == "away":
@@ -426,7 +464,7 @@ class _MorphPhoneBadge(QWidget):
             dot_slot = (dot_d + 3.0) * ch        # espaço suave para a bolinha à esquerda do número
             total_w = dot_slot + txt_w
             x0 = cx - total_w / 2.0
-            baseline_y = self.height() - 1.5 + (1.0 - m) * 5.0
+            baseline_y = self.height() - 2.0 + (1.0 - m) * 5.0
 
             if ch > 0.01:
                 # Fórmula idêntica à bolinha do Battery Widget (card_painter.py)
@@ -446,15 +484,93 @@ class _MorphPhoneBadge(QWidget):
         p.end()
 
 
+class _BinExpandableButton(ExpandableIconButton):
+    """Botão expansível de lixeira (01 Minimal Taper) com tampa animável, chomp e Staggered Spring Pop."""
+
+    def __init__(self, label: str, theme: HubTheme, height_px: int = 30, parent=None):
+        self._lid_angle = 0.0
+        self._chomp_sx = 1.0
+        self._chomp_sy = 1.0
+        self._pop_progress = 1.0
+        super().__init__(
+            self._paint_bin,
+            label,
+            theme,
+            height_px=height_px,
+            danger=True,
+            soft_fill=True,
+            parent=parent,
+        )
+
+    def _paint_bin(self, p: QPainter, rect: QRectF, color: QColor):
+        draw_bin_icon(p, rect, color, lid_angle_deg=self._lid_angle)
+
+    def set_lid_angle(self, deg: float):
+        self._lid_angle = float(deg)
+        self.update()
+
+    def set_chomp_scale(self, sx: float, sy: float):
+        self._chomp_sx = float(sx)
+        self._chomp_sy = float(sy)
+        self.update()
+
+    def set_pop_progress(self, progress: float):
+        self._pop_progress = max(0.0, min(1.0, float(progress)))
+        self.update()
+
+    def paintEvent(self, event):
+        if self._pop_progress >= 0.999 and abs(self._chomp_sx - 1.0) < 0.001 and abs(self._chomp_sy - 1.0) < 0.001:
+            super().paintEvent(event)
+            return
+        # Renderiza em pixmap temporário para aplicar escala/opacidade limpa (pop ou chomp) sem artefatos
+        pix = QPixmap(self.size() * self.devicePixelRatioF())
+        pix.setDevicePixelRatio(self.devicePixelRatioF())
+        pix.fill(Qt.GlobalColor.transparent)
+        old_pop = self._pop_progress
+        old_sx, old_sy = self._chomp_sx, self._chomp_sy
+        self._pop_progress = 1.0
+        self._chomp_sx = 1.0
+        self._chomp_sy = 1.0
+        try:
+            self.render(pix)
+        finally:
+            self._pop_progress = old_pop
+            self._chomp_sx = old_sx
+            self._chomp_sy = old_sy
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        sx, sy = self._chomp_sx, self._chomp_sy
+        if self._pop_progress < 0.999:
+            p.setOpacity(min(1.0, self._pop_progress * 1.6))
+            pop_sc = lerp(0.72, 1.0, ease_out_back(self._pop_progress))
+            sx *= pop_sc
+            sy *= pop_sc
+        p.translate(cx, cy)
+        p.scale(sx, sy)
+        p.drawPixmap(QPointF(-cx, -cy), pix)
+        p.end()
+
+
 class _DeviceRow(QFrame):
     """Linha persistente de um celular: mantém o `_MorphPhoneBadge` vivo entre Found → Paired → Charging → Away."""
 
-    def __init__(self, device_id: str, phone_service, theme: HubTheme, parent=None):
+    def __init__(self, device_id: str, phone_service, theme: HubTheme,
+                 fx_overlay: Optional[PhoneRowFxOverlay] = None, parent=None):
         super().__init__(parent)
         self.device_id = device_id
         self.phone_service = phone_service
         self._theme = theme
+        self._fx_overlay = fx_overlay
         self._peer: Optional[PhonePeer] = None
+        self._unpairing = False
+        self._removing = False
+        self._pop_t0 = 0.0
+        self._pop_timer = FrameTimer(self)
+        self._pop_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._pop_timer.timeout.connect(self._tick_pop)
 
         self.setStyleSheet("background: transparent; border: none;")
         lay = QHBoxLayout(self)
@@ -464,21 +580,23 @@ class _DeviceRow(QFrame):
         self.badge = _MorphPhoneBadge(theme, self)
         lay.addWidget(self.badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        col = QVBoxLayout()
+        self._text_wrap = QWidget(self)
+        self._text_wrap.setStyleSheet("background: transparent;")
+        col = QVBoxLayout(self._text_wrap)
+        col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(INFO_GAP)
         self._lbl_name = QLabel("")
         self._lbl_sub = QLabel("")
         col.addWidget(self._lbl_name)
         col.addWidget(self._lbl_sub)
-        lay.addLayout(col, stretch=1)
+        lay.addWidget(self._text_wrap, stretch=1)
 
-        # Controles da direita (alternam limpo conforme estado)
-        self._actions_wrap = QWidget(self)
-        self._actions_lay = QHBoxLayout(self._actions_wrap)
+        # Controles da direita direto no layout (sem QWidget wrapper que gera retângulo de fundo ou atraso de layout!)
+        self._actions_lay = QHBoxLayout()
         self._actions_lay.setContentsMargins(0, 0, 0, 0)
         self._actions_lay.setSpacing(8)
 
-        self.btn_pair = _PulsingPairButton(t("battery_phone_pair"), theme, self._actions_wrap)
+        self.btn_pair = _PulsingPairButton(t("battery_phone_pair"), theme, self)
         self.btn_pair.clicked.connect(lambda: self.phone_service.request_pair(self.device_id))
 
         self.btn_accept = chip(t("battery_phone_accept"), lambda: self.phone_service.accept_pair(self.device_id), primary=True)
@@ -489,19 +607,136 @@ class _DeviceRow(QFrame):
             t("battery_phone_unpair"),
             theme,
             height_px=30,
-            danger=True,
-            soft_fill=False,
-            parent=self._actions_wrap,
+            danger=False,
+            soft_fill=True,
+            right_aligned_slot=True,
+            parent=self,
         )
-        self.btn_unpair.clicked.connect(lambda: self.phone_service.unpair(self.device_id))
+        self.btn_unpair.clicked.connect(self._on_unpair_clicked)
 
-        self._actions_lay.addWidget(self.btn_pair)
-        self._actions_lay.addWidget(self.btn_accept)
-        self._actions_lay.addWidget(self.btn_cancel)
-        self._actions_lay.addWidget(self.btn_unpair)
-        lay.addWidget(self._actions_wrap, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.btn_remove = _BinExpandableButton(
+            t("battery_phone_remove"),
+            theme,
+            height_px=30,
+            parent=self,
+        )
+        self.btn_remove.clicked.connect(self._on_remove_clicked)
+
+        self._actions_lay.addWidget(self.btn_pair, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self._actions_lay.addWidget(self.btn_accept, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self._actions_lay.addWidget(self.btn_cancel, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self._actions_lay.addWidget(self.btn_unpair, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self._actions_lay.addWidget(self.btn_remove, alignment=Qt.AlignmentFlag.AlignVCenter)
+        lay.addLayout(self._actions_lay)
 
         self._apply_text_style()
+
+    def _on_unpair_clicked(self):
+        if self._unpairing or self._removing:
+            return
+        use_fx = (
+            self._fx_overlay is not None
+            and self.isVisible()
+            and self.btn_unpair.isVisible()
+            and animations_enabled()
+        )
+        if not use_fx:
+            self.phone_service.unpair(self.device_id)
+            return
+
+        self._unpairing = True
+        pill_rect = self.btn_unpair.visible_pill_rect().toAlignedRect()
+        pix = self.btn_unpair.grab(pill_rect)
+        origin_pt = self.btn_unpair.mapTo(self._fx_overlay.parentWidget(), pill_rect.topLeft())
+        self.btn_unpair.setVisible(False)
+        # Dispara unpair imediato para o badge iniciar o morph de volta em sincronia com o trapdoor
+        self.phone_service.unpair(self.device_id)
+        self._fx_overlay.play_trapdoor_hinge(
+            pix,
+            QPointF(origin_pt),
+            on_done=self._on_trapdoor_finished,
+            duration_ms=560,
+        )
+
+    def _on_trapdoor_finished(self):
+        self._unpairing = False
+        if self._peer is None or self._peer.paired or self._removing:
+            return
+        show_unpaired = self._peer.pairing_state == "none"
+        self.btn_pair.setVisible(show_unpaired)
+        self.btn_remove.setVisible(show_unpaired)
+        if show_unpaired and animations_enabled() and self.isVisible():
+            self._start_staggered_pop()
+        else:
+            self.btn_pair.set_pop_progress(1.0)
+            self.btn_remove.set_pop_progress(1.0)
+
+    def _start_staggered_pop(self):
+        self._pop_t0 = time.perf_counter()
+        self.btn_pair.set_pop_progress(0.0)
+        self.btn_remove.set_pop_progress(0.0)
+        self._pop_timer.setInterval(refresh_interval_ms(self) or FRAME_MS)
+        self._pop_timer.start()
+
+    def _tick_pop(self):
+        t = min(1.0, (time.perf_counter() - self._pop_t0) / 0.37)
+        t1 = min(1.0, t / 0.78)
+        t2 = max(0.0, min(1.0, (t - 0.22) / 0.78))
+        self.btn_pair.set_pop_progress(t1)
+        self.btn_remove.set_pop_progress(t2)
+        if t >= 1.0:
+            self._pop_timer.stop()
+
+    def _on_remove_clicked(self):
+        if self._removing:
+            return
+        use_fx = (
+            self._fx_overlay is not None
+            and self.isVisible()
+            and self.btn_remove.isVisible()
+            and animations_enabled()
+        )
+        if not use_fx:
+            self.phone_service.remove_device(self.device_id)
+            return
+
+        self._removing = True
+        self.btn_pair.setEnabled(False)
+        self.btn_remove.setEnabled(False)
+        self.btn_remove.set_expanded(False, animated=False)
+
+        host = self._fx_overlay.parentWidget()
+        badge_pix = self.badge.grab()
+        text_pix = self._text_wrap.grab()
+
+        b_pos = self.badge.mapTo(host, QPointF(0.0, 0.0).toPoint())
+        t_pos = self._text_wrap.mapTo(host, QPointF(0.0, 0.0).toPoint())
+        bin_pos = self.btn_remove.mapTo(host, QPointF(0.0, 0.0).toPoint())
+
+        badge_rect = QRectF(b_pos.x(), b_pos.y(), float(self.badge.width()), float(self.badge.height()))
+        text_rect = QRectF(t_pos.x(), t_pos.y(), float(self._text_wrap.width()), float(self._text_wrap.height()))
+        bin_center = QPointF(
+            bin_pos.x() + self.btn_remove.width() / 2.0,
+            bin_pos.y() + self.btn_remove.height() / 2.0,
+        )
+
+        # Esconde elementos originais enquanto o overlay assume a coreografia Orb Morph & Drop
+        self.badge.setVisible(False)
+        self._text_wrap.setVisible(False)
+        self.btn_pair.setVisible(False)
+
+        self._fx_overlay.play_orb_morph_and_drop(
+            badge_pix=badge_pix,
+            text_pix=text_pix,
+            text_rect=text_rect,
+            badge_rect=badge_rect,
+            bin_center=bin_center,
+            theme=self._theme,
+            on_lid_angle=self.btn_remove.set_lid_angle,
+            on_chomp=self.btn_remove.set_chomp_scale,
+            on_done=lambda: self.phone_service.remove_device(self.device_id),
+            duration_ms=1280,
+        )
 
     def _apply_text_style(self):
         self._lbl_name.setStyleSheet(f"font-size: 13.5px; font-weight: 600; color: {self._theme.text}; background: transparent;")
@@ -509,6 +744,8 @@ class _DeviceRow(QFrame):
 
     def update_peer(self, peer: PhonePeer, animated: bool):
         self._peer = peer
+        if self._removing:
+            return
         if peer.paired:
             self._lbl_name.setText(peer.name)
             if peer.connected and peer.percent is not None:
@@ -524,7 +761,8 @@ class _DeviceRow(QFrame):
             self.btn_pair.setVisible(False)
             self.btn_accept.setVisible(False)
             self.btn_cancel.setVisible(False)
-            self.btn_unpair.setVisible(True)
+            self.btn_remove.setVisible(False)
+            self.btn_unpair.setVisible(not self._unpairing)
         else:
             self.badge.set_state("found", animated=animated)
             if peer.pairing_state == "outgoing":
@@ -536,7 +774,13 @@ class _DeviceRow(QFrame):
             else:
                 self._lbl_name.setText(peer.name)
                 self._lbl_sub.setText(t("battery_phone_ready"))
-            self.btn_pair.setVisible(peer.pairing_state == "none")
+            # Se o Double Trapdoor Hinge ainda está caindo, segura Parear + Lixeira até o fim para o Staggered Spring Pop
+            if self._unpairing:
+                self.btn_pair.setVisible(False)
+                self.btn_remove.setVisible(False)
+            else:
+                self.btn_pair.setVisible(peer.pairing_state == "none")
+                self.btn_remove.setVisible(peer.pairing_state == "none")
             self.btn_accept.setVisible(peer.pairing_state == "incoming")
             self.btn_cancel.setVisible(peer.pairing_state in ("incoming", "outgoing"))
             self.btn_unpair.setVisible(False)
@@ -547,12 +791,14 @@ class _DeviceRow(QFrame):
         self.badge.set_theme(theme)
         self.btn_pair.set_theme(theme)
         self.btn_unpair.set_theme(theme)
+        self.btn_remove.set_theme(theme)
 
     def retranslate(self):
         self.btn_pair.set_text(t("battery_phone_pair"))
         self.btn_accept.setText(t("battery_phone_accept"))
         self.btn_cancel.setText(t("battery_phone_cancel"))
         self.btn_unpair.set_label(t("battery_phone_unpair"))
+        self.btn_remove.set_label(t("battery_phone_remove"))
         if self._peer is not None:
             self.update_peer(self._peer, animated=False)
 
@@ -578,6 +824,7 @@ class PhoneBatteryCard(QFrame):
 
         self.setProperty("class", "HubCard")
         self._build_ui()
+        self._fx_overlay = PhoneRowFxOverlay(self)
 
         self.controller.phone_enabled_changed.connect(self._on_enabled_changed)
         self.phone_service.peers_changed.connect(self._on_peers_changed)
@@ -642,6 +889,7 @@ class PhoneBatteryCard(QFrame):
 
         # Corpo abaixo do cabeçalho (SÓ abre quando há busca pós-modal OU celular detectado/pareado!)
         self._body = QWidget(self)
+        self._body.setStyleSheet("background: transparent; border: none;")
         body_lay = QVBoxLayout(self._body)
         body_lay.setContentsMargins(0, 0, 0, 0)
         body_lay.setSpacing(ROWS_GAP)
@@ -653,6 +901,7 @@ class PhoneBatteryCard(QFrame):
 
         # Linha de busca / timeout (mesma linha: "Procurando…" / "Não encontrei!" à esquerda + anel/refresh à direita!)
         self._search_row = QWidget(self._body)
+        self._search_row.setStyleSheet("background: transparent; border: none;")
         sr_lay = QHBoxLayout(self._search_row)
         sr_lay.setContentsMargins(2, 0, 6, 0)
         sr_lay.setSpacing(INLINE_GAP)
@@ -666,12 +915,14 @@ class PhoneBatteryCard(QFrame):
 
         # Lista persistente de celulares
         self._peers_box = QWidget(self._body)
+        self._peers_box.setStyleSheet("background: transparent; border: none;")
         self._peers_lay = QVBoxLayout(self._peers_box)
         self._peers_lay.setContentsMargins(0, 0, 0, 0)
         self._peers_lay.setSpacing(STACK_GAP)
         body_lay.addWidget(self._peers_box)
 
         self.body_fold = Fold(self._body, gap=ROWS_GAP, parent=self)
+        self.body_fold.setStyleSheet("background: transparent; border: none;")
         self.body_fold.set_open(False)
         root.addWidget(self.body_fold)
         self._style_search_label()
@@ -718,11 +969,15 @@ class PhoneBatteryCard(QFrame):
         """Chamado ao clicar no ícone de atualizar após 'Não encontrei!'."""
         if not self.controller.is_phone_battery_enabled():
             return
+        if hasattr(self.phone_service, "clear_ignored"):
+            self.phone_service.clear_ignored()
         self._start_search()
 
     # --- Modal 3D QR + fechamento automático ao detectar ---
 
     def open_qr_overlay(self, platform: str = "android") -> QrPosterOverlay:
+        if hasattr(self.phone_service, "clear_ignored"):
+            self.phone_service.clear_ignored()
         if self._qr_overlay is not None:
             self._qr_overlay.set_platform(platform)
             self._qr_overlay.raise_()
@@ -790,7 +1045,7 @@ class PhoneBatteryCard(QFrame):
         for peer in self._peers:
             row = self._rows.get(peer.device_id)
             if row is None:
-                row = _DeviceRow(peer.device_id, self.phone_service, self._theme, self._peers_box)
+                row = _DeviceRow(peer.device_id, self.phone_service, self._theme, self._fx_overlay, self._peers_box)
                 self._rows[peer.device_id] = row
                 self._peers_lay.addWidget(row)
                 row.update_peer(peer, animated=False)
@@ -810,6 +1065,11 @@ class PhoneBatteryCard(QFrame):
         self.body_fold.set_open(body_open, duration_ms=FOLD_DURATION_MS if animated else 0)
 
     # --- Tema, idioma e visibilidade ---
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_fx_overlay") and self._fx_overlay is not None:
+            self._fx_overlay.sync_geometry()
 
     def showEvent(self, event):
         super().showEvent(event)

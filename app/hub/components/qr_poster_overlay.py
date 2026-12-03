@@ -462,6 +462,7 @@ class QrPosterOverlay(QWidget):
         if platform not in ("android", "ios"):
             return
         self._platform = platform
+        self.seg_platform.set_selected(platform, animated=self.isVisible())
         self.qr_card.set_platform(platform, animated=self.isVisible())
         self._lbl_desc.setText(self._desc_text())
 

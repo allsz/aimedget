@@ -119,6 +119,39 @@ def draw_close_icon(p: QPainter, rect: QRectF, color: QColor):
     p.drawLine(QPointF(cx + r, cy - r), QPointF(cx - r, cy + r))
 
 
+def draw_bin_icon(p: QPainter, rect: QRectF, color: QColor, *, lid_angle_deg: float = 0.0):
+    """Ícone vetorial Minimal Taper (01) de lixeira com tampa animável (pivô na borda direita)."""
+    pen = QPen(color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    cx, cy = rect.center().x(), rect.center().y()
+    s = min(rect.width(), rect.height()) / 14.0
+    p.save()
+    p.translate(cx - 8.0 * s, cy - 8.0 * s)
+    p.scale(s, s)
+
+    # Tampa (pivô no canto direito da tampa em (13.2, 4.4))
+    p.save()
+    if abs(lid_angle_deg) > 0.01:
+        p.translate(13.2, 4.4)
+        p.rotate(lid_angle_deg)
+        p.translate(-13.2, -4.4)
+    p.drawLine(QPointF(2.8, 4.4), QPointF(13.2, 4.4))
+    p.drawLine(QPointF(6.4, 2.2), QPointF(9.6, 2.2))
+    p.restore()
+
+    # Corpo cônico minimalista
+    body = QPainterPath()
+    body.moveTo(4.2, 4.6)
+    body.lineTo(5.0, 12.8)
+    body.quadTo(5.1, 14.0, 6.3, 14.0)
+    body.lineTo(9.7, 14.0)
+    body.quadTo(10.9, 14.0, 11.0, 12.8)
+    body.lineTo(11.8, 4.6)
+    p.drawPath(body)
+    p.restore()
+
+
 class ExpandableIconButton(QAbstractButton):
     """Botão circular que expande em pílula com mola no hover para revelar o rótulo ao lado do ícone."""
 
@@ -132,6 +165,7 @@ class ExpandableIconButton(QAbstractButton):
         danger: bool = False,
         soft_fill: bool = True,
         expand_on_hover: bool = True,
+        right_aligned_slot: bool = False,
         parent=None,
     ):
         super().__init__(parent)
@@ -142,6 +176,7 @@ class ExpandableIconButton(QAbstractButton):
         self._danger = bool(danger)
         self._soft_fill = bool(soft_fill)
         self._expand_on_hover = bool(expand_on_hover)
+        self._right_aligned_slot = bool(right_aligned_slot)
         self._expanded = False
         self._pinned_expanded = False
         self._pulsing = False
@@ -151,10 +186,14 @@ class ExpandableIconButton(QAbstractButton):
         self._spring = _SpringValue(0.0)
         self._last_t = 0.0
 
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if not self._right_aligned_slot else Qt.CursorShape.ArrowCursor)
         self.setAccessibleName(label)
         self.setToolTip("")
         self.setFixedHeight(self._height)
+        if self._right_aligned_slot:
+            self.setMouseTracking(True)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setStyleSheet("background: transparent; border: none;")
 
         self._font = QFont(self.font())
         self._font.setPixelSize(max(10, int(round(self._height * 0.40))))
@@ -228,7 +267,22 @@ class ExpandableIconButton(QAbstractButton):
         expanded_w = pad_x + icon_s + gap + txt_w + pad_x
         return max(0.0, expanded_w - h)
 
+    def visible_pill_rect(self) -> QRectF:
+        """Retângulo exato da pílula visível (igual ao widget inteiro, ou alinhado à direita no modo slot fixo)."""
+        if not self._right_aligned_slot:
+            return QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        extra = max(0.0, self._spring.value) * self._expanded_extra_width()
+        cur_w = min(float(self.width()) - 1.0, self._height + extra)
+        left = float(self.width()) - cur_w - 0.5
+        return QRectF(left, 0.5, cur_w, float(self.height()) - 1.0)
+
     def _sync_width(self):
+        if self._right_aligned_slot:
+            # Reserva a largura máxima expandida (+ folga de overshoot) uma única vez: ZERO LayoutRequest por frame!
+            w = int(math.ceil(self._height + self._expanded_extra_width() + 6.0))
+            if self.width() != w or self.minimumWidth() != w:
+                self.setFixedWidth(w)
+            return
         # Permite leve overshoot positivo da mola sem jamais encolher abaixo do círculo base
         extra = max(0.0, self._spring.value) * self._expanded_extra_width()
         w = int(round(self._height + extra))
@@ -263,19 +317,41 @@ class ExpandableIconButton(QAbstractButton):
         if not moving and not keep_pulsing:
             self._timer.stop()
 
-    def enterEvent(self, event):
-        self._hovered = True
+    def _set_hover_state(self, hovered: bool):
+        if hovered == self._hovered:
+            return
+        self._hovered = hovered
+        if self._right_aligned_slot:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hovered else Qt.CursorShape.ArrowCursor)
         if self._expand_on_hover and self.isEnabled():
-            self.set_expanded(True)
+            if hovered:
+                self.set_expanded(True)
+            elif not self._pinned_expanded:
+                self.set_expanded(False)
         self.update()
+
+    def hitButton(self, pos) -> bool:
+        if self._right_aligned_slot:
+            return self.visible_pill_rect().adjusted(-2.0, -2.0, 2.0, 2.0).contains(QPointF(pos))
+        return super().hitButton(pos)
+
+    def enterEvent(self, event):
+        if self._right_aligned_slot:
+            pos = event.position() if hasattr(event, "position") else QPointF(self.width() - 1.0, self.height() / 2.0)
+            self._set_hover_state(self.visible_pill_rect().adjusted(-2.0, -2.0, 2.0, 2.0).contains(pos))
+        else:
+            self._set_hover_state(True)
         super().enterEvent(event)
 
+    def mouseMoveEvent(self, event):
+        if self._right_aligned_slot:
+            pos = event.position()
+            self._set_hover_state(self.visible_pill_rect().adjusted(-2.0, -2.0, 2.0, 2.0).contains(pos))
+        super().mouseMoveEvent(event)
+
     def leaveEvent(self, event):
-        self._hovered = False
         self._pressed = False
-        if self._expand_on_hover and not self._pinned_expanded:
-            self.set_expanded(False)
-        self.update()
+        self._set_hover_state(False)
         super().leaveEvent(event)
 
     def showEvent(self, event):
@@ -287,7 +363,7 @@ class ExpandableIconButton(QAbstractButton):
             self._timer.start()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton and self.hitButton(event.position().toPoint()):
             self._pressed = True
             self.update()
         super().mousePressEvent(event)
@@ -306,7 +382,7 @@ class ExpandableIconButton(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        rect = self.visible_pill_rect()
         if self._pressed and animations_enabled():
             cx, cy = rect.center().x(), rect.center().y()
             p.translate(cx, cy)
@@ -318,11 +394,24 @@ class ExpandableIconButton(QAbstractButton):
         th = self._theme
 
         if self._danger:
-            fg = QColor("#F87171" if th.is_dark else "#C24136") if (self._hovered or t_val > 0.05) else QColor(th.mute)
-            bg = QColor(fg)
-            bg.setAlphaF(0.13 * max(t_val, 1.0 if self._hovered else 0.0))
-            border = QColor(fg)
-            border.setAlphaF(0.28 * t_val)
+            danger_hex = "#EF4444" if self._soft_fill else ("#F87171" if th.is_dark else "#C24136")
+            if self._soft_fill:
+                if self._hovered or t_val > 0.15:
+                    bg = QColor(danger_hex)
+                    bg.setAlphaF(0.14 + 0.86 * t_val)
+                    fg = QColor("#FFFFFF") if t_val > 0.45 else QColor(th.text)
+                    border = QColor(danger_hex)
+                    border.setAlphaF(0.25 + 0.75 * t_val)
+                else:
+                    bg = QColor(th.panel2)
+                    fg = QColor(th.text)
+                    border = QColor(th.line)
+            else:
+                fg = QColor(danger_hex) if (self._hovered or t_val > 0.05) else QColor(th.mute)
+                bg = QColor(fg)
+                bg.setAlphaF(0.13 * max(t_val, 1.0 if self._hovered else 0.0))
+                border = QColor(fg)
+                border.setAlphaF(0.28 * t_val)
         elif self._pulsing and not self._hovered:
             pulse = 0.5 - 0.5 * math.cos(2.0 * math.pi * (((time.perf_counter() - self._pulse_t0) % 1.8) / 1.8)) if animations_enabled() else 0.5
             bg = QColor(th.accent)
