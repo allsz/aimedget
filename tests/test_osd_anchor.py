@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -77,6 +77,10 @@ class _FlyoutPair(unittest.TestCase):
             w.close()
             w.deleteLater()
         QApplication.processEvents()
+        # processEvents() não executa o deleteLater(): sem isto, as janelas de cada teste ficavam vivas até o fim da suíte
+        for w in (self.mixer, self.caps):
+            QCoreApplication.sendPostedEvents(w, QEvent.Type.DeferredDelete)
+        self.stack = self.mixer = self.caps = None
 
     def anchor(self, a: str, mixer: str | None = None):
         self.stack.set_anchors(a, mixer or a)

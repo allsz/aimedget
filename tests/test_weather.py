@@ -964,7 +964,12 @@ class TestCitiesCardNoJitter(TestAddCityNoStrayWindow):
         page = self._page()
         page._last_query_places = [ws.Place(n, -8.0 - i, -34.9, "Brasil") for i, n in enumerate(("Recife", "Olinda", "Natal"))]
         page._show_results(page._last_query_places)
-        self._pump(0.1)
+        # Espera a lista abrir inteira (500 ms): no meio da abertura, a altura pode coincidir com a final (254 px)
+        end = time.time() + 3.0
+        while page.fold_results.is_animating() and time.time() < end:
+            self._pump(0.02)
+        self.assertFalse(page.fold_results.is_animating())
+        self._pump(0.05)
         page._result_buttons[0].click()
         self.assertOneWay(self._heights(page, 0.7))
         self.assertFalse(page.fold_results.isVisible())
