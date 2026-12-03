@@ -24,7 +24,7 @@ from app.ui_components.floating_card import AMBIENT_FRAME_MS, FloatingCard
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
 from app.widgets.battery import layout as lay
-from app.widgets.battery.card_painter import THEME_BLACK, THEME_DARK, THEME_LAVENDER, THEME_LIGHT, paint_battery_card
+from app.widgets.battery.card_painter import PALETTES, THEME_BLACK, THEME_DARK, THEME_LAVENDER, THEME_LIGHT, paint_battery_card
 from app.widgets.battery.card_state import (
     CHARGE_SPRING,
     FACE_BOTH,
@@ -56,6 +56,8 @@ def card_theme() -> str:
     hub = resolve_theme(pref)
     if pref == "true_dark":
         theme = THEME_BLACK
+    elif hub.mode in PALETTES:
+        theme = hub.mode   # Outono (claro, escuro e OLED): paleta própria
     elif hub.mode == "lavender":
         theme = THEME_LAVENDER
     else:

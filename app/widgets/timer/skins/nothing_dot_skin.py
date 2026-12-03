@@ -3,7 +3,7 @@ NothingDotTimerSkin - Skin de hardware estilo Nothing / Teenage Engineering para
 
 - Chassi squircle preto fosco (#141414) com tela superior rebaixada e dígitos em matriz de pontos 5x7.
 - Botão circular grande à esquerda: Play / Pause na cor de destaque (vermelho Nothing #D71921 por padrão).
-- Tema embutido "Aimedget": chassi no fundo do app (`bg`, off-white no claro), tela na cor dos cartões (`panel`,
+- Tema embutido "Aimedget": chassi no `widget_bg` do app, tela no outro tom (`widget_inset`,
   branca no claro), dígitos e rótulo no texto do app, dois-pontos e LED na cor de destaque do app.
 - Grade circular perfurada 7x7 à direita: toda a área dos pontos funciona como botão de Reiniciar;
   ao clicar, o ponto branco superior-esquerdo dá uma volta completa de 360° pulando de ponto em ponto
@@ -95,7 +95,7 @@ def _resolve_nothing_colors(theme: HubTheme, art: Optional[timer_theme.TimerThem
     """
     Resolve a paleta da skin Nothing Dot:
     - Tema padrão (sem cores customizadas e não é o tema Aimedget): vermelho Nothing (#D71921) + tinta branca.
-    - Tema embutido "Aimedget" (is_app_accent=True): chassi no fundo do app (`bg`), tela nos cartões (`panel`),
+    - Tema embutido "Aimedget" (is_app_accent=True): chassi no `widget_bg` do app, tela no `widget_inset`,
       dígitos, grade e ponto de reiniciar no texto do app, destaque do app ao vivo (`accent`, `ink`).
     - Tema .aimskin / theme.json do usuário: respeita `card_bg`, `border`, `accent`, `on_accent`, `text`, `muted_text`.
     """
@@ -103,7 +103,7 @@ def _resolve_nothing_colors(theme: HubTheme, art: Optional[timer_theme.TimerThem
     use_app = bool(art is not None and art.is_app_accent)
 
     if use_app:
-        card_bg = QColor(theme.bg)
+        card_bg = QColor(theme.widget_bg)
     else:
         card_bg = QColor(theme.panel) if "panel" in custom_fields else QColor("#141414")
     border = QColor(theme.line) if (use_app or "line" in custom_fields) else QColor(255, 255, 255, 22)
@@ -129,9 +129,9 @@ def _resolve_nothing_colors(theme: HubTheme, art: Optional[timer_theme.TimerThem
         fg = QColor("#FFFFFF")
         grille_dot, grille_dot_hover, home_dot = QColor("#2E2E31"), QColor("#3E3E44"), QColor("#F2F2F4")
 
-    # Tela rebaixada: visor escuro no Nothing; no "Aimedget", a cor dos cartões do app (branca no claro)
+    # Tela rebaixada: visor escuro no Nothing; no "Aimedget", o outro tom do app (widget_inset)
     if use_app:
-        screen_top = screen_bottom = QColor(theme.panel)
+        screen_top = screen_bottom = QColor(theme.widget_inset)
         screen_border = QColor(theme.line)
         dot_off = _alpha(theme.text, 16)
         colon_dim = _alpha(theme.accent, 70)

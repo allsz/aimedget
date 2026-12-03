@@ -156,6 +156,14 @@ class TestControllerInteractions(unittest.TestCase):
         self.ctrl = MusicWidgetController(media_worker=_FakeWorker())
         self.ctrl.skin.move(300, 200)
 
+    def _wait_until_still(self):
+        """Espera o surgir terminar de verdade: num PC lento o 1º quadro atrasa e um tempo fixo não basta."""
+        for _ in range(300):
+            if not self.ctrl.skin.animator.is_animating():
+                return
+            QTest.qWait(16)
+        self.fail("a animação de surgir não terminou")
+
     def tearDown(self):
         self.ctrl.skin.close()
         wa.animations_enabled = self._orig
@@ -165,7 +173,7 @@ class TestControllerInteractions(unittest.TestCase):
     def test_is_shown_false_during_fade_out_even_though_visible(self):
         c = self.ctrl
         c.show()
-        QTest.qWait(260)
+        self._wait_until_still()
         self.assertTrue(c.is_shown())
         c.hide()
         self.assertTrue(c.skin.isVisible())     # ainda na tela...
@@ -177,13 +185,13 @@ class TestControllerInteractions(unittest.TestCase):
     def test_soft_hide_is_slower_than_hotkey_hide(self):
         c = self.ctrl
         c.show()
-        QTest.qWait(260)
+        self._wait_until_still()
         c.hide()                                 # atalho: 160 ms
         QTest.qWait(220)
         self.assertFalse(c.skin.isVisible())
 
         c.show()
-        QTest.qWait(260)
+        self._wait_until_still()
         c.hide(soft=True)                        # timeout: 320 ms
         QTest.qWait(200)
         self.assertTrue(c.skin.isVisible())      # ainda saindo aos 200 ms
@@ -193,7 +201,7 @@ class TestControllerInteractions(unittest.TestCase):
     def test_remember_position_never_records_displaced_point(self):
         c = self.ctrl
         c.show()
-        QTest.qWait(260)
+        self._wait_until_still()
         c.skin.move(310, 210)
         c.hide(soft=True)
         QTest.qWait(80)                          # no meio do deslize
@@ -206,7 +214,7 @@ class TestControllerInteractions(unittest.TestCase):
         c = self.ctrl
         config_manager.set_auto_launch_enabled(True)
         c.show()
-        QTest.qWait(260)
+        self._wait_until_still()
         c.hide(soft=True)
         QTest.qWait(80)
         self.assertTrue(c.is_hiding())
@@ -225,7 +233,7 @@ class TestControllerInteractions(unittest.TestCase):
         b.music_controller = c
         toggle = lambda: HubServiceBridge.toggle_music_widget(b)
         c.show()
-        QTest.qWait(260)
+        self._wait_until_still()
         toggle()                                  # começa a sair
         self.assertTrue(c.is_hiding())
         QTest.qWait(50)
@@ -237,7 +245,7 @@ class TestControllerInteractions(unittest.TestCase):
     def test_skin_swap_during_fade_out_does_not_resurrect_widget(self):
         c = self.ctrl
         c.show()
-        QTest.qWait(260)
+        self._wait_until_still()
         c.hide(soft=True)
         QTest.qWait(60)
         c.set_skin("fullcover")                   # troca de skin no meio da saída

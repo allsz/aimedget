@@ -164,7 +164,7 @@ class PillSwitch(QAbstractButton):
         radius = h / 2.0
 
         p = min(max(self._thumb_position, 0.0), 1.0)
-        off_color = QColor(self._theme.line)
+        off_color = QColor(self._theme.switch_off or self._theme.line)
         on_color = QColor(self._theme.accent)
         track_color = QColor(
             int(off_color.red() + (on_color.red() - off_color.red()) * p),
@@ -188,5 +188,9 @@ class PillSwitch(QAbstractButton):
 
         painter.setBrush(QBrush(QColor(0, 0, 0, 35)))
         painter.drawRoundedRect(QRectF(x, pad + 0.5, width, d), d / 2.0, d / 2.0)
-        painter.setBrush(QBrush(QColor("#FFFFFF")))
+        knob = QColor("#FFFFFF")
+        if self._theme.pill:   # destaque claro (trigo, sálvia): o botão ligado usa a tinta do destaque, senão some nele
+            ink = QColor(self._theme.ink)
+            knob = QColor(*(round(a + (b - a) * p) for a, b in zip(knob.getRgb()[:3], ink.getRgb()[:3])))
+        painter.setBrush(QBrush(knob))
         painter.drawRoundedRect(QRectF(x, pad, width, d), d / 2.0, d / 2.0)

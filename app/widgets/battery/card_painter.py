@@ -20,6 +20,14 @@ from PySide6.QtSvg import QSvgRenderer
 
 from app.core.i18n import t
 from app.core.typography import card_font
+from app.hub.theme import (
+    FAMILY_THEMES,
+    THEME_DARK as HUB_DARK,
+    THEME_LAVENDER as HUB_LAVENDER,
+    THEME_LIGHT as HUB_LIGHT,
+    THEME_TRUE_DARK as HUB_TRUE_DARK,
+    HubTheme,
+)
 from app.services.battery.models import (
     KIND_CONTROLLER,
     KIND_HEADSET,
@@ -55,19 +63,33 @@ class Palette:
     low: QColor
 
 
+
+def _hub_palette(hub: HubTheme) -> Palette:
+    """Outono e Sálvia."""
+    if not hub.backdrop:
+        ok, low = ("#3fc46b", "#d9a441") if hub.is_dark else ("#1f7a3a", "#8a4f0c")
+        return Palette(QColor(hub.widget_bg), QColor(hub.text), QColor(hub.body), QColor(hub.nav or hub.mute), QColor(hub.line),
+                       QColor(ok), QColor(low))
+    ok, low = ("#14c414", "#d9922a") if hub.is_dark else ("#10b010", "#a8620f")
+    return Palette(QColor(hub.widget_bg), QColor(hub.text), QColor(hub.body), QColor(hub.mute), QColor(hub.line),
+                   QColor(ok), QColor(low))
+
+
 PALETTES = {
-    THEME_DARK: Palette(QColor("#1b1b1b"), QColor("#ffffff"), QColor(255, 255, 255, 199), QColor("#8f8f8f"),
+    **{hub.mode: _hub_palette(hub) for hub in FAMILY_THEMES},
+    THEME_DARK: Palette(QColor(HUB_DARK.widget_bg), QColor("#ffffff"), QColor(255, 255, 255, 199), QColor("#8f8f8f"),
                         QColor("#3c3d3c"), QColor("#14c414"), QColor("#d9922a")),
-    THEME_LIGHT: Palette(QColor("#f7f6f2"), QColor("#161616"), QColor("#55544f"), QColor("#66655f"),
+    THEME_LIGHT: Palette(QColor(HUB_LIGHT.widget_bg), QColor("#161616"), QColor("#55544f"), QColor("#66655f"),
                          QColor("#dcddd6"), QColor("#10b010"), QColor("#a8620f")),
-    THEME_LAVENDER: Palette(QColor("#f2edfc"), QColor("#302767"), QColor("#3e3377"), QColor("#695b99"),
+    THEME_LAVENDER: Palette(QColor(HUB_LAVENDER.widget_bg), QColor("#302767"), QColor("#3e3377"), QColor("#695b99"),
                             QColor("#dfd3f6"), QColor("#10b010"), QColor("#a8620f")),
-    THEME_BLACK: Palette(QColor("#000000"), QColor("#ffffff"), QColor(255, 255, 255, 199), QColor("#8f8f8f"),
+    THEME_BLACK: Palette(QColor(HUB_TRUE_DARK.widget_bg), QColor("#ffffff"), QColor(255, 255, 255, 199), QColor("#8f8f8f"),
                          QColor("#2c2d2c"), QColor("#14c414"), QColor("#d9922a")),
 }
 
 # Bateria fraca com "Seguir cor de destaque": vermelho, legível no fundo de cada tema
-LOW_RED = {THEME_DARK: "#ff5a4f", THEME_LIGHT: "#d93a2f", THEME_LAVENDER: "#d93a2f", THEME_BLACK: "#ff5a4f"}
+LOW_RED = {**{hub.mode: "#ff5a4f" if hub.is_dark else "#d93a2f" for hub in FAMILY_THEMES},
+           THEME_DARK: "#ff5a4f", THEME_LIGHT: "#d93a2f", THEME_LAVENDER: "#d93a2f", THEME_BLACK: "#ff5a4f"}
 
 _ICON_PATHS = {
     KIND_MOUSE: '<rect x="4.5" y="1.5" width="7" height="13" rx="3.5"/><path d="M8 4.5v2.5"/>',

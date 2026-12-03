@@ -69,8 +69,8 @@ def _qcolor(hex_str: str, alpha: int = 255) -> QColor:
 def idle_backdrop_palette(hub: HubTheme) -> IdleBackdropPalette:
     """Deriva os tokens do estado ocioso a partir de um HubTheme congelado."""
     is_dark = hub.is_dark
-    is_oled = hub.mode == "true_dark"
-    base = _qcolor(hub.bg if is_oled else hub.panel)
+    is_oled = hub.mode in ("true_dark", "autumn_oled")
+    base = _qcolor(hub.widget_bg)
     if is_dark:
         border_alpha = round((0.20 + 0.80 * _DARK_BORDER_VISIBILITY) * 255)
     else:

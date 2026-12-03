@@ -84,6 +84,7 @@ class ThemeCrossfade(QWidget):
         self._shrink = float(shrink)
         self._ease = ease
         self._on_progress = on_progress   # recebe a curva (0..1) a cada quadro e 1.0 ao terminar
+        self.split = None                 # dobra que abre/fecha sob a foto (ver SplitFold)
         self._drive_host = False          # True quando o host também anima (bloom do cartão / unfold das figurinhas)
         self._t0 = 0.0
         self._timer = FrameTimer(self)
@@ -199,8 +200,55 @@ class ThemeCrossfade(QWidget):
         p.translate(c)
         p.scale(s, s)
         p.translate(-c)
-        p.drawPixmap(QPointF(rect.topLeft()), self._snapshot)
+        fold = self.split.state() if self.split is not None else None
+        if fold is None:
+            p.drawPixmap(QPointF(rect.topLeft()), self._snapshot)
+        else:
+            self._paint_split(p, rect, fold)
         p.end()
+
+    def _paint_split(self, p: QPainter, rect: QRectF, fold: tuple):
+        """A foto com a dobra acompanhando a página nova: acima fica, abaixo desliza junto com o que está por baixo
+        (sem isso o texto antigo, parado, aparecia dobrado sobre o novo, que já desceu)."""
+        left, right, top, h0, h = fold
+        dpr = max(1.0, self._snapshot.devicePixelRatio())
+
+        def strip(x0: float, x1: float, y: float, height: float, src_y: float, src_h: float):
+            if x1 > x0 and height > 0 and src_h > 0:
+                p.drawPixmap(QRectF(rect.x() + x0, rect.y() + y, x1 - x0, height), self._snapshot,
+                             QRectF(x0 * dpr, src_y * dpr, (x1 - x0) * dpr, src_h * dpr))
+
+        total = rect.height()
+        strip(0.0, left, 0.0, total, 0.0, total)                 # barra lateral
+        strip(right, rect.width(), 0.0, total, 0.0, total)       # faixa da barra de rolagem
+        upper = top + min(h, h0)
+        strip(left, right, 0.0, upper, 0.0, upper)
+        if h > h0:                                               # abriu: o vão novo continua o cartão antigo
+            strip(left, right, upper, h - h0, upper - 1.0, 1.0)
+        lower = top + h0
+        strip(left, right, top + h, min(total - lower, total - top - h), lower, min(total - lower, total - top - h))
+        if h < h0:                                               # fechou: a base mostra o que já estava lá
+            strip(left, right, total - (h0 - h), h0 - h, total - (h0 - h), h0 - h)
+
+
+class SplitFold:
+    """Uma seção que abre ou fecha durante a dissolvência. `host` é o widget fotografado; `column` o conteúdo que
+    desliza junto (a página); `fold` a seção. Criar ANTES de ela começar a mudar de altura."""
+
+    def __init__(self, host: QWidget, column: QWidget, fold: QWidget):
+        self._fold = fold
+        x = column.mapTo(host, QPoint(0, 0)).x()
+        self._span = (float(x), float(min(host.width(), x + column.width())))
+        self._top = float(fold.mapTo(host, QPoint(0, 0)).y())
+        self._h0 = float(fold.height() if fold.isVisible() else 0)
+
+    def state(self) -> Optional[tuple]:
+        """(esquerda, direita, topo, altura na foto, altura agora)."""
+        try:
+            h = float(self._fold.height() if self._fold.isVisible() else 0)
+        except RuntimeError:
+            return None
+        return (*self._span, self._top, self._h0, h)
 
 
 def begin_theme_crossfade(widget: QWidget, duration_ms: int = DURATION_MS, shrink: float = SHRINK,
@@ -280,9 +328,13 @@ def theme_crossfade(widget: QWidget, duration_ms: int = DURATION_MS, shrink: flo
 
 
 @contextmanager
-def mode_crossfade(widget: QWidget, on_progress: Optional[Callable[[float], None]] = None) -> Iterator[None]:
-    """Troca de modo claro/escuro: 300 ms, curva in-out, sem encolher. Sem animação, `on_progress(1.0)` na hora."""
+def mode_crossfade(widget: QWidget, on_progress: Optional[Callable[[float], None]] = None,
+                   split: Optional[SplitFold] = None) -> Iterator[None]:
+    """Troca de modo claro/escuro: 300 ms, curva in-out, sem encolher. Sem animação, `on_progress(1.0)` na hora.
+    `split`: seção que abre/fecha junto com a troca."""
     layer = begin_theme_crossfade(widget, MODE_DURATION_MS, 0.0, ease_in_out_cubic, on_progress)
+    if layer is not None:
+        layer.split = split
     try:
         yield
     except BaseException:

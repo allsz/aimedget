@@ -8,7 +8,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPalette, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -239,6 +239,9 @@ class HueSliderWaveTests(unittest.TestCase):
     @pytest.mark.native
     def test_the_knob_ring_is_never_clipped_at_the_ends_of_the_bar(self):
         """Regressão: o anel branco de foco do botão (já crescido) era cortado pela borda do slider nas extremidades."""
+        pal = self.slider.palette()                                     # fundo fixo: o padrão segue o modo do Windows
+        pal.setColor(QPalette.ColorRole.Window, QColor("#202020"))
+        self.slider.setPalette(pal)
         self.slider.setFocus()
         for x_press, x_move in ((200, 0), (100, 299)):                  # botão na ponta esquerda e na direita
             self._press(x_press)
@@ -393,7 +396,7 @@ class HubAccentFlowTests(unittest.TestCase):
         for r in hub._wipe_carved_rects():
             live = live.subtracted(QRegion(r))
         buttons = hub.page_gen._theme_group.buttons
-        self.assertEqual(len(buttons), 5)
+        self.assertEqual(len(buttons), 7)
         for key, b in buttons.items():
             rect = QRect(b.mapTo(hub.shell, QPoint(0, 0)), b.size())
             self.assertFalse(live.intersects(rect), key)

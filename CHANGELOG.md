@@ -6,7 +6,17 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+### Adicionado
+- Hub: tema **Outono**, com um fundo de losangos que se abrem quando o mouse passa. Em Aparência, escolha o modo
+  (Claro, Escuro ou OLED) e o fundo (**Destacado** ou **Discreto**). A cor de destaque muda sozinha para o marrom do
+  tema; se você escolher outra, ela fica só no Outono.
+- Hub: tema **Sálvia**, em verdes calmos e fundo liso, com os modos Claro e Escuro. Também guarda a própria cor de
+  destaque.
+
 ### Alterado
+- Ícone do app: sem cor escolhida, acompanha o destaque de Lavanda, Outono e Sálvia.
+- Widgets que seguem o app: **uma cor só por tema**. Nos temas escuros usam o fundo do app; nos claros, a cor dos
+  cartões. Temas personalizados mantêm a própria cor.
 - Widgets na borda da tela: as **figurinhas do tema contam**. Ao soltar perto da borda (ou fora dela), o widget volta
   até a figurinha mais de fora ficar à folga da borda, em vez de só o cartão.
 - Um widget sozinho **não fica mais na divisa de dois monitores**: como os grupos, vai inteiro para o monitor que tem
