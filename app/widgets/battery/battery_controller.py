@@ -16,6 +16,8 @@ from PySide6.QtCore import QCoreApplication, QObject, Signal
 from app.core.config_manager import config_manager
 from app.core.i18n import i18n
 from app.core.widget_animator import AnimatedVisibilityMixin
+from app.services.battery import kdeconnect
+from app.services.battery.kdeconnect import KdeConnectService
 from app.services.battery.service import BatteryService
 from app.services.battery.system_events import SystemEventFilter
 from app.ui_components.floating_card import (
@@ -47,11 +49,17 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
     size_changed = Signal(float, float)
     scale_changed = Signal(float)
     ring_color_changed = Signal()             # "Seguir cor de destaque": a miniatura do Hub repinta
+    phone_enabled_changed = Signal(bool)
 
-    def __init__(self, service: Optional[BatteryService] = None):
+    def __init__(self, service: Optional[BatteryService] = None, phone_service: Optional[KdeConnectService] = None):
         super().__init__()
         self.service = service or BatteryService(self)
         self.service.devices_updated.connect(self._on_devices)
+        self.phone_service = phone_service or KdeConnectService(self)
+        kdeconnect.register_active_service(self.phone_service)
+        self.phone_service.battery_changed.connect(self._on_phone_battery_changed)
+        if bool(config_manager.get_battery("phone_enabled", False)):
+            self.phone_service.start()
 
         self.options = Options.from_config(config_manager.get_battery)
         self.skin = BatteryCard(
@@ -80,6 +88,24 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
 
     def _on_devices(self, devices: list):
         self.skin.set_devices(devices)
+
+    def _on_phone_battery_changed(self):
+        if self.service.is_running():
+            self.service.refresh()
+
+    def is_phone_battery_enabled(self) -> bool:
+        return bool(config_manager.get_battery("phone_enabled", False))
+
+    def set_phone_battery_enabled(self, enabled: bool):
+        enabled = bool(enabled)
+        config_manager.set_battery("phone_enabled", enabled)
+        if enabled:
+            self.phone_service.start()
+        else:
+            self.phone_service.stop()
+        self.phone_enabled_changed.emit(enabled)
+        if self.service.is_running():
+            self.service.refresh()
 
     # --- Opções ---
 
@@ -243,4 +269,5 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
 
     def stop(self):
         self._install_sys_filter(False)
+        self.phone_service.stop()
         self.service.stop()

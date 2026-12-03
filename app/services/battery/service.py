@@ -22,7 +22,9 @@ from PySide6.QtCore import QObject, Signal
 
 from app.services.battery import (
     bluetooth,
+    hid_standard,
     hid_win,
+    kdeconnect,
     logitech,
     mouse_1k,
     razer,
@@ -48,10 +50,10 @@ BURST_DELAYS_S = (0.3, 1.0, 3.0, 6.0)
 # de MISSING_TTL_S deixa de ser procurado.
 # Fontes que mandam dados sem parar (controles): sumir de uma leitura = desligado/desconectado, sem carência.
 # O Bluetooth genérico entra aqui também: o "conectado" do Windows é confiável, então sumir é ter desconectado.
-STREAMING_SOURCES = frozenset({"xinput", "sony", "switch", bluetooth.SOURCE})
+STREAMING_SOURCES = frozenset({"xinput", "sony", "switch", bluetooth.SOURCE, kdeconnect.SOURCE})
 # Fontes que sabem se o aparelho (dongle/mouse no cabo) ainda está espetado: quem sumiu e não está mais espetado sai
 # na hora, sem carência (a carência é para mouse dormindo, com o dongle ainda no PC).
-PRESENCE_SOURCES = frozenset({f.source for f in mouse_1k.FAMILIES} | {razer.SOURCE})
+PRESENCE_SOURCES = frozenset({f.source for f in mouse_1k.FAMILIES} | {razer.SOURCE, hid_standard.SOURCE})
 CONFIRM_DELAY_S = 0.5     # controle faltou uma vez: lê de novo em seguida para confirmar
 ACTIVITY_CHECK_S = 1.0
 ACTIVITY_GAP_S = 5.0
@@ -74,11 +76,15 @@ for _fam in mouse_1k.FAMILIES:            # VXE e Redragon dividem o VID 3554: a
 
 
 def bluetooth_skip(hids: list, devices: list[BatteryDevice]) -> set[str]:
-    """Endereços Bluetooth que um leitor próprio já cobre: interface HID por Bluetooth de um fabricante cuja fonte
-    entregou algum dispositivo nesta leitura."""
+    """Endereços Bluetooth que um leitor próprio (ou o HID padrão) já cobre nesta leitura."""
     sources = {d.source for d in devices}
-    return {addr for addr, vid in bluetooth.hid_addresses(hids).items()
+    skip = {addr for addr, vid in bluetooth.hid_addresses(hids).items()
             if DEDICATED_SOURCES.get(vid, set()) & sources}
+    std_ids = {d.id for d in devices if d.source == hid_standard.SOURCE}
+    if std_ids:
+        covered_hids = [h for h in hids if f"{hid_standard.SOURCE}:{(h.serial or h.path).lower()}" in std_ids]
+        skip |= set(bluetooth.hid_addresses(covered_hids))
+    return skip
 
 
 _pool: Optional[ThreadPoolExecutor] = None
@@ -113,21 +119,20 @@ class Reading(list):
 
 def present_ids(hids: list) -> set[str]:
     try:
-        return mouse_1k.present_ids(hids) | razer.present_ids(hids)
+        return mouse_1k.present_ids(hids) | razer.present_ids(hids) | hid_standard.present_ids(hids)
     except Exception:  # noqa: BLE001 - sem essa informação vale a carência normal
         log.exception("battery: present ids")
         return set()
 
 
 def read_all_sources() -> list[BatteryDevice]:
-    """Fontes em paralelo (a leitura leva o tempo da mais lenta, não a soma). O Bluetooth genérico do Windows vem
-    depois, porque pula o que as outras já entregaram."""
+    """Fontes em paralelo (a leitura leva o tempo da mais lenta, não a soma). O HID padrão e o Bluetooth genérico do
+    Windows vêm depois, porque pulam o que os leitores dedicados já entregaram."""
     t0 = time.monotonic()
     times: dict[str, float] = {}
     pool = _executor()
     xin = pool.submit(_timed, "xinput", xinput.read_devices, times)
-    vendors = {sony.SONY_VID, logitech.LOGI_VID, switch_pro.NINTENDO_VID, MICROSOFT_VID, razer.RAZER_VID}
-    hids = _timed("enumerate", lambda: hid_win.enumerate_hid(vendors | mouse_1k.vendor_ids()), times)
+    hids = _timed("enumerate", hid_win.enumerate_hid, times)
     hid_jobs = [pool.submit(_timed, name, (lambda fn=fn: fn(hids)), times)
                 for name, fn in (("sony", sony.read_devices), ("switch", switch_pro.read_devices),
                                  ("logitech", logitech.read_devices), ("mouse_1k", mouse_1k.read_devices),
@@ -135,9 +140,12 @@ def read_all_sources() -> list[BatteryDevice]:
     devices: list[BatteryDevice] = list(xin.result())
     for job in hid_jobs:                    # ordem fixa: a saída não depende de quem terminou antes
         devices += job.result()
-    pool.submit(mouse_1k.log_candidates)    # uma vez por execução, fora do caminho da leitura
+    covered_vids = {vid for vid, srcs in DEDICATED_SOURCES.items() if srcs & {d.source for d in devices}}
+    devices += _timed("hid_std", lambda: hid_standard.read_devices(hids, skip_vids=covered_vids), times)
+    pool.submit(mouse_1k.log_candidates, lambda: hids)    # uma vez por execução, fora do caminho da leitura
     skip = bluetooth_skip(hids, devices)
     devices += _timed("bluetooth", lambda: bluetooth.read_devices(skip), times)
+    devices += _timed("kdeconnect", kdeconnect.read_devices, times)
     log.debug("battery: read %.2fs (%s)", time.monotonic() - t0,
               ", ".join(f"{k} {v:.2f}" for k, v in sorted(times.items())))
     return Reading(devices, present_ids(hids))
