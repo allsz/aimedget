@@ -426,6 +426,9 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         if self._idle_drift_tick(now):
             needs_update = True
 
+        if self._orb_magnet_tick(dt):
+            needs_update = True
+
         if self._idle_blend_tick(dt):
             needs_update = True
 
@@ -570,7 +573,8 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
 
         if p < 0.998:
             render_idle_dot_dual_aura(
-                painter, card_rect, self._idle_phase_sec, hub=idle_hub, animate=animations_enabled()
+                painter, card_rect, self._idle_phase_sec, hub=idle_hub, animate=animations_enabled(),
+                magnet=self._orb_magnet.state(),
             )
             if p > 0.002:
                 disc = self._pl("disc")

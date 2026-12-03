@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QMouseEvent, QPixmap
+from PySide6.QtCore import QBuffer, QIODevice, QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QImage, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from app.core.config_manager import config_manager
@@ -395,10 +395,14 @@ class TransportCaps(FreeShapeBase):
 class SkinSwitchColors(FreeShapeBase):
     def test_a_skin_built_off_screen_takes_the_cover_without_the_idle_wave(self):
         """Trocar para o Vinil: a capa chega antes da janela aparecer; os botões já nascem na cor da capa."""
-        from app.widgets.music.skins.preview_media import preview_media
+        cover = QImage(64, 64, QImage.Format.Format_ARGB32)
+        cover.fill(0xFFD62828)
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        cover.save(buf, "PNG")
         skin = VinylMusicSkin(scale=0.5)
         with mock.patch(ANIM, return_value=True):
-            skin._update_and_cache_cover(preview_media().cover_bytes)
+            skin._update_and_cache_cover(bytes(buf.data()))
         self.assertFalse(skin._idle_trans_active)
         self.assertEqual(skin._idle_wave_state()[3], True)   # já mostra a capa (botões com a paleta dela)
         self.assertIs(skin.current_palette, skin.target_palette)

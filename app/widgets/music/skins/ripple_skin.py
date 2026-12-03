@@ -432,7 +432,8 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
         has_any_cover = (self._ripple_src is not None) or (cover_pm is not None and not cover_pm.isNull())
 
         if p < 0.998 or not has_any_cover:
-            idle_pal = render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled())
+            idle_pal = render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled(),
+                                                 magnet=self._orb_magnet.state())
             cx, cy = card_rect.center().x(), card_rect.center().y()
             k = self._ring_k()
 

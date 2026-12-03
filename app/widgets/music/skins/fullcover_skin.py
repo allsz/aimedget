@@ -373,7 +373,8 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
         has_any_cover = cover_pm is not None and not cover_pm.isNull()
 
         if p < 0.998 or not has_any_cover:
-            render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled())
+            render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled(),
+                                      magnet=self._orb_magnet.state())
             if p > 0.002 and has_any_cover:
                 origin, _r = self._play_center()
                 max_r = math.hypot(card_rect.width(), card_rect.height())

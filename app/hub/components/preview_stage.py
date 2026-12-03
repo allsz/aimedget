@@ -11,6 +11,7 @@ from PySide6.QtCore import QEasingCurve, Qt, QRectF, QVariantAnimation
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QWidget, QSizePolicy
 
+from app.core.i18n import i18n
 from app.core.preview_registry import WidgetSpec, SkinSpec
 from app.core.widget_animator import animations_enabled
 from app.hub.theme import HubTheme, THEME_LIGHT
@@ -37,6 +38,7 @@ class PreviewStage(QWidget):
 
         self._cached_pixmap: QPixmap | None = None
         self._cache_key: tuple | None = None
+        i18n.language_changed.connect(self._on_language_changed)
         self._prev_pixmap: QPixmap | None = None
         self._swap_progress: float = 1.0
 
@@ -96,6 +98,9 @@ class PreviewStage(QWidget):
         self._state = state
         self._invalidate_cache()
         self.update()
+
+    def _on_language_changed(self, _lang: str):
+        self.update()   # a chave do cache leva o idioma: redesenha com o texto novo
 
     def _invalidate_cache(self):
         self._cached_pixmap = None
@@ -169,7 +174,7 @@ class PreviewStage(QWidget):
         dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else float(self.devicePixelRatio())
         theme_dark = getattr(self._theme, "mode", "dark")
         spec_id = self._spec.id if self._spec else ""
-        cache_key = (round(w), round(h), dpr, theme_dark, spec_id)
+        cache_key = (round(w), round(h), dpr, theme_dark, spec_id, i18n.current_language)
 
         if self._cached_pixmap is None or self._cache_key != cache_key:
             self._cached_pixmap = self._render_preview_pixmap(w, h, dpr)

@@ -9,6 +9,7 @@ tema/acento para que a órbita lenta (~18 s a 20 FPS) custe quase zero CPU.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 import math
@@ -18,6 +19,7 @@ from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPixmap, QRadialGradie
 
 from app.core.nothing_theme import live_hub_theme
 from app.hub.theme import HubTheme
+from app.widgets.music.skins.orb_magnet import PULL, SHRINK
 
 # Parâmetros escolhidos no Music Idle Background Lab ("11 - Dot-Matrix Dual Aura")
 ACCENT_TINT = 0.14
@@ -110,9 +112,23 @@ def idle_backdrop_palette(hub: HubTheme) -> IdleBackdropPalette:
     )
 
 
+_preview_hub: HubTheme | None = None   # tema do Hub enquanto uma miniatura é desenhada (ver `still_preview`)
+
+
+@contextmanager
+def still_preview(hub: HubTheme):
+    """Miniatura do Hub: o fundo ocioso segue `hub` (o tema do cartão) e fica sem os orbes, que são animados."""
+    global _preview_hub
+    saved, _preview_hub = _preview_hub, hub
+    try:
+        yield
+    finally:
+        _preview_hub = saved
+
+
 def current_idle_hub() -> HubTheme:
     """HubTheme ativo (respeita Sistema / Claro / Escuro / OLED e cor de destaque)."""
-    return live_hub_theme()
+    return _preview_hub or live_hub_theme()
 
 
 def _make_orb_pixmap(center_color: QColor, softness: float = SOFTNESS) -> QPixmap:
@@ -148,7 +164,7 @@ def _make_dot_tile(dot_color: QColor, tile_px: int = _DOT_TILE_PX) -> QPixmap:
 
 
 # Cache de texturas por (mode, accent_hex) para evitar alocar QPixmap por quadro
-_texture_cache: dict[tuple[str, str], tuple[QPixmap, QPixmap, QPixmap]] = {}
+_texture_cache: dict[tuple[str, str, int], tuple[QPixmap, QPixmap, QPixmap]] = {}
 
 
 def invalidate_idle_backdrop_cache() -> None:
@@ -156,16 +172,17 @@ def invalidate_idle_backdrop_cache() -> None:
     _texture_cache.clear()
 
 
-def _get_textures(hub: HubTheme, pal: IdleBackdropPalette) -> tuple[QPixmap, QPixmap, QPixmap]:
-    key = (hub.mode, hub.accent)
+def _get_textures(hub: HubTheme, pal: IdleBackdropPalette, boost: int = 1) -> tuple[QPixmap, QPixmap, QPixmap]:
+    """`boost=2`: orbes com o dobro da opacidade, para brilhar sob o mouse com um desenho só (ver `orb_magnet`)."""
+    key = (hub.mode, hub.accent, boost)
     cached = _texture_cache.get(key)
     if cached is not None:
         return cached
 
     if pal.is_dark:
         warm_col = QColor(pal.accent)
-        warm_col.setAlpha(round(_DARK_WARM_OPACITY * 255))
-        cool_col = QColor(110, 155, 235, round(_DARK_COOL_OPACITY * 255))
+        warm_col.setAlpha(round(_DARK_WARM_OPACITY * boost * 255))
+        cool_col = QColor(110, 155, 235, round(_DARK_COOL_OPACITY * boost * 255))
         textures = (
             _make_orb_pixmap(warm_col, _DARK_SOFTNESS),
             _make_orb_pixmap(cool_col, _DARK_SOFTNESS),
@@ -174,8 +191,8 @@ def _get_textures(hub: HubTheme, pal: IdleBackdropPalette) -> tuple[QPixmap, QPi
     else:
         warm_alpha = min(0.45, ACCENT_TINT * 1.45 + 0.04)
         warm_col = QColor(pal.accent)
-        warm_col.setAlpha(round(warm_alpha * 255))
-        cool_col = QColor(68, 96, 168, round((0.20 + ACCENT_TINT * 0.55) * 255))
+        warm_col.setAlpha(round(warm_alpha * boost * 255))
+        cool_col = QColor(68, 96, 168, round((0.20 + ACCENT_TINT * 0.55) * boost * 255))
         textures = (
             _make_orb_pixmap(warm_col, 0.72),
             _make_orb_pixmap(cool_col, 0.72),
@@ -193,6 +210,7 @@ def render_idle_dot_dual_aura(
     phase_sec: float = 0.0,
     hub: HubTheme | None = None,
     animate: bool = True,
+    magnet: tuple[float, float, float] | None = None,
 ) -> IdleBackdropPalette:
     """
     Desenha o fundo ocioso "Dot-Matrix Dual Aura" dentro de `card_rect` (já recortado).
@@ -202,6 +220,8 @@ def render_idle_dot_dual_aura(
     2. Lavagem suave fixa nos cantos (quente no topo-direito, fria na base-esquerda).
     3. Dois orbes pré-renderizados (`QPixmap`) orbitando lentamente (18 s) quando `animate=True`.
     4. Grade sutil de micro-pontos (`QBrush` em ladrilho) sobre toda a superfície.
+
+    `magnet` = (x, y, força 0-1) puxa os orbes para o mouse (ver `orb_magnet`).
     """
     resolved = hub or current_idle_hub()
     pal = idle_backdrop_palette(resolved)
@@ -233,35 +253,35 @@ def render_idle_dot_dual_aura(
         painter.fillRect(card_rect, g_cool)
 
     # 3. Orbes pré-renderizados com deriva orbital suave (Screen blend em Dark/OLED)
-    warm_pm, cool_pm, dot_tile = _get_textures(resolved, pal)
-    if pal.is_dark:
-        orb_size = w * _DARK_ORB_SIZE_RATIO
-        cool_size = orb_size
-    else:
-        orb_size = (140.0 + SOFTNESS * 110.0) * (w / 410.0)
-        cool_size = orb_size * 0.95
-    t = (phase_sec * (2.0 * math.pi / ORBIT_SECONDS)) if animate else 0.0
+    warm_pm, cool_pm, dot_tile = _get_textures(resolved, pal, 2 if magnet else 1)
+    if _preview_hub is None:   # miniatura do Hub: sem orbes
+        if pal.is_dark:
+            orb_size = w * _DARK_ORB_SIZE_RATIO
+            cool_size = orb_size
+        else:
+            orb_size = (140.0 + SOFTNESS * 110.0) * (w / 410.0)
+            cool_size = orb_size * 0.95
+        t = (phase_sec * (2.0 * math.pi / ORBIT_SECONDS)) if animate else 0.0
 
-    painter.save()
-    if pal.is_dark:
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+        painter.save()
+        if pal.is_dark:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
 
-    wx = x0 + w * 0.50 + math.cos(t) * (w * 0.33) - orb_size * 0.5
-    wy = y0 + h * 0.50 + math.sin(t * 1.3) * (h * 0.34) - orb_size * 0.5
-    painter.drawPixmap(
-        QRectF(wx, wy, orb_size, orb_size),
-        warm_pm,
-        QRectF(0, 0, warm_pm.width(), warm_pm.height()),
-    )
-
-    cx = x0 + w * 0.50 + math.cos(t + math.pi) * (w * 0.34) - cool_size * 0.5
-    cy = y0 + h * 0.50 + math.sin((t + math.pi) * 0.9) * (h * 0.33) - cool_size * 0.5
-    painter.drawPixmap(
-        QRectF(cx, cy, cool_size, cool_size),
-        cool_pm,
-        QRectF(0, 0, cool_pm.width(), cool_pm.height()),
-    )
-    painter.restore()
+        mx, my, m = magnet or (0.0, 0.0, 0.0)
+        if m > 0.0:
+            painter.setOpacity(painter.opacity() * (1.0 + m) * 0.5)   # texturas em dobro: de 1x a 2x de brilho
+        for pm, size, ox, oy in (
+            (warm_pm, orb_size, math.cos(t) * 0.33, math.sin(t * 1.3) * 0.34),
+            (cool_pm, cool_size, math.cos(t + math.pi) * 0.34, math.sin((t + math.pi) * 0.9) * 0.33),
+        ):
+            cx, cy = x0 + w * (0.50 + ox), y0 + h * (0.50 + oy)
+            cx += (mx - cx) * PULL * m
+            cy += (my - cy) * PULL * m
+            size *= 1.0 - SHRINK * m
+            painter.drawPixmap(
+                QRectF(cx - size * 0.5, cy - size * 0.5, size, size), pm, QRectF(0, 0, pm.width(), pm.height())
+            )
+        painter.restore()
 
     # 4. Grade tátil de micro-pontos
     painter.save()

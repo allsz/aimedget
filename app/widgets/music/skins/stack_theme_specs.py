@@ -33,7 +33,7 @@ def _themed(theme: stack_theme.StackTheme):
     saved = (skin.skin_theme, skin.pastel_theme, skin.target_pastel_theme)
     try:
         skin.skin_theme = theme
-        skin.pastel_theme = skin.target_pastel_theme = skin._palette_for(None)
+        skin.pastel_theme = skin.target_pastel_theme = skin.preview_palette()
         skin._apply_art_margin()
         yield skin
     finally:

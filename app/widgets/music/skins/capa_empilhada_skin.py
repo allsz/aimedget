@@ -311,18 +311,22 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
             return lerp_pastel_theme(self.skin_theme.palette, self.skin_theme.palette, 0.0)   # cópia
         return extract_pastel_theme_from_image(img)
 
-    def apply_preview_media(self, media):
+    def preview_palette(self) -> PastelStackTheme:
+        """Paleta das miniaturas: a do tema; sem ela, âmbar suave (o preto da capa padrão não tem matiz para extrair)."""
+        amber = QImage(40, 40, QImage.Format.Format_ARGB32)
+        amber.fill(QColor("#FFA13D"))   # o âmbar do logo, igual em todo tema do app
+        return self._palette_for(amber)
+
+    def apply_preview_look(self):
         """
         Miniatura do Hub: visual ORIGINAL da skin (os temas têm a própria galeria, em stack_theme_specs) com a capa
-        direto na frente da pilha, sem a animação de revelação do player.
+        padrão, preta com o logo âmbar, na frente da pilha.
         """
         self.skin_theme = stack_theme.DEFAULT_THEME
         # A margem transparente nasceu do tema do usuário; com o tema padrão ela some. Sem recalcular, a janela
         # continua maior que o natural_size (490x240) e o cartão sai descentralizado no palco do Hub.
         self._apply_art_margin()
-        self.album_pixmap = QPixmap.fromImage(media.cover)
-        self._main_cover_pm = self._prepare_square_cover(media.cover, 380)
-        self.pastel_theme = self.target_pastel_theme = self._palette_for(media.backdrop)
+        self.pastel_theme = self.target_pastel_theme = self.preview_palette()
 
     def reload_skin_theme(self):
         """Relê o tema escolhido (barato se nada mudou). Chamado ao mostrar o widget e quando o Hub aplica um tema."""

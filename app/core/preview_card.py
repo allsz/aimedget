@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget, QSizePolicy
 
+from app.core.i18n import i18n
 from app.core.preview_registry import WidgetSpec, SkinSpec
 from app.core.typography import get_ui_font
 from app.hub.theme import HubTheme, THEME_DARK
@@ -63,6 +64,7 @@ class PreviewCard(QWidget):
 
         self._cached_pixmap: QPixmap | None = None
         self._cache_key: tuple | None = None
+        i18n.language_changed.connect(self._on_language_changed)
 
         self._available = getattr(spec, "available", True)
         self.setCursor(Qt.CursorShape.PointingHandCursor if self._available else Qt.CursorShape.ArrowCursor)
@@ -172,6 +174,9 @@ class PreviewCard(QWidget):
         self._state = state
         self._invalidate_cache()
         self.update()
+
+    def _on_language_changed(self, _lang: str):
+        self.update()   # a chave do cache leva o idioma: redesenha com o texto novo
 
     def _invalidate_cache(self):
         self._cached_pixmap = None
@@ -314,6 +319,7 @@ class PreviewCard(QWidget):
             int(round(stage_rect.height())),
             dpr,
             self._theme.mode,
+            i18n.current_language,   # o texto dentro da miniatura é traduzido
             id(self._state),
         )
 
