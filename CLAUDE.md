@@ -40,7 +40,7 @@ que estiverem secas.
   quadros. As opções (`autumn_options.py`) abrem com "Pour" (420 ms, reversível) e a dissolvência da troca acompanha
   a dobra (`SplitFold`). O Outono guarda a própria cor de destaque (`_accent_prefix`). Protótipos
   `mockups/autumn-ridge-theme.html` e `mockups/autumn-theme-options.html`. **Sálvia** (`SAGE_THEMES`, fundo liso, cores
-  escolhidas em `mockups/sage-theme.html`) só tem a linha Modo; trocar entre os dois fecha uma seção com a curva
+  escolhidas em `mockups/sage-theme.html`) e **Lavanda** (`LAVENDER_THEMES`, `mockups/lavender-dark-theme.html`) só têm a linha Modo; trocar entre eles fecha uma seção com a curva
   espelhada enquanto a outra abre (`ThemeOptionsStack`), para a altura não tremer.
 - **Troca de visual do mixer:** não usa a foto do `theme_crossfade`. 200 ms, mola MORPH 320/20 no cartão; se algum dos
   dois visuais tem figurinhas, "Encolhe e salta" (elas se recolhem, depois saem da borda), senão só a mola de morph

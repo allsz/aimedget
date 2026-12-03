@@ -539,6 +539,15 @@ class ConfigManager:
         self._data.setdefault("hub", {})["sage_mode"] = str(mode)
         self._save()
 
+    def get_lavender_mode(self) -> str:
+        """Modo do tema Lavanda: 'light' (padrão) ou 'dark'."""
+        value = self._data.get("hub", {}).get("lavender_mode")
+        return value if value in ("light", "dark") else "light"
+
+    def set_lavender_mode(self, mode: str):
+        self._data.setdefault("hub", {})["lavender_mode"] = str(mode)
+        self._save()
+
     def _accent_prefix(self) -> str:
         """Outono e Sálvia guardam a própria cor de destaque: a 1ª vez usam a do tema, uma troca feita neles fica neles,
         e sair devolve a cor que os outros temas usam."""

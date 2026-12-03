@@ -17,7 +17,7 @@ from app.hub.components.autumn_options import AutumnOptions
 from app.hub.components.dot_field import DotGrid
 from app.hub.hub_window import AimedgetHubWindow
 from app.hub.theme import (
-    AUTUMN, AUTUMN_THEMES, SAGE, SAGE_THEMES, THEME_AUTUMN_DARK, THEME_AUTUMN_LIGHT, THEME_DARK, THEME_LAVENDER,
+    AUTUMN, AUTUMN_THEMES, LAVENDER, LAVENDER_THEMES, SAGE, SAGE_THEMES, THEME_AUTUMN_DARK, THEME_AUTUMN_LIGHT, THEME_DARK,
     THEME_LIGHT, THEME_TRUE_DARK, autumn_theme, default_accent, get_hub_stylesheet,
     icon_accent, resolve_theme,
 )
@@ -57,7 +57,7 @@ def _keep_config(test: unittest.TestCase):
     test.addCleanup(restore)
     config_manager._data["hub"] = dict(hub)
     for key in ("accent_color", "accent_hue", "autumn_accent_color", "autumn_accent_hue", "autumn_mode",
-                "autumn_backdrop", "sage_mode", "sage_accent_color", "sage_accent_hue"):
+                "autumn_backdrop", "sage_mode", "sage_accent_color", "sage_accent_hue", "lavender_mode"):
         config_manager._data["hub"].pop(key, None)
 
 
@@ -109,8 +109,8 @@ class PaletteTests(unittest.TestCase):
         from app.widgets.timer.skins.nothing_dot_skin import _resolve_nothing_colors
         from app.widgets.timer.skins.skin import TimerState, paint_windows_timer
         keys = {THEME_TRUE_DARK.mode: "black"}
-        for theme in (THEME_LIGHT, THEME_LAVENDER, THEME_DARK, THEME_TRUE_DARK, *AUTUMN_THEMES.values(),
-                      *SAGE_THEMES.values()):
+        for theme in (THEME_LIGHT, THEME_DARK, THEME_TRUE_DARK, *AUTUMN_THEMES.values(),
+                      *SAGE_THEMES.values(), *LAVENDER_THEMES.values()):
             with self.subTest(theme.mode):
                 want = QColor(theme.bg if theme.is_dark else theme.panel).name()
                 img = QPixmap(164, 164).toImage()
@@ -130,7 +130,7 @@ class PaletteTests(unittest.TestCase):
                 self.assertNotEqual(dot["screen_top"].name(), want)   # a tela aparece dentro do cartão
 
     def test_the_icon_follows_the_theme_accent(self):
-        for theme in (THEME_LAVENDER, *AUTUMN_THEMES.values(), *SAGE_THEMES.values()):
+        for theme in (*LAVENDER_THEMES.values(), *AUTUMN_THEMES.values(), *SAGE_THEMES.values()):
             self.assertEqual(icon_accent(theme, None), theme.accent)
             self.assertEqual(icon_accent(theme, "#3366FF"), "#3366FF")
         for theme in (THEME_LIGHT, THEME_DARK, THEME_TRUE_DARK):
@@ -142,8 +142,8 @@ class PaletteTests(unittest.TestCase):
             themed = TimerTheme(colors=(("panel", QColor("#f3ecff")),)).apply_to(base)
             self.assertEqual(QColor(themed.widget_bg), QColor("#f3ecff"))
 
-    def test_sage_text_is_readable(self):
-        for theme in SAGE_THEMES.values():
+    def test_sage_and_lavender_text_is_readable(self):
+        for theme in (*SAGE_THEMES.values(), *LAVENDER_THEMES.values()):
             for ink, back in ((theme.text, theme.panel), (theme.body, theme.panel), (theme.mute, theme.panel),
                               (theme.mute, theme.panel2), (theme.nav or theme.mute, theme.sidebar_bg),
                               (theme.text, theme.bg), (theme.ink, theme.accent), (theme.pill_ink, theme.pill)):
@@ -453,6 +453,41 @@ class HubTests(unittest.TestCase):
             # 2 px: arredondamento das duas alturas em inteiros
             steps = [b - a for a, b in zip(seen, seen[1:])]
             self.assertTrue(all(s <= 2 for s in steps) if down else all(s >= -2 for s in steps), (pick, seen))
+
+    def test_lavender_has_two_modes_and_remembers_them(self):
+        self._open(False)
+        self._pick(LAVENDER)
+        page = self.win.page_gen
+        self.assertTrue(page.lavender_options.isVisible())
+        self.assertEqual(self.win._current_theme, LAVENDER_THEMES["light"])
+        page.lavender_options.mode_group.button("lavender_dark").click()
+        self.assertEqual(self.win._current_theme, LAVENDER_THEMES["dark"])
+        self.assertEqual(config_manager.get_lavender_mode(), "dark")
+        self._pick("light")
+        self.assertFalse(page.lavender_options.isVisible())
+        self._pick(LAVENDER)
+        self.assertEqual(self.win._current_theme.mode, "lavender_dark")
+
+    def test_lavender_options_open_and_swap_without_a_bounce(self):
+        self._open(True)
+        page, card = self.win.page_gen, self.win.page_gen._general_card
+        self._pick(LAVENDER)
+        seen = _drive(card, page.lavender_options)
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreater(len(set(seen)), 4)
+        self._pick(SAGE)   # mesma altura: o cartão fica parado (2 px: arredondamento)
+        seen = _drive(card, page.lavender_options, page.sage_options)
+        self.assertLessEqual(max(seen) - min(seen), 2)
+        self.assertFalse(page.lavender_options.isVisible())
+        self.assertTrue(page.sage_options.isVisible())
+
+    def test_switching_lavender_mode_animates(self):
+        self._open(True)
+        self._pick(LAVENDER)
+        _drive(self.win.page_gen._general_card, self.win.page_gen.lavender_options)
+        with mock.patch.object(hub_window, "mode_crossfade", wraps=hub_window.mode_crossfade) as fade:
+            self.win.page_gen.lavender_options.mode_group.button("lavender_dark").click()
+        fade.assert_called_once()
 
     def test_the_field_sleeps_when_the_pointer_is_still_or_away(self):
         self._open(True)

@@ -451,6 +451,7 @@ class AimedgetHubWindow(QMainWindow):
             on_autumn_mode=self._change_autumn_mode,
             on_autumn_backdrop=self._change_autumn_backdrop,
             on_sage_mode=self._change_sage_mode,
+            on_lavender_mode=self._change_lavender_mode,
             current_pref=self._theme_preference,
             current_lang=config_manager.get_language("pt"),
             theme=self._current_theme,
@@ -580,6 +581,13 @@ class AimedgetHubWindow(QMainWindow):
             return
         self._stop_wipe()
         config_manager.set_sage_mode(mode)
+        self._switch_mode_animated(resolve_theme(self._theme_preference))
+
+    def _change_lavender_mode(self, mode: str):
+        if mode == config_manager.get_lavender_mode():
+            return
+        self._stop_wipe()
+        config_manager.set_lavender_mode(mode)
         self._switch_mode_animated(resolve_theme(self._theme_preference))
 
     def _change_autumn_backdrop(self, backdrop: str):

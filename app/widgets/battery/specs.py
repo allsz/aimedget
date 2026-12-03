@@ -13,7 +13,6 @@ from app.widgets.battery.card_painter import (
     PALETTES,
     THEME_BLACK,
     THEME_DARK,
-    THEME_LAVENDER,
     THEME_LIGHT,
     paint_battery_card,
 )
@@ -47,8 +46,6 @@ def paint_battery(p: QPainter, rect: QRectF, state=None, theme=None):
         card_mode = THEME_BLACK
     elif mode in PALETTES:
         card_mode = mode
-    elif mode == "lavender":
-        card_mode = THEME_LAVENDER
     elif theme is not None and not getattr(theme, "is_dark", True):
         card_mode = THEME_LIGHT
     else:
