@@ -29,7 +29,7 @@ from app.hub.components.message_dialog import confirm
 from app.hub.dwm_helper import apply_windows_dwm_titlebar, mix_hex, set_dark_frame, set_titlebar_colors
 from app.hub.hub_icon import create_aimedget_icon, create_aimedget_clean_icon, set_icon_accent
 from app.hub.service_bridge import get_service_bridge
-from app.hub.theme import HubTheme, get_hub_stylesheet, resolve_theme
+from app.hub.theme import HubTheme, get_hub_stylesheet, icon_accent, resolve_theme
 from app.hub.tray_manager import AimedgetTrayIcon
 
 
@@ -71,6 +71,7 @@ class AimedgetHubWindow(QMainWindow):
         self._titlebar_hex: str | None = None   # cor que a barra nativa mostra agora (a troca de modo parte dela)
 
         self._pending_accent = config_manager.get_hub_accent()
+        self._icon_accent = icon_accent(self._current_theme, self._pending_accent)
         self._icons_pending = False
         self._gesture_dragged = False   # o gesto atual no seletor foi um ARRASTO (ao vivo, sem a animação de pintura)
         self._accent_timer = QTimer(self)
@@ -565,8 +566,7 @@ class AimedgetHubWindow(QMainWindow):
             return
         self._accent_timer.stop()
         self._pending_accent = accent
-        self.page_gen.use_accent(accent)
-        self._refresh_icons()
+        self.page_gen.use_accent(accent)   # o ícone acompanha em _switch_mode_animated
 
     def _change_autumn_mode(self, mode: str):
         if mode == config_manager.get_autumn_mode():
@@ -645,6 +645,8 @@ class AimedgetHubWindow(QMainWindow):
             self._apply_theme(resolved, titlebar=False)
             get_service_bridge().on_theme_changed(resolved)
             self._refresh_windows_looks()   # o Windows pode ter trocado de modo junto (app em "Sistema")
+        if icon_accent(resolved, self._pending_accent) != self._icon_accent:
+            self._refresh_icons()
 
     def _change_accent(self, accent, committed: bool):
         """Cor de destaque (matiz, '#RRGGBB' ou None = laranja padrão). Ao vivo enquanto arrasta; salva e atualiza
@@ -720,7 +722,8 @@ class AimedgetHubWindow(QMainWindow):
 
     def _refresh_icons(self):
         """Recolore o ícone da janela, da bandeja e do app com o matiz atual."""
-        set_icon_accent(self._pending_accent)
+        self._icon_accent = icon_accent(resolve_theme(self._theme_preference, None), self._pending_accent)
+        set_icon_accent(self._icon_accent)
         icon = create_aimedget_clean_icon(64)
         self.setWindowIcon(icon)
         QApplication.instance().setWindowIcon(icon)

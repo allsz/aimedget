@@ -36,7 +36,7 @@ def _fake_window(preference: str, current):
     applied = []
     shell = QWidget()
     shell.resize(200, 120)
-    win = SimpleNamespace(
+    win = SimpleNamespace(_pending_accent=None, _icon_accent=None,
         _theme_preference=preference,
         _current_theme=current,
         _current_theme_before_mode=current,

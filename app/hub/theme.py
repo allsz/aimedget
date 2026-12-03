@@ -287,6 +287,11 @@ def default_accent(theme: HubTheme) -> str:
     return (THEME_DARK if theme.is_dark else THEME_LIGHT).accent
 
 
+def icon_accent(theme: HubTheme, accent):
+    """Cor do ícone do app: a escolhida; sem escolha, a do tema (None = âmbar oficial, nos temas sem cor própria)."""
+    return default_accent(theme) if accent is None and has_own_accent(theme) else accent
+
+
 def get_windows_system_theme() -> str:
     """Detecta se o Windows está configurado em tema 'light' ou 'dark'."""
     try:

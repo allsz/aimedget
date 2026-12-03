@@ -69,7 +69,9 @@ def _current_accent():
     global _hue_loaded, _accent
     if not _hue_loaded:
         from app.core.config_manager import config_manager
-        _accent = config_manager.get_hub_accent()
+        from app.hub.theme import icon_accent, resolve_theme
+        accent = config_manager.get_hub_accent()
+        _accent = icon_accent(resolve_theme(config_manager.get_hub_theme("system"), accent), accent)
         _hue_loaded = True
     return _accent
 

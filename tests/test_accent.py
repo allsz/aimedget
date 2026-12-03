@@ -84,8 +84,9 @@ class TestTypedColor(unittest.TestCase):
 class TestAccentConfig(unittest.TestCase):
     def test_round_trip_for_hue_color_and_reset(self):
         hub = config_manager._data.setdefault("hub", {})
-        saved = {k: hub.get(k) for k in ("accent_hue", "accent_color")}
+        saved = {k: hub.get(k) for k in ("accent_hue", "accent_color", "theme")}
         try:
+            hub["theme"] = "dark"   # o tema real da pessoa pode guardar a cor em outra chave
             with mock.patch.object(config_manager, "_save"):
                 config_manager.set_hub_accent(200)
                 self.assertEqual(config_manager.get_hub_accent(), 200)

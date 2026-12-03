@@ -14,6 +14,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   destaque.
 
 ### Alterado
+- Ícone do app: sem cor escolhida, acompanha o destaque de Lavanda, Outono e Sálvia.
 - Widgets que seguem o app: **uma cor só por tema**. Nos temas escuros usam o fundo do app; nos claros, a cor dos
   cartões. Temas personalizados mantêm a própria cor.
 - Widgets na borda da tela: as **figurinhas do tema contam**. Ao soltar perto da borda (ou fora dela), o widget volta

@@ -18,7 +18,8 @@ from app.hub.components.dot_field import DotGrid
 from app.hub.hub_window import AimedgetHubWindow
 from app.hub.theme import (
     AUTUMN, AUTUMN_THEMES, SAGE, SAGE_THEMES, THEME_AUTUMN_DARK, THEME_AUTUMN_LIGHT, THEME_DARK, THEME_LAVENDER,
-    THEME_LIGHT, THEME_TRUE_DARK, autumn_theme, default_accent, get_hub_stylesheet, resolve_theme,
+    THEME_LIGHT, THEME_TRUE_DARK, autumn_theme, default_accent, get_hub_stylesheet,
+    icon_accent, resolve_theme,
 )
 
 app = QApplication.instance() or QApplication([])
@@ -127,6 +128,13 @@ class PaletteTests(unittest.TestCase):
                 }
                 self.assertEqual({k: c.name() for k, c in found.items()}, dict.fromkeys(found, want))
                 self.assertNotEqual(dot["screen_top"].name(), want)   # a tela aparece dentro do cartão
+
+    def test_the_icon_follows_the_theme_accent(self):
+        for theme in (THEME_LAVENDER, *AUTUMN_THEMES.values(), *SAGE_THEMES.values()):
+            self.assertEqual(icon_accent(theme, None), theme.accent)
+            self.assertEqual(icon_accent(theme, "#3366FF"), "#3366FF")
+        for theme in (THEME_LIGHT, THEME_DARK, THEME_TRUE_DARK):
+            self.assertIsNone(icon_accent(theme, None))   # âmbar oficial
 
     def test_a_custom_timer_card_color_wins(self):
         from app.widgets.timer.theme import TimerTheme
@@ -370,6 +378,18 @@ class HubTests(unittest.TestCase):
         self.assertFalse(self.win.dot_field.isVisible())
         self.assertEqual(self.win.dot_field._watched, {})
         self.assertFalse(self.win.page_gen.autumn_options.isVisible())
+
+    def test_switching_theme_or_mode_recolors_the_app_icon(self):
+        from app.hub import hub_icon
+        self.addCleanup(hub_icon.set_icon_accent, None)
+        self._open(False)
+        self._pick(SAGE)
+        options = self.win.page_gen.sage_options
+        for mode in ("light", "dark"):
+            options.mode_group.button("sage_" + mode).click()
+            self.assertEqual(hub_icon._accent, SAGE_THEMES[mode].accent)
+        self._pick("dark")
+        self.assertIsNone(hub_icon._accent)
 
     def test_mode_and_backdrop_change_the_hub_and_are_remembered(self):
         self._open(False)
