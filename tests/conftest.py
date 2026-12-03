@@ -149,6 +149,28 @@ if _battery_service is not None:
     _battery_service.real_read_all_sources = _battery_service.read_all_sources
     _battery_service.read_all_sources = lambda: []
 
+# O KDE Connect (bateria do celular) nunca abre UDP 1716 nem anuncia na rede local real nos testes:
+# sem isso, qualquer teste que instancia o HubServiceBridge/BatteryController lê `phone_enabled=True` do usuário,
+# carrega o mesmo `device_id` real e sequestra a conexão TCP do celular que está pareado com o Aimedget aberto!
+# Testes explícitos de loopback (`test_battery_phone.py`) passam `storage_dir` temporário e exercitam TLS em 127.0.0.1.
+try:
+    from app.services.battery import kdeconnect as _kdeconnect
+except ModuleNotFoundError:
+    _kdeconnect = None
+
+if _kdeconnect is not None:
+    _orig_kdec_start = _kdeconnect.KdeConnectService.start
+    _kdeconnect.KdeConnectService.broadcast_now = lambda self: None
+
+    def _test_safe_kdec_start(self):
+        from pathlib import Path
+        from app.core.paths import get_app_data_dir
+        if self._storage_dir == (Path(get_app_data_dir()) / "kdeconnect"):
+            return False
+        return _orig_kdec_start(self)
+
+    _kdeconnect.KdeConnectService.start = _test_safe_kdec_start
+
 # O modo claro/escuro do WINDOWS nunca vem do PC nos testes: o visual embutido "Windows" do mixer e do flyout de
 # Caps/Num Lock (`default_theme()`) e o modo "Sistema" do app seguem o registro, e a suíte dava resultados diferentes
 # num PC claro e num escuro. Fica fixo em escuro (o DEFAULT_THEME); os testes do modo claro trocam com mock.patch.
