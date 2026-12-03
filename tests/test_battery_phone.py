@@ -186,30 +186,23 @@ class ProtocolAndLoopbackTlsTests(unittest.TestCase):
             svc.broadcast_if_needed()
             self.assertEqual(len(sent), 1)
 
-            # Conectado e criptografado com leitura recente -> NÃO anuncia e NÃO fecha
+            # Conectado e criptografado com leitura (mesmo sem mudar por >90 s) -> NÃO anuncia e NÃO derruba!
             now = time.monotonic()
             fake_sock = mock.Mock()
             fake_sess = mock.Mock(device_id="p1", encrypted=True, percent=80.0, sock=fake_sock,
-                                  last_rx_at=now, last_req_at=0.0)
+                                  last_rx_at=now - 300.0, last_req_at=now - 120.0)
             svc._sessions["p1"] = fake_sess
             svc.broadcast_if_needed()
             self.assertEqual(len(sent), 1)
+            self.assertIn("p1", svc._sessions)
             fake_sock.write.assert_not_called()
 
-            # Conectado mas ainda sem carga (`percent=None`) -> repete `kdeconnect.battery.request` sem derrubar
+            # Conectado mas ainda sem carga (`percent=None`) -> envia `kdeconnect.battery.request` suave sem derrubar
             fake_sess.percent = None
             svc.broadcast_if_needed()
             self.assertEqual(len(sent), 1)
+            self.assertIn("p1", svc._sessions)
             fake_sock.write.assert_called_once()
-
-            # Sessão zumbi (sem resposta há >90 s após sonda) -> fecha e anuncia em UDP para reconectar
-            fake_sess.last_rx_at = now - 100.0
-            fake_sess.last_req_at = now - 30.0
-            closed = []
-            svc._close_session = lambda s, notify=True: (svc._sessions.pop(s.device_id, None), closed.append(s.device_id))
-            svc.broadcast_if_needed()
-            self.assertEqual(closed, ["p1"])
-            self.assertEqual(len(sent), 2)
 
 
 class _FakePhoneService(KdeConnectService):

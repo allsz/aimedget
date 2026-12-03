@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import struct
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -343,33 +345,52 @@ class KdeConnectService(QObject):
             self.broadcast_now()
 
     def broadcast_if_needed(self):
-        """Mantém sessões vivas e só anuncia em UDP quando falta algum celular pareado se conectar.
-        - Se um celular pareado conectou mas ainda está sem carga (`percent is None`), repete `battery.request` a cada 10 s.
-        - Se não recebe nenhum pacote há >= 60 s, envia `battery.request` como sonda leve; após >= 90 s sem resposta
-          à sonda, encerra o socket zumbi (meio-aberto no Windows) e anuncia em UDP para reconectar."""
+        """Só anuncia em UDP quando falta algum celular pareado se conectar (ou nenhum foi pareado ainda).
+        Evita que o KDE Connect Android abra uma nova conexão TCP a cada 10 s enquanto já está conectado.
+        Se algum celular pareado conectou mas ainda está sem carga (`percent is None`), envia `battery.request`
+        como pedido suave (clientes antigos/iOS respondem), mas NUNCA derruba a sessão por silêncio — o Android
+        moderno ignora `battery.request` e só envia `kdeconnect.battery` quando a porcentagem muda; sockets
+        mortos são detectados no nível TCP pelo keepalive do sistema (`_enable_tcp_keepalive`)."""
         if not self._running:
             return
         paired = self._get_paired()
-        now = time.monotonic()
-        stale: list[_PeerSession] = []
         for did in paired:
             sess = self._sessions.get(did)
-            if sess is None or not sess.encrypted:
-                continue
-            last_rx = getattr(sess, "last_rx_at", now)
-            last_req = getattr(sess, "last_req_at", 0.0)
-            if last_req > last_rx and (now - last_rx) >= 90.0:
-                stale.append(sess)
-            elif sess.percent is None:
+            if sess is not None and sess.encrypted and sess.percent is None:
                 self._send_battery_request(sess)
-            elif (now - last_rx) >= 60.0 and (now - last_req) >= 60.0:
-                self._send_battery_request(sess)
-        for sess in stale:
-            log.debug("kdeconnect: sessão zumbi %s sem resposta há >90 s; reconectando", sess.device_id[:8])
-            self._close_session(sess, notify=True)
         if paired and all(did in self._sessions and self._sessions[did].encrypted for did in paired):
             return
         self.broadcast_now()
+
+    @staticmethod
+    def _enable_tcp_keepalive(sock: QSslSocket, idle_ms: int = 30_000, interval_ms: int = 5_000) -> None:
+        """Ativa keepalive TCP rápido no Windows (30 s ocioso / 5 s entre sondas) para detectar celular que saiu
+        da rede sem depender de resposta de aplicação (o Android moderno não responde a `battery.request`)."""
+        sock.setSocketOption(QAbstractSocket.SocketOption.KeepAliveOption, 1)
+        if sys.platform != "win32":
+            return
+        try:
+            fd = int(sock.socketDescriptor())
+            if fd <= 0:
+                return
+            import ctypes
+            ws2 = ctypes.WinDLL("ws2_32")
+            SIO_KEEPALIVE_VALS = 0x98000004
+            in_buf = struct.pack("III", 1, int(idle_ms), int(interval_ms))
+            out_bytes = ctypes.c_ulong(0)
+            ws2.WSAIoctl(
+                ctypes.c_void_p(fd),
+                ctypes.c_ulong(SIO_KEEPALIVE_VALS),
+                ctypes.c_char_p(in_buf),
+                ctypes.c_ulong(len(in_buf)),
+                None,
+                ctypes.c_ulong(0),
+                ctypes.byref(out_bytes),
+                None,
+                None,
+            )
+        except Exception:
+            pass
 
     def broadcast_now(self):
         if not self._running or self._udp is None or not self._tcp_port:
@@ -450,6 +471,7 @@ class KdeConnectService(QObject):
 
     def _on_encrypted(self, sess: _PeerSession):
         sess.encrypted = True
+        self._enable_tcp_keepalive(sess.sock)
         cert = sess.sock.peerCertificate()
         if cert.isNull():
             self._close_session(sess, notify=False)
