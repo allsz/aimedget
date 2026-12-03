@@ -374,7 +374,7 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
 
         if p < 0.998 or not has_any_cover:
             render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled(),
-                                      magnet=self._orb_magnet.state())
+                                      magnet=self._orb_magnet.state(), only=self._idle_only)
             if p > 0.002 and has_any_cover:
                 origin, _r = self._play_center()
                 max_r = math.hypot(card_rect.width(), card_rect.height())
@@ -403,6 +403,12 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
         clip_path.addRoundedRect(card_rect, 48, 48)
         painter.setClipPath(clip_path)
 
+        if not self._idle_cache.paint(self, painter, card_rect, 48.0):
+            self._paint_card(painter, card_rect)
+
+    def _paint_card(self, painter: QPainter, card_rect: QRectF):
+        """O cartão inteiro, já recortado; com `_idle_only`, só o que fica na frente dos orbes (idle_cache.py)."""
+        W, H = float(self.canvas_w), float(self.canvas_h)
         self._draw_fullbleed_cover(painter, card_rect)
 
         p, _ta, _tdy, _sc, _dark = self._idle_wave_state()

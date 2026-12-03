@@ -211,6 +211,7 @@ def render_idle_dot_dual_aura(
     hub: HubTheme | None = None,
     animate: bool = True,
     magnet: tuple[float, float, float] | None = None,
+    only: str | None = None,
 ) -> IdleBackdropPalette:
     """
     Desenha o fundo ocioso "Dot-Matrix Dual Aura" dentro de `card_rect` (já recortado).
@@ -222,6 +223,7 @@ def render_idle_dot_dual_aura(
     4. Grade sutil de micro-pontos (`QBrush` em ladrilho) sobre toda a superfície.
 
     `magnet` = (x, y, força 0-1) puxa os orbes para o mouse (ver `orb_magnet`).
+    `only` desenha uma camada só: "back" (1 e 2), "orbs" (3) ou "front" (4); ver `idle_cache`.
     """
     resolved = hub or current_idle_hub()
     pal = idle_backdrop_palette(resolved)
@@ -229,10 +231,11 @@ def render_idle_dot_dual_aura(
     x0, y0 = card_rect.x(), card_rect.y()
 
     # 1. Superfície base do app
-    painter.fillRect(card_rect, pal.base)
+    if only in (None, "back"):
+        painter.fillRect(card_rect, pal.base)
 
     # 2. Lavagem atmosférica nos cantos (apenas Claro; Dark/OLED usam corner_wash = 0)
-    if not pal.is_dark:
+    if not pal.is_dark and only in (None, "back"):
         spread_r = max(w, h) * (0.38 + SOFTNESS * 0.32)
 
         warm_wash = QColor(pal.accent)
@@ -254,7 +257,7 @@ def render_idle_dot_dual_aura(
 
     # 3. Orbes pré-renderizados com deriva orbital suave (Screen blend em Dark/OLED)
     warm_pm, cool_pm, dot_tile = _get_textures(resolved, pal, 2 if magnet else 1)
-    if _preview_hub is None:   # miniatura do Hub: sem orbes
+    if _preview_hub is None and only in (None, "orbs"):   # miniatura do Hub: sem orbes
         if pal.is_dark:
             orb_size = w * _DARK_ORB_SIZE_RATIO
             cool_size = orb_size
@@ -284,11 +287,12 @@ def render_idle_dot_dual_aura(
         painter.restore()
 
     # 4. Grade tátil de micro-pontos
-    painter.save()
-    if not pal.is_dark:
-        painter.setOpacity(painter.opacity() * 0.78)
-    painter.fillRect(card_rect, QBrush(dot_tile))
-    painter.restore()
+    if only in (None, "front"):
+        painter.save()
+        if not pal.is_dark:
+            painter.setOpacity(painter.opacity() * 0.78)
+        painter.fillRect(card_rect, QBrush(dot_tile))
+        painter.restore()
 
     return pal
 

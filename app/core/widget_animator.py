@@ -466,13 +466,21 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
     anim.setDuration(max(1, int(duration_ms)))
     anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
+    old_r = old_skin.card_rect() if hasattr(old_skin, "card_rect") else old_skin.rect()
+    new_r = new_skin.card_rect() if hasattr(new_skin, "card_rect") else new_skin.rect()
+    same_footprint = (
+        abs(float(old_r.width()) - float(new_r.width())) <= 2.0
+        and abs(float(old_r.height()) - float(new_r.height())) <= 2.0
+    )
+
     def _on_step(val):
         f = max(0.0, min(1.0, float(val)))
         new_skin.setWindowOpacity(f)
-        try:
-            old_skin.setWindowOpacity(1.0 - f)
-        except RuntimeError:
-            pass
+        if not same_footprint:
+            try:
+                old_skin.setWindowOpacity(1.0 - f * f)
+            except RuntimeError:
+                pass
 
     def _on_done():
         new_skin.setWindowOpacity(1.0)

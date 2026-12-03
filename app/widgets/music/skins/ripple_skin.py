@@ -433,7 +433,7 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
 
         if p < 0.998 or not has_any_cover:
             idle_pal = render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled(),
-                                                 magnet=self._orb_magnet.state())
+                                                 magnet=self._orb_magnet.state(), only=self._idle_only)
             cx, cy = card_rect.center().x(), card_rect.center().y()
             k = self._ring_k()
 
@@ -492,6 +492,12 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
         clip_path.addRoundedRect(card_rect, 42, 42)
         painter.setClipPath(clip_path)
 
+        if not self._idle_cache.paint(self, painter, card_rect, 42.0):
+            self._paint_card(painter, card_rect)
+
+    def _paint_card(self, painter: QPainter, card_rect: QRectF):
+        """O cartão inteiro, já recortado; com `_idle_only`, só o que fica na frente dos orbes (idle_cache.py)."""
+        W, H = float(self.canvas_w), float(self.canvas_h)
         self._draw_ripple_background(painter, card_rect)
 
         p, _ta, _tdy, _sc, _dark = self._idle_wave_state()

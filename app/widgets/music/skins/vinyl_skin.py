@@ -423,11 +423,9 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         if self._track_motion_tick(now):   # troca de faixa animada (track_motion.py)
             needs_update = True
 
-        if self._idle_drift_tick(now):
-            needs_update = True
-
-        if self._orb_magnet_tick(dt):
-            needs_update = True
+        drifted = self._idle_drift_tick(now)
+        if self._orb_magnet_tick(dt) or drifted:
+            self._update_orbs()
 
         if self._idle_blend_tick(dt):
             needs_update = True
@@ -565,6 +563,12 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         clip_path.addRoundedRect(card_rect, 40, 40)
         painter.setClipPath(clip_path)
 
+        if not self._idle_cache.paint(self, painter, card_rect, 40.0):
+            self._paint_card(painter, card_rect)
+
+    def _paint_card(self, painter: QPainter, card_rect: QRectF):
+        """O cartão inteiro, já recortado; com `_idle_only`, só o que fica na frente dos orbes (idle_cache.py)."""
+        W, H = float(self.canvas_w), float(self.canvas_h)
         p, text_alpha, text_dy, show_cover, use_dark_ink = self._idle_wave_state()
         idle_hub = current_idle_hub() if (p < 0.998 or not show_cover) else None
         idle_pal = idle_backdrop_palette(idle_hub) if idle_hub is not None else None
@@ -574,7 +578,7 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         if p < 0.998:
             render_idle_dot_dual_aura(
                 painter, card_rect, self._idle_phase_sec, hub=idle_hub, animate=animations_enabled(),
-                magnet=self._orb_magnet.state(),
+                magnet=self._orb_magnet.state(), only=self._idle_only,
             )
             if p > 0.002:
                 disc = self._pl("disc")

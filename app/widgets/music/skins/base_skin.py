@@ -24,6 +24,7 @@ from app.core.colorimetry import (
 )
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
+from app.widgets.music.skins.idle_cache import IdleCache
 from app.widgets.music.skins.orb_magnet import OrbMagnet
 from app.widgets.music.skins.free_layout import SNAP_PX, LayoutMotion, clamp_shape
 
@@ -119,6 +120,17 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
 
     IDLE_WAVE_DURATION_S: float = 0.52
     ORB_FRAME_S: float = 0.0135
+    _idle_dirty: bool = True         # algo além dos orbes mudou desde o último quadro
+    _idle_only: str | None = None    # "front" enquanto se fotografa a frente do cartão ocioso
+    _grip_held: bool = False
+
+    def update(self, *args):
+        """Todo pedido de quadro descarta as fotos do fundo ocioso, menos o dos orbes (`_update_orbs`)."""
+        self._idle_dirty = True
+        super().update(*args)
+
+    def _update_orbs(self):
+        super().update()
 
     def _uses_idle_backdrop(self) -> bool:
         """True quando a skin usa o fundo ocioso reativo ao tema do app (sem capa de álbum)."""
@@ -176,8 +188,8 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         painter.setClipPath(path, Qt.ClipOperation.IntersectClip)
 
     def _idle_drift_tick(self, now: float) -> bool:
-        """Avança a órbita lenta dos orbes ociosos a 20 FPS enquanto pausado/sem capa."""
-        if self.is_playing or not self._uses_idle_backdrop() or not animations_enabled():
+        """Avança a órbita lenta dos orbes ociosos a 20 FPS sempre que o fundo sem capa está visível."""
+        if not self._uses_idle_backdrop() or not animations_enabled():
             return False
         from app.widgets.music.skins.idle_backdrop import IDLE_DRIFT_INTERVAL
         last = getattr(self, "_last_idle_drift_at", 0.0)
@@ -307,11 +319,9 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         if self._track_motion_tick(now):   # troca de faixa animada (track_motion.py)
             needs_update = True
 
-        if self._idle_drift_tick(now):
-            needs_update = True
-
-        if self._orb_magnet_tick(dt):
-            needs_update = True
+        drifted = self._idle_drift_tick(now)
+        if self._orb_magnet_tick(dt) or drifted:
+            self._update_orbs()
 
         if self._idle_blend_tick(dt):
             needs_update = True
@@ -413,6 +423,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._idle_phase_sec: float = 0.0
         self._orb_magnet = OrbMagnet()
         self._orb_wait: float = 0.0
+        self._idle_cache = IdleCache()   # o que não muda entre os quadros dos orbes (idle_cache.py)
         self._last_idle_drift_at: float = 0.0
         self._idle_trans_p: float = 0.0 if self.USES_APP_IDLE_BACKDROP else 1.0
         self._idle_trans_target: float = self._idle_trans_p
@@ -1033,7 +1044,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         A cor vem do que está pintado embaixo dele (capa, gradiente, tema pastel): ver `GripInk`.
         Oculto quando não em hover ou não em redimensionamento ativo.
         """
-        if not self._hovered and not self._is_resizing:
+        if not self._hovered and not self._is_resizing or self._grip_held:
             return
 
         painter.save()
