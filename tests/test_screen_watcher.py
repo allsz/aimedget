@@ -263,8 +263,12 @@ def test_rescue_of_a_group_from_a_missing_monitor_is_animated_and_ends_clean(ani
     _use(env, [_mon("MON", real.rect, real.scale, primary=True)])
     _change(watcher)
     _settle(watcher)
-    QTest.qWait(40)
+    assert env.mgr._slide is not None                                             # deslizando (não pulou)
+    end = time.perf_counter() + 2.0
     mid = am.card_rect(cs[0])
+    while mid == pytest.approx(start, abs=1) and time.perf_counter() < end:       # num PC lento o 1º quadro atrasa
+        QTest.qWait(8)
+        mid = am.card_rect(cs[0])
     assert mid != pytest.approx(start, abs=1)                                     # andou...
 
     end = time.perf_counter() + 3.0
