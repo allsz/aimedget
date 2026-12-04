@@ -29,7 +29,9 @@ que estiverem secas.
   Troca de área de trabalho virtual: `SlideFadeAnimator.sweep` (fica invisível 400 ms enquanto o Windows desliza,
   porque nesse tempo ele não desenha os widgets fixados; depois entra 24 px do lado da área nova com a SLIDE e fade;
   protótipo `mockups/virtual-desktop-switch.html`, variação B, "Depois do slide").
-- **Troca de tema/aparência:** escolher um tema = `theme_crossfade` (160 ms, saída cúbica). Trocar o MODO claro/escuro
+- **Troca de tema/aparência:** escolher um tema num widget = o MESMO efeito da troca de skin
+  (`skin_switch.theme_switch` no Music e Timer, `FloatingCard.begin_theme_switch` no Clima e Desempenho; "Dissolver" =
+  `theme_crossfade`, 160 ms). O mixer tem a transição própria. Trocar o MODO claro/escuro
   (manual ou seguindo o Windows) = `mode_crossfade` (300 ms, in-out, sem encolher; cartões flutuantes:
   `begin_skin_crossfade(MODE_DURATION_MS, mode_switch=True)`), com a barra de título nativa do Hub mudando de cor
   junto, quadro a quadro (`app/core/theme_crossfade.py`, protótipo `mockups/theme-mode-transition.html`, variante C).

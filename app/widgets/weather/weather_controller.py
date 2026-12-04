@@ -341,7 +341,7 @@ class WeatherWidgetController(AnimatedVisibilityMixin, QObject):
         resolved = midnight_themes.normalize_theme(theme_id)
         changed = resolved != self.active_midnight_theme
         if changed:
-            self.skin.begin_skin_crossfade()
+            self.skin.begin_skin_switch()   # tema: o mesmo efeito da troca de skin
         self.active_midnight_theme = resolved
         self.skin.state.midnight_theme = resolved
         if save:

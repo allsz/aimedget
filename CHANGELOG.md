@@ -20,6 +20,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Music: a **troca de skin** "Mola" leva capa, título, artista, play e barra de uma skin para a outra.
 
 ### Alterado
+- Trocar de **tema** num widget agora usa o mesmo efeito escolhido em **Troca de skin**.
 - Alça de redimensionar: pontos **brancos em fundos de tom médio** (como o Clima nublado), com uma sombra fina.
 - Ícone do app: sem cor escolhida, acompanha o destaque de Lavanda, Outono e Sálvia.
 - Widgets que seguem o app: **uma cor só por tema**. Nos temas escuros usam o fundo do app; nos claros, a cor dos

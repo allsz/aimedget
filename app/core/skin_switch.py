@@ -23,6 +23,8 @@ mesmo tempo deixavam o desktop aparecer, a "piscada"; no Subir o cartão caía a
 Quem pinta: `paint_switch` desenha um quadro a partir de duas `Layer` (algo que sabe se pintar com o canto do cartão
 em (0, 0)). O FloatingCard (Clima, Desempenho) usa a foto do antigo e pinta o novo ao vivo; Music e Timer (duas janelas)
 usam `SkinSwitchOverlay`, uma janela transparente por cima com as fotos das duas, enquanto a nova espera invisível.
+
+Trocar de TEMA usa o mesmo efeito: `theme_switch` (Music, Timer) e `FloatingCard.begin_skin_switch` (Clima, Desempenho).
 """
 
 from __future__ import annotations
@@ -30,7 +32,8 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap
@@ -253,6 +256,71 @@ def window_layer(w: QWidget) -> Layer:
     return Layer.from_pixmap(w.grab(), card, radius)
 
 
+def card_top_left(w: QWidget) -> QPoint:
+    """O canto do cartão na tela."""
+    return w.mapToGlobal(window_card_rect(w).topLeft().toPoint())
+
+
+@contextmanager
+def theme_switch(widget: QWidget) -> Iterator[None]:
+    """
+    Troca de TEMA do Music e do Timer com o mesmo efeito da troca de skin (o widget é um só). Foto antes, o bloco aplica
+    o tema, foto depois, e o `SkinSwitchOverlay` anima as duas enquanto o widget espera invisível. "Dissolver" é o
+    `theme_crossfade`. Tema igual ao de antes, widget oculto ou sem animações: só aplica.
+    """
+    from app.core.theme_crossfade import theme_crossfade
+    from app.core.widget_animator import animations_enabled
+
+    effect = current_effect()
+    if not isinstance(widget, QWidget) or not animations_enabled() or not widget.isVisible():
+        yield
+        return
+    running = getattr(widget, "_skin_switch_overlay", None)
+    if running is not None:
+        try:
+            running.finish()          # troca seguida de outra: a anterior assenta antes de fotografar
+        except RuntimeError:
+            pass
+    if effect == "fade":
+        with theme_crossfade(widget):
+            yield
+        return
+
+    before = getattr(widget, "skin_theme", None)
+    old_layer, tl = window_layer(widget), card_top_left(widget)
+    widget.setUpdatesEnabled(False)   # o tema novo não pode aparecer antes de o efeito estar na tela
+    try:
+        yield
+        if before is not None and before == widget.skin_theme:
+            widget.setUpdatesEnabled(True)
+            return
+        new_layer = window_layer(widget)
+    except BaseException:
+        widget.setUpdatesEnabled(True)
+        raise
+
+    def _hand_off():
+        try:
+            widget.setWindowOpacity(0.0)
+            widget.setUpdatesEnabled(True)
+        except RuntimeError:
+            pass
+
+    def _done():
+        try:
+            widget._skin_switch_overlay = None
+            widget.repaint()
+            widget.setWindowOpacity(1.0)
+        except RuntimeError:
+            pass
+
+    pinned = getattr(widget, "desktop_mode_target", None)
+    overlay = SkinSwitchOverlay(effect, old_layer, new_layer, tl, _done,
+                                pinned=bool(callable(pinned) and pinned()), owner=widget)
+    widget._skin_switch_overlay = overlay
+    overlay.start(hand_off=_hand_off)
+
+
 class SkinSwitchOverlay(QWidget):
     """
     Janela transparente, sem foco e sem clique, por cima das duas skins enquanto a troca anda. Termina chamando
@@ -260,8 +328,11 @@ class SkinSwitchOverlay(QWidget):
     """
 
     def __init__(self, effect: str, old: Layer, new: Layer, card_top_left: QPoint, on_done: Callable[[], None],
-                 pinned: bool = False, scene=None):
+                 pinned: bool = False, scene=None, owner: Optional[QWidget] = None):
         super().__init__(None)
+        # Troca de TEMA: o widget é o mesmo, então o efeito anda junto se ele mudar de lugar e acaba se ele sumir
+        self._owner = owner
+        self._owner_tl = QPoint(card_top_left)
         # Fixado na área de trabalho: a janela do efeito fica no nível do desktop, como o widget (nunca sobre os apps).
         # Ela nasce ABAIXO da skin antiga (send_to_desktop_layer); o efeito aparece quando a antiga fecha.
         self.pinned = bool(pinned)
@@ -343,6 +414,9 @@ class SkinSwitchOverlay(QWidget):
             dwm_flush()                      # o primeiro quadro do efeito chegou à tela
             self._run_hand_off()
             self._t0 = time.perf_counter()   # o movimento começa agora, sem a antiga por baixo
+        if self._owner is not None and not self._follow_owner():
+            self.finish()
+            return
         self.t = clamp((time.perf_counter() - self._t0) / max(0.001, self.duration))
         if self.scene is not None and self._on_done is not None:
             self.scene.step(self.t)
@@ -352,6 +426,18 @@ class SkinSwitchOverlay(QWidget):
         self.update()
         if self.t >= 1.0:
             self.finish()
+
+    def _follow_owner(self) -> bool:
+        try:
+            if not self._owner.isVisible():
+                return False
+            tl = card_top_left(self._owner)
+        except RuntimeError:             # o widget foi apagado
+            return False
+        if tl != self._owner_tl:
+            self.move(self.pos() + tl - self._owner_tl)
+            self._owner_tl = tl
+        return True
 
     def finish(self):
         if self._on_done is None:
