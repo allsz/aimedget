@@ -774,7 +774,7 @@ class _DeviceRow(QFrame):
             if peer.connected and peer.percent is not None:
                 mode = "charging" if peer.charging else "paired"
                 self.badge.set_state(mode, percent=peer.percent, animated=animated)
-                self._lbl_sub.setText(t("battery_phone_charging_local" if peer.charging else "battery_phone_connected_local"))
+                self._lbl_sub.setText(t("battery_phone_charging" if peer.charging else "battery_phone_connected"))
             elif peer.connected:
                 self.badge.set_state("reading", animated=animated)
                 self._lbl_sub.setText(t("battery_phone_reading"))
