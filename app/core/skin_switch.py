@@ -6,7 +6,8 @@ antigo encolhendo 2,5% (160 ms); as duas pareciam uma piscada. Agora o efeito é
 (Visão geral > "Troca de skin"), padrão "Mola" (morph):
 
 - fade   o dissolver de antes (160 ms)
-- morph  o cartão vira o novo na mola MORPH (tamanho e cantos), conteúdo antigo sai e o novo entra (o do mixer)
+- morph  o cartão vira o novo na mola MORPH (tamanho e cantos), conteúdo antigo sai e o novo entra (o do mixer). No
+         Music, "Carry over": capa, textos, play e barra voam ao lugar novo (music/skins/carry_over.py)
 - press  afunda como botão, troca no fundo e volta passando um pouco do tamanho (mola PRESS)
 - flip   vira em volta do eixo vertical; a troca de tamanho acontece de perfil
 - wave   a onda de pontos de "Fixar na área de trabalho" passa e atrás dela o cartão já é o novo
@@ -16,9 +17,14 @@ antigo encolhendo 2,5% (160 ms); as duas pareciam uma piscada. Agora o efeito é
 
 O canto superior esquerdo do cartão fica parado (como antes). Sem animações do Windows, troca na hora.
 
+O cartão nunca fica transparente no meio: o antigo só some depois que o novo já o cobre (dois meio-transparentes ao
+mesmo tempo deixavam o desktop aparecer, a "piscada"; no Subir o cartão caía a 46%).
+
 Quem pinta: `paint_switch` desenha um quadro a partir de duas `Layer` (algo que sabe se pintar com o canto do cartão
 em (0, 0)). O FloatingCard (Clima, Desempenho) usa a foto do antigo e pinta o novo ao vivo; Music e Timer (duas janelas)
 usam `SkinSwitchOverlay`, uma janela transparente por cima com as fotos das duas, enquanto a nova espera invisível.
+
+Trocar de TEMA usa o mesmo efeito: `theme_switch` (Music, Timer) e `FloatingCard.begin_skin_switch` (Clima, Desempenho).
 """
 
 from __future__ import annotations
@@ -26,7 +32,8 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap
@@ -137,15 +144,15 @@ def paint_switch(p: QPainter, effect: str, t: float, old: Layer, new: Layer, ori
     if effect == "morph":
         s = spring(t, MORPH)
         w, h = lerp(wa, wb, s), lerp(ha, hb, s)
-        _draw(p, old, 1.0 - smooth(span(t, 0.2, 0.7)), stretch=(w / wa, h / ha))
-        _draw(p, new, smooth(span(t, 0.1, 0.6)), stretch=(w / wb, h / hb),
+        _draw(p, old, 1.0 - smooth(span(t, 0.5, 0.85)), stretch=(w / wa, h / ha))
+        _draw(p, new, smooth(span(t, 0.1, 0.5)), stretch=(w / wb, h / hb),
               dy=6.0 * (1.0 - ease_out(span(t, 0.1, 0.8))))
     elif effect == "press":
         down = ease_in_out(span(t, 0.0, 0.32))
         sc = 1.0 - 0.07 * down if t < 0.36 else 0.93 + 0.07 * spring(span(t, 0.36, 1.0), PRESS)
         k = smooth(span(t, 0.26, 0.48))
         w, h = lerp(wa, wb, k), lerp(ha, hb, k)
-        _draw(p, old, 1.0 - smooth(span(t, 0.34, 0.5)), stretch=(w / wa, h / ha), sc=sc)
+        _draw(p, old, 1.0 - smooth(span(t, 0.48, 0.64)), stretch=(w / wa, h / ha), sc=sc)
         _draw(p, new, k, stretch=(w / wb, h / hb), sc=sc)
     elif effect == "flip":
         f = spring(t, MORPH)
@@ -202,26 +209,27 @@ def paint_switch(p: QPainter, effect: str, t: float, old: Layer, new: Layer, ori
             p.drawEllipse(o, r, r)
             p.restore()
     elif effect == "rise":
-        o = ease_in(span(t, 0.0, 0.4))
+        o = ease_out(span(t, 0.0, 0.4))
+        a_new = smooth(span(t, 0.16, 0.46))
         n = spring(span(t, 0.22, 1.0), LIFT)
-        _draw(p, old, 1.0 - o, sc=1.0 - 0.03 * o, dy=10.0 * o)
-        _draw(p, new, smooth(span(t, 0.22, 0.6)), sc=0.96 + 0.04 * n, dy=18.0 * (1.0 - n))
+        _draw(p, old, 1.0 - smooth(span(t, 0.46, 0.8)), sc=1.0 - 0.03 * o, dy=6.0 * o)
+        _draw(p, new, a_new, sc=0.96 + 0.04 * n, dy=18.0 * (1.0 - n))
     elif effect == "focus":
-        out_a = 1.0 - smooth(span(t, 0.2, 0.75))
+        out_a = 1.0 - smooth(span(t, 0.65, 0.95))
         blur_old = ease_in(span(t, 0.0, 0.6))
         sc_old = 1.0 + 0.03 * ease_out(span(t, 0.0, 0.6))
-        _draw(p, old, out_a * (1.0 - blur_old), sc=sc_old)
+        _draw(p, old, out_a, sc=sc_old)                       # a nítida fica por baixo da desfocada
         _draw(p, old, out_a * blur_old, sc=sc_old, blurred=True)
         u = span(t, 0.15, 1.0)
         in_a = smooth(span(t, 0.15, 0.65))
         blur_new = 1.0 - ease_out(u)
         sc_new = 1.03 - 0.03 * ease_out(u)
-        _draw(p, new, in_a * blur_new, sc=sc_new, blurred=True)
+        _draw(p, new, in_a, sc=sc_new, blurred=True)
         _draw(p, new, in_a * (1.0 - blur_new), sc=sc_new)
     else:   # "fade": o de antes
         e = ease_out(t)
-        _draw(p, old, 1.0 - e, sc=1.0 - 0.025 * e)
-        _draw(p, new, e, sc=0.975 + 0.025 * e)
+        _draw(p, old, 1.0 - smooth(span(t, 0.7, 1.0)), sc=1.0 - 0.025 * e)
+        _draw(p, new, ease_out(span(t, 0.0, 0.7)), sc=0.975 + 0.025 * e)
 
 
 def cursor_origin(card_global_top_left: QPoint, old: Layer, new: Layer) -> Optional[QPointF]:
@@ -248,27 +256,106 @@ def window_layer(w: QWidget) -> Layer:
     return Layer.from_pixmap(w.grab(), card, radius)
 
 
+def card_top_left(w: QWidget) -> QPoint:
+    """O canto do cartão na tela."""
+    return w.mapToGlobal(window_card_rect(w).topLeft().toPoint())
+
+
+@contextmanager
+def theme_switch(widget: QWidget) -> Iterator[None]:
+    """
+    Troca de TEMA do Music e do Timer com o mesmo efeito da troca de skin (o widget é um só). Foto antes, o bloco aplica
+    o tema, foto depois, e o `SkinSwitchOverlay` anima as duas enquanto o widget espera invisível. "Dissolver" é o
+    `theme_crossfade`. Tema igual ao de antes, widget oculto ou sem animações: só aplica.
+    """
+    from app.core.theme_crossfade import theme_crossfade
+    from app.core.widget_animator import animations_enabled
+
+    effect = current_effect()
+    if not isinstance(widget, QWidget) or not animations_enabled() or not widget.isVisible():
+        yield
+        return
+    running = getattr(widget, "_skin_switch_overlay", None)
+    if running is not None:
+        try:
+            running.finish()          # troca seguida de outra: a anterior assenta antes de fotografar
+        except RuntimeError:
+            pass
+    if effect == "fade":
+        with theme_crossfade(widget):
+            yield
+        return
+
+    before = getattr(widget, "skin_theme", None)
+    old_layer, tl = window_layer(widget), card_top_left(widget)
+    widget.setUpdatesEnabled(False)   # o tema novo não pode aparecer antes de o efeito estar na tela
+    try:
+        yield
+        if before is not None and before == widget.skin_theme:
+            widget.setUpdatesEnabled(True)
+            return
+        new_layer = window_layer(widget)
+    except BaseException:
+        widget.setUpdatesEnabled(True)
+        raise
+
+    def _hand_off():
+        try:
+            widget.setWindowOpacity(0.0)
+            widget.setUpdatesEnabled(True)
+        except RuntimeError:
+            pass
+
+    def _done():
+        try:
+            widget._skin_switch_overlay = None
+            widget.repaint()
+            widget.setWindowOpacity(1.0)
+        except RuntimeError:
+            pass
+
+    pinned = getattr(widget, "desktop_mode_target", None)
+    overlay = SkinSwitchOverlay(effect, old_layer, new_layer, tl, _done,
+                                pinned=bool(callable(pinned) and pinned()), owner=widget)
+    widget._skin_switch_overlay = overlay
+    overlay.start(hand_off=_hand_off)
+
+
 class SkinSwitchOverlay(QWidget):
     """
     Janela transparente, sem foco e sem clique, por cima das duas skins enquanto a troca anda. Termina chamando
     `on_done` (que mostra a skin nova de verdade) e se fecha.
     """
 
-    def __init__(self, effect: str, old: Layer, new: Layer, card_top_left: QPoint, on_done: Callable[[], None]):
+    def __init__(self, effect: str, old: Layer, new: Layer, card_top_left: QPoint, on_done: Callable[[], None],
+                 pinned: bool = False, scene=None, owner: Optional[QWidget] = None):
         super().__init__(None)
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-                            | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
-                            | Qt.WindowType.WindowDoesNotAcceptFocus)
+        # Troca de TEMA: o widget é o mesmo, então o efeito anda junto se ele mudar de lugar e acaba se ele sumir
+        self._owner = owner
+        self._owner_tl = QPoint(card_top_left)
+        # Fixado na área de trabalho: a janela do efeito fica no nível do desktop, como o widget (nunca sobre os apps).
+        # Ela nasce ABAIXO da skin antiga (send_to_desktop_layer); o efeito aparece quando a antiga fecha.
+        self.pinned = bool(pinned)
+        # `scene`: troca com desenho próprio (o "Carry over" do Music): `begin()`, `step(t)`, `paint(p)`, `end()`,
+        # `bounds()` (tela) e `duration`. Sem ela, `paint_switch` com as duas fotos.
+        self.scene = scene
+        flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool | Qt.WindowType.WindowTransparentForInput
+                 | Qt.WindowType.WindowDoesNotAcceptFocus)
+        if not self.pinned:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.effect, self.old, self.new = effect, old, new
-        self.duration = duration_s(effect)
+        self.duration = scene.duration if scene is not None else duration_s(effect)
         self.origin = cursor_origin(card_top_left, old, new)
         b = union_bounds(old, new).adjusted(-OVERLAY_ROOM, -OVERLAY_ROOM, OVERLAY_ROOM, OVERLAY_ROOM)
         self._card_offset = QPointF(-b.x(), -b.y())
         self.setGeometry(QRect(card_top_left + QPoint(int(math.floor(b.x())), int(math.floor(b.y()))),
                                b.size().toSize() + QRect(0, 0, 2, 2).size()))
+        if scene is not None:
+            self.setGeometry(scene.bounds().adjusted(-OVERLAY_ROOM, -OVERLAY_ROOM, OVERLAY_ROOM, OVERLAY_ROOM))
         self._on_done = on_done
         self._t0 = time.perf_counter()
         self.t = 0.0
@@ -287,12 +374,37 @@ class SkinSwitchOverlay(QWidget):
         self._hand_off = hand_off
         self._t0 = time.perf_counter()
         self.show()
+        self._apply_pin()
         self._timer.start()
+
+    def _apply_pin(self):
+        """Depois do show(): o Qt zera a janela dona ao mostrar."""
+        if not self.pinned:
+            return
+        from app.core import desktop_layer
+        if desktop_layer.IS_WINDOWS:
+            desktop_layer.apply_layer(int(self.winId()), True)
+
+    def nativeEvent(self, event_type, message):
+        if self.pinned:
+            from ctypes import wintypes
+            from app.core import desktop_layer
+            try:
+                msg = wintypes.MSG.from_address(int(message))
+                if msg.message == desktop_layer.WM_WINDOWPOSCHANGING:
+                    desktop_layer.on_window_pos_changing(msg.lParam, int(msg.hWnd or 0))
+                elif msg.message == desktop_layer.WM_WINDOWPOSCHANGED:
+                    desktop_layer.on_window_pos_changed(msg.lParam, int(msg.hWnd or 0))
+            except (TypeError, ValueError, OSError):
+                pass
+        return False, 0
 
     def _run_hand_off(self):
         hand_off, self._hand_off = self._hand_off, None
         if hand_off is not None:
             hand_off()
+            if self.scene is not None:
+                self.scene.begin()
 
     def _tick(self):
         if self._hand_off is not None:
@@ -302,10 +414,30 @@ class SkinSwitchOverlay(QWidget):
             dwm_flush()                      # o primeiro quadro do efeito chegou à tela
             self._run_hand_off()
             self._t0 = time.perf_counter()   # o movimento começa agora, sem a antiga por baixo
+        if self._owner is not None and not self._follow_owner():
+            self.finish()
+            return
         self.t = clamp((time.perf_counter() - self._t0) / max(0.001, self.duration))
+        if self.scene is not None and self._on_done is not None:
+            self.scene.step(self.t)
+            room = self.scene.bounds()
+            if not self.geometry().contains(room):   # o widget andou mais que o previsto (grupo, arraste)
+                self.setGeometry(self.geometry().united(room.adjusted(-8, -8, 8, 8)))
         self.update()
         if self.t >= 1.0:
             self.finish()
+
+    def _follow_owner(self) -> bool:
+        try:
+            if not self._owner.isVisible():
+                return False
+            tl = card_top_left(self._owner)
+        except RuntimeError:             # o widget foi apagado
+            return False
+        if tl != self._owner_tl:
+            self.move(self.pos() + tl - self._owner_tl)
+            self._owner_tl = tl
+        return True
 
     def finish(self):
         if self._on_done is None:
@@ -313,6 +445,8 @@ class SkinSwitchOverlay(QWidget):
         self._timer.stop()
         self._run_hand_off()   # troca encerrada antes de o efeito aparecer: a antiga fecha mesmo assim
         done, self._on_done = self._on_done, None
+        if self.scene is not None:
+            self.scene.end()
         done()          # a skin nova aparece de verdade primeiro (o último quadro daqui é igual a ela)
         self.close()
         self.deleteLater()
@@ -321,6 +455,12 @@ class SkinSwitchOverlay(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self.scene is not None:
+            p.translate(-QPointF(self.pos()))
+            self.scene.paint(p)
+            p.end()
+            self._painted = True
+            return
         p.translate(self._card_offset)
         paint_switch(p, self.effect, self.t, self.old, self.new, self.origin)
         p.end()

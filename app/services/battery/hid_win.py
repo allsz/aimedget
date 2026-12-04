@@ -31,6 +31,77 @@ ERROR_IO_PENDING = 997
 WAIT_OBJECT_0 = 0
 WAIT_TIMEOUT = 0x102
 
+HIDP_INPUT = 0
+HIDP_OUTPUT = 1
+HIDP_FEATURE = 2
+HIDP_STATUS_SUCCESS = 0x00110000
+
+
+class _HIDP_VALUE_CAPS_RANGE(ctypes.Structure):
+    _fields_ = [("UsageMin", wintypes.USHORT), ("UsageMax", wintypes.USHORT),
+                ("StringMin", wintypes.USHORT), ("StringMax", wintypes.USHORT),
+                ("DesignatorMin", wintypes.USHORT), ("DesignatorMax", wintypes.USHORT),
+                ("DataIndexMin", wintypes.USHORT), ("DataIndexMax", wintypes.USHORT)]
+
+
+class _HIDP_VALUE_CAPS_NOT_RANGE(ctypes.Structure):
+    _fields_ = [("Usage", wintypes.USHORT), ("Reserved1", wintypes.USHORT),
+                ("StringIndex", wintypes.USHORT), ("Reserved2", wintypes.USHORT),
+                ("DesignatorIndex", wintypes.USHORT), ("Reserved3", wintypes.USHORT),
+                ("DataIndex", wintypes.USHORT), ("Reserved4", wintypes.USHORT)]
+
+
+class _HIDP_VALUE_CAPS_UNION(ctypes.Union):
+    _fields_ = [("Range", _HIDP_VALUE_CAPS_RANGE), ("NotRange", _HIDP_VALUE_CAPS_NOT_RANGE)]
+
+
+class HIDP_VALUE_CAPS(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [
+        ("UsagePage", wintypes.USHORT),
+        ("ReportID", ctypes.c_ubyte),
+        ("IsAlias", wintypes.BOOLEAN),
+        ("BitField", wintypes.USHORT),
+        ("LinkCollection", wintypes.USHORT),
+        ("LinkUsage", wintypes.USHORT),
+        ("LinkUsagePage", wintypes.USHORT),
+        ("IsRange", wintypes.BOOLEAN),
+        ("IsStringRange", wintypes.BOOLEAN),
+        ("IsDesignatorRange", wintypes.BOOLEAN),
+        ("IsAbsolute", wintypes.BOOLEAN),
+        ("HasNull", wintypes.BOOLEAN),
+        ("Reserved", ctypes.c_ubyte),
+        ("BitSize", wintypes.USHORT),
+        ("ReportCount", wintypes.USHORT),
+        ("Reserved2", wintypes.USHORT * 5),
+        ("UnitsExp", wintypes.ULONG),
+        ("Units", wintypes.ULONG),
+        ("LogicalMin", wintypes.LONG),
+        ("LogicalMax", wintypes.LONG),
+        ("PhysicalMin", wintypes.LONG),
+        ("PhysicalMax", wintypes.LONG),
+        ("u", _HIDP_VALUE_CAPS_UNION),
+    ]
+
+
+@dataclass(frozen=True)
+class ValueCap:
+    """Um campo de valor descrito pelo relatório HID (ex.: UsagePage 0x06 / Usage 0x20 = Battery Strength)."""
+    report_type: int          # HIDP_INPUT ou HIDP_FEATURE
+    report_id: int
+    usage_page: int
+    usage_min: int
+    usage_max: int
+    logical_min: int
+    logical_max: int
+    bit_size: int
+    report_count: int
+    link_usage_page: int = 0
+    link_usage: int = 0
+
+    def has_usage(self, usage_page: int, usage: int) -> bool:
+        return self.usage_page == usage_page and self.usage_min <= usage <= self.usage_max
+
 
 class GUID(ctypes.Structure):
     _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
@@ -141,6 +212,13 @@ def _load():
     hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
     hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(HIDP_CAPS)]
     hid.HidP_GetCaps.restype = ctypes.c_long
+    hid.HidP_GetValueCaps.argtypes = [ctypes.c_int, ctypes.POINTER(HIDP_VALUE_CAPS),
+                                      ctypes.POINTER(wintypes.USHORT), ctypes.c_void_p]
+    hid.HidP_GetValueCaps.restype = ctypes.c_ulong
+    hid.HidP_GetUsageValue.argtypes = [ctypes.c_int, wintypes.USHORT, wintypes.USHORT, wintypes.USHORT,
+                                       ctypes.POINTER(wintypes.ULONG), ctypes.c_void_p,
+                                       ctypes.c_char_p, wintypes.ULONG]
+    hid.HidP_GetUsageValue.restype = ctypes.c_ulong
     hid.HidD_GetProductString.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG]
     hid.HidD_GetProductString.restype = wintypes.BOOLEAN
     hid.HidD_GetSerialNumberString.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG]
@@ -239,6 +317,77 @@ def _describe(path: str, vendor_ids: Optional[set]) -> Optional[HidInfo]:
             feature_len=caps.FeatureReportByteLength,
             product=_string(hid.HidD_GetProductString, h), serial=_string(hid.HidD_GetSerialNumberString, h),
         )
+    finally:
+        k32.CloseHandle(h)
+
+
+def _read_value_caps(hid, pp, report_type: int, count: int) -> list[ValueCap]:
+    if count <= 0:
+        return []
+    length = wintypes.USHORT(count)
+    arr = (HIDP_VALUE_CAPS * count)()
+    if hid.HidP_GetValueCaps(report_type, arr, ctypes.byref(length), pp) != HIDP_STATUS_SUCCESS:
+        return []
+    out: list[ValueCap] = []
+    for i in range(length.value):
+        vc = arr[i]
+        umin = int(vc.Range.UsageMin if vc.IsRange else vc.NotRange.Usage)
+        umax = int(vc.Range.UsageMax if vc.IsRange else vc.NotRange.Usage)
+        out.append(ValueCap(
+            report_type=report_type, report_id=int(vc.ReportID), usage_page=int(vc.UsagePage),
+            usage_min=umin, usage_max=umax, logical_min=int(vc.LogicalMin), logical_max=int(vc.LogicalMax),
+            bit_size=int(vc.BitSize), report_count=int(vc.ReportCount),
+            link_usage_page=int(vc.LinkUsagePage), link_usage=int(vc.LinkUsage),
+        ))
+    return out
+
+
+def value_caps(path_or_info) -> list[ValueCap]:
+    """Descritores de valor (Input e Feature) de uma interface HID, abertos sem acesso (passivo)."""
+    libs = _load()
+    if not libs:
+        return []
+    k32, _sapi, hid = libs
+    path = path_or_info.path if isinstance(path_or_info, HidInfo) else str(path_or_info)
+    h = _open(path, 0)
+    if h is None:
+        return []
+    try:
+        pp = ctypes.c_void_p()
+        if not hid.HidD_GetPreparsedData(h, ctypes.byref(pp)):
+            return []
+        try:
+            caps = HIDP_CAPS()
+            if hid.HidP_GetCaps(pp, ctypes.byref(caps)) != HIDP_STATUS_SUCCESS:
+                return []
+            return (_read_value_caps(hid, pp, HIDP_INPUT, caps.NumberInputValueCaps)
+                    + _read_value_caps(hid, pp, HIDP_FEATURE, caps.NumberFeatureValueCaps))
+        finally:
+            hid.HidD_FreePreparsedData(pp)
+    finally:
+        k32.CloseHandle(h)
+
+
+def parse_usage_value(path_or_info, report_type: int, usage_page: int, usage: int, report: bytes) -> Optional[int]:
+    """Extrai o valor numérico de um Usage padrão de um relatório HID bruto usando os dados pré-analisados do SO."""
+    libs = _load()
+    if not libs or not report:
+        return None
+    k32, _sapi, hid = libs
+    path = path_or_info.path if isinstance(path_or_info, HidInfo) else str(path_or_info)
+    h = _open(path, 0)
+    if h is None:
+        return None
+    try:
+        pp = ctypes.c_void_p()
+        if not hid.HidD_GetPreparsedData(h, ctypes.byref(pp)):
+            return None
+        try:
+            val = wintypes.ULONG(0)
+            st = hid.HidP_GetUsageValue(report_type, usage_page, 0, usage, ctypes.byref(val), pp, report, len(report))
+            return int(val.value) if st == HIDP_STATUS_SUCCESS else None
+        finally:
+            hid.HidD_FreePreparsedData(pp)
     finally:
         k32.CloseHandle(h)
 

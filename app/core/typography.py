@@ -1,5 +1,5 @@
 import os
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase, QPainter
 from app.core.paths import FONT_PATH, ROUNDED_FONT_PATH
 
 APP_FONT_FAMILY = "Inter"
@@ -61,6 +61,16 @@ def get_ui_font(size: int, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
         | QFont.StyleStrategy.NoSubpixelAntialias
     )
     return font
+
+
+GRAY_TEXT_OPACITY = 0.996
+
+
+def set_text_opacity(painter: QPainter, opacity: float) -> None:
+    """Opacidade para desenhar texto sem franjas coloridas (ClearType). O Qt 6.12 com DirectWrite ignora o
+    NoSubpixelAntialias das fontes acima: com opacidade 1 o texto sai colorido sobre fundo opaco e cinza sobre fundo
+    transparente, e uma foto do cartão não bate com o desenho direto. Um fio abaixo de 1, sai sempre cinza."""
+    painter.setOpacity(min(opacity, GRAY_TEXT_OPACITY))
 
 
 def card_font(px: float, weight: QFont.Weight = QFont.Weight.Normal, tabular: bool = False,

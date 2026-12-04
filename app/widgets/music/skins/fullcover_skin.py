@@ -230,6 +230,9 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
     def _motion_covers(self) -> dict:
         return {"full": self._fullbleed_pixmap}
 
+    def carry_cover(self):
+        return QRectF(0.0, 0.0, float(self.canvas_w), float(self.canvas_h)), float(self.CARD_RADIUS), 0.0, 0.36
+
     def _blurred(self, pm: QPixmap | None) -> QPixmap | None:
         """A capa desfocada (reduzida e ampliada com suavização), uma vez por capa."""
         if pm is None or pm.isNull():
@@ -356,6 +359,18 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
         Renderiza a capa do álbum em alta nitidez com vinhetas unificadas à camada da capa.
         Em Idle ↔ Capa, expande/recolhe uma onda circular a partir do botão Play sobre o Dot-Matrix Dual Aura.
         """
+        if self._carry_part is not None and self._carry_cover:
+            if self._carry_part == "bg":      # sob a capa que voa, as cores dela bem desfocadas: nunca uma faixa preta
+                tiny = self.album_pixmap.scaled(5, 5, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation)
+                soft = tiny.scaled(160, 160, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+                painter.drawPixmap(card_rect, soft, QRectF(soft.rect()))
+            elif self._carry_part == "shade":
+                self._paint_fullcover_vignettes(painter, card_rect, self.current_palette)
+            return
+        if not self._draws("bg"):
+            return
         if self._motion.busy:
             old_full = self._motion.frm.covers.get("full")
             new_full = self._fullbleed_pixmap
@@ -373,7 +388,8 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
         has_any_cover = cover_pm is not None and not cover_pm.isNull()
 
         if p < 0.998 or not has_any_cover:
-            render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled())
+            render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled(),
+                                      magnet=self._orb_magnet.state(), only=self._idle_only)
             if p > 0.002 and has_any_cover:
                 origin, _r = self._play_center()
                 max_r = math.hypot(card_rect.width(), card_rect.height())
@@ -399,16 +415,25 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
         W, H = float(self.canvas_w), float(self.canvas_h)
         card_rect = QRectF(0, 0, W, H)
         clip_path = QPainterPath()
-        clip_path.addRoundedRect(card_rect, 48, 48)
+        radius = self._sheet_radius(48.0)
+        clip_path.addRoundedRect(card_rect, radius, radius)
         painter.setClipPath(clip_path)
 
+        if self._carry_part is not None or not self._idle_cache.paint(self, painter, card_rect, 48.0):
+            self._paint_card(painter, card_rect)
+
+    def _paint_card(self, painter: QPainter, card_rect: QRectF):
+        """O cartão inteiro, já recortado; com `_idle_only`, só o que fica na frente dos orbes (idle_cache.py)."""
+        W, H = float(self.canvas_w), float(self.canvas_h)
         self._draw_fullbleed_cover(painter, card_rect)
 
         p, _ta, _tdy, _sc, _dark = self._idle_wave_state()
         idle_pal = idle_backdrop_palette(current_idle_hub()) if p < 0.998 else None
 
         # Borda interna sutil de acabamento
-        if p < 0.5:
+        if not self._draws("front"):
+            pass
+        elif p < 0.5:
             render_idle_card_border(painter, card_rect, 48.0)
         else:
             painter.setPen(QPen(QColor(255, 255, 255, 28), 2.0))
@@ -423,7 +448,8 @@ class FullCoverSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusic
 
         # --- 4. Botão Circular Flutuante Play/Pause à Direita ---
         center, radius = self._play_center()
-        self._draw_floating_play_button(painter, center, radius)
+        if self._draws("play"):
+            self._draw_floating_play_button(painter, center, radius)
 
         # --- 5. Barra de Controles Inferior ---
         self._draw_bottom_controls(painter)

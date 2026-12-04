@@ -120,7 +120,7 @@ class StorageCard(FloatingCard):
         return card_theme()
 
     def _is_light_theme(self) -> bool:
-        return self._card_theme() in ("light", "autumn_light", "sage_light")
+        return self._card_theme() in ("light", "autumn_light", "sage_light", "lavender_light")
 
     def paint_card_content(self, p: QPainter, rect: QRectF, now: float):
         mode = self._card_theme()

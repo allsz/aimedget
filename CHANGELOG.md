@@ -6,14 +6,22 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [1.3.0] - 2026-12-03
+
 ### Adicionado
 - Hub: tema **Outono**, com um fundo de losangos que se abrem quando o mouse passa. Em Aparência, escolha o modo
   (Claro, Escuro ou OLED) e o fundo (**Destacado** ou **Discreto**). A cor de destaque muda sozinha para o marrom do
   tema; se você escolher outra, ela fica só no Outono.
 - Hub: tema **Sálvia**, em verdes calmos e fundo liso, com os modos Claro e Escuro. Também guarda a própria cor de
   destaque.
+- Hub: o tema **Lavanda** ganhou o modo escuro e uma nova paleta clara.
+- Bateria: **celular pela rede local**, com pareamento por QR code (KDE Connect), e mais aparelhos HID compatíveis.
+- Music: o fundo sem música reage ao mouse.
+- Music: a **troca de skin** "Mola" leva capa, título, artista, play e barra de uma skin para a outra.
 
 ### Alterado
+- Trocar de **tema** num widget agora usa o mesmo efeito escolhido em **Troca de skin**.
+- Alça de redimensionar: pontos **brancos em fundos de tom médio** (como o Clima nublado), com uma sombra fina.
 - Ícone do app: sem cor escolhida, acompanha o destaque de Lavanda, Outono e Sálvia.
 - Widgets que seguem o app: **uma cor só por tema**. Nos temas escuros usam o fundo do app; nos claros, a cor dos
   cartões. Temas personalizados mantêm a própria cor.
@@ -26,6 +34,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
   tamanho lembrado.
 
 ### Corrigido
+- Troca de skin: os efeitos não deixam mais o cartão transparente no meio do caminho.
+- Bateria: leitura mais confiável de aparelhos HID, Bluetooth e do celular.
+- Music: menos trabalho de desenho no fundo parado.
 - Music: a transição de cor do cartão agora termina. Antes ela podia travar perto da cor da capa, e o widget
   continuava redesenhando em todo quadro, mesmo pausado (o Vinil pausado gastava quase um núcleo inteiro; agora ~7%).
 - Music (Vinil): o disco gira a partir de uma imagem em cache em vez de redesenhar o vetor a cada quadro, com o mesmo

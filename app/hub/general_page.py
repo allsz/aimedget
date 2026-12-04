@@ -9,7 +9,7 @@ from app.core.i18n import i18n, t
 from app.core.version import __version__
 from app.services.updater_service import UpdateInfo, is_installed_build, updater_service
 from app.hub.components.accent_entry import AccentEntryRow
-from app.hub.components.autumn_options import AutumnOptions, SageOptions, ThemeOptionsStack
+from app.hub.components.autumn_options import AutumnOptions, LavenderOptions, SageOptions, ThemeOptionsStack
 from app.hub.components.tab_pill import ChipGroup
 from app.hub.components.theme_swatch import ThemeSwatchGroup
 from app.hub.components.hue_slider import MARGIN as SLIDER_MARGIN, HueSlider
@@ -19,6 +19,7 @@ from app.hub.theme import (
     AUTUMN,
     DEFAULT_ACCENT_HUE,
     HubTheme,
+    LAVENDER,
     SAGE,
     THEME_LIGHT,
     default_accent,
@@ -46,6 +47,7 @@ class GeneralPage(BaseHubPage):
         on_autumn_mode=None,
         on_autumn_backdrop=None,
         on_sage_mode=None,
+        on_lavender_mode=None,
         current_pref: str = "system",
         current_lang: str | None = None,
         theme: HubTheme = THEME_LIGHT,
@@ -63,6 +65,7 @@ class GeneralPage(BaseHubPage):
         self._on_autumn_mode = on_autumn_mode
         self._on_autumn_backdrop = on_autumn_backdrop
         self._on_sage_mode = on_sage_mode
+        self._on_lavender_mode = on_lavender_mode
         self._current_pref = current_pref
         self._current_lang = current_lang or config_manager.get_language("pt")
         self._build_settings()
@@ -148,7 +151,7 @@ class GeneralPage(BaseHubPage):
 
         self._theme_modes = [
             ("light", "gen_theme_light"),
-            ("lavender", "gen_theme_lavender"),
+            (LAVENDER, "gen_theme_lavender"),
             ("dark", "gen_theme_dark"),
             ("true_dark", "gen_theme_true_dark"),
             (AUTUMN, "gen_theme_autumn"),
@@ -163,7 +166,7 @@ class GeneralPage(BaseHubPage):
         )
         self._theme_chips = self._theme_group.buttons
         row3.addWidget(self._theme_group, alignment=Qt.AlignmentFlag.AlignVCenter)
-        # As opções do Outono e da Sálvia se abrem logo abaixo; o vão até elas fica DENTRO da seção, para fechar junto
+        # As opções do Outono, da Sálvia e da Lavanda se abrem logo abaixo; o vão até elas fica DENTRO da seção, para fechar junto
         theme_box = QVBoxLayout()
         theme_box.setSpacing(0)
         theme_box.addLayout(row3)
@@ -181,7 +184,14 @@ class GeneralPage(BaseHubPage):
             theme=self._theme,
             opened=self._current_pref == SAGE,
         )
-        self.theme_options = ThemeOptionsStack({AUTUMN: self.autumn_options, SAGE: self.sage_options})
+        self.lavender_options = LavenderOptions(
+            mode=config_manager.get_lavender_mode(),
+            on_mode=self._set_lavender_mode,
+            theme=self._theme,
+            opened=self._current_pref == LAVENDER,
+        )
+        self.theme_options = ThemeOptionsStack(
+            {AUTUMN: self.autumn_options, SAGE: self.sage_options, LAVENDER: self.lavender_options})
         theme_box.addWidget(self.theme_options)
         c_layout.addLayout(theme_box)
 
@@ -467,6 +477,10 @@ class GeneralPage(BaseHubPage):
     def _set_sage_mode(self, mode: str):
         if self._on_sage_mode:
             self._on_sage_mode(mode)
+
+    def _set_lavender_mode(self, mode: str):
+        if self._on_lavender_mode:
+            self._on_lavender_mode(mode)
 
     def _set_autumn_mode(self, mode: str):
         if self._on_autumn_mode:

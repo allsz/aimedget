@@ -53,6 +53,8 @@ class Node:
     name: str = ""
     category: str = ""
     class_of_device: Optional[int] = None
+    battery_updated: Optional[int] = None   # FILETIME (ticks de 100 ns) da última atualização da carga
+    last_connected: Optional[int] = None    # FILETIME da última conexão Bluetooth do dispositivo
 
 
 def address_of(instance_id: str) -> Optional[str]:
@@ -121,13 +123,38 @@ def kind_from(category: str, class_of_device: Optional[int], services: Iterable[
     return KIND_OTHER
 
 
+def _battery_fresh(node: Node, parents: list[Node]) -> bool:
+    """Confere se a carga guardada neste nó vem de um enlace ativo (e não de cache antigo do PnP).
+
+    - Nó do próprio dispositivo (BTHLE\\Dev_...): ele mesmo precisa estar conectado (um irmão clássico conectado não
+      valida o cache de um nó LE desconectado).
+    - Nó de serviço (BTHENUM\\{0000111e/111f}): se `connected` for False, o perfil está desconectado e a carga é
+      cache antigo (caso típico de celular conectado por outro perfil enquanto o Hands-Free HF guarda 80% de outro dia).
+    - Perfil mãos-livres de celular (HFP_HF, 0000111f): exige serviço conectado E prova temporal (`battery_updated`
+      presente e >= `last_connected` do dispositivo), barrando valores presos do cache do Windows.
+    """
+    if is_device_node(node.instance_id):
+        return node.connected is True
+    svc = service_of(node.instance_id)
+    if svc == HFP_HF:
+        if node.connected is not True or node.battery_updated is None:
+            return False
+        last_conn = max((p.last_connected for p in parents if p.last_connected), default=None)
+        if last_conn is not None and node.battery_updated < last_conn:
+            return False
+        return True
+    if node.connected is False:
+        return False
+    return True
+
+
 def build_devices(nodes: Iterable[Node], skip: Optional[set] = None) -> list[BatteryDevice]:
-    """Agrupa os nós por endereço e devolve um BatteryDevice por dispositivo conectado que tem carga."""
+    """Agrupa os nós por endereço e devolve um BatteryDevice por dispositivo conectado que tem carga viva."""
     skip = {s.lower() for s in (skip or ())}
+    node_list = list(nodes)
     parents: dict[str, list[Node]] = {}     # um celular tem nó clássico E nó LE com o mesmo endereço
-    battery: dict[str, tuple[int, bool]] = {}           # endereço -> (carga, veio do HFP)
     services: dict[str, set] = {}
-    for node in nodes:
+    for node in node_list:
         addr = address_of(node.instance_id)
         if addr is None:
             continue
@@ -135,11 +162,19 @@ def build_devices(nodes: Iterable[Node], skip: Optional[set] = None) -> list[Bat
             parents.setdefault(addr, []).append(node)
         else:
             services.setdefault(addr, set()).add(service_of(node.instance_id))
-        if node.battery is not None and 0 <= node.battery <= 100:
-            from_hfp = not is_device_node(node.instance_id)
-            # Com carga nos dois (raro), a do próprio dispositivo (LE, 1 em 1%) ganha da do HFP
-            if addr not in battery or (battery[addr][1] and not from_hfp):
-                battery[addr] = (int(node.battery), from_hfp)
+
+    battery: dict[str, tuple[int, bool]] = {}           # endereço -> (carga, veio do HFP)
+    for node in node_list:
+        addr = address_of(node.instance_id)
+        if addr is None or node.battery is None or not (0 <= node.battery <= 100):
+            continue
+        group = parents.get(addr, [])
+        if not group or not _battery_fresh(node, group):
+            continue
+        from_hfp = not is_device_node(node.instance_id)
+        # Com carga nos dois (raro), a do próprio dispositivo (LE, 1 em 1%) ganha da do HFP
+        if addr not in battery or (battery[addr][1] and not from_hfp):
+            battery[addr] = (int(node.battery), from_hfp)
 
     out = []
     for addr, (pct, from_hfp) in battery.items():
@@ -190,13 +225,16 @@ def _key(guid: str, pid: int) -> _DEVPROPKEY:
 
 
 KEY_BATTERY = ("{104EA319-6EE2-4701-BD47-8DDBF425BBE5}", 2)
+KEY_BATTERY_UPDATED = ("{104EA319-6EE2-4701-BD47-8DDBF425BBE5}", 7)
 KEY_CONNECTED = ("{83DA6326-97A6-4088-9453-A1923F573B29}", 15)
 KEY_FRIENDLY_NAME = ("{A45C254E-DF1C-4EFD-8020-67D146A850E0}", 14)
 KEY_CATEGORY = ("{78C34FC8-104A-4ACA-9EA4-524D52996E57}", 90)
 KEY_CLASS_OF_DEVICE = ("{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}", 10)
+KEY_LAST_CONNECTED = ("{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}", 11)
 
 DEVPROP_TYPE_BYTE = 0x03
 DEVPROP_TYPE_UINT32 = 0x07
+DEVPROP_TYPE_FILETIME = 0x10
 DEVPROP_TYPE_BOOLEAN = 0x11
 DEVPROP_TYPE_STRING = 0x12
 DEVPROP_TYPE_STRING_LIST = 0x2012
@@ -269,6 +307,9 @@ def _prop(cfg, devinst: int, key: tuple):
         return buf[0] != 0
     if t == DEVPROP_TYPE_UINT32 and size.value >= 4:
         return int.from_bytes(bytes(buf[:4]), "little")
+    if t == DEVPROP_TYPE_FILETIME and size.value >= 8:
+        ticks = int.from_bytes(bytes(buf[:8]), "little")
+        return ticks or None
     if t in (DEVPROP_TYPE_STRING, DEVPROP_TYPE_STRING_LIST):
         text = bytes(buf).decode("utf-16-le", errors="ignore")
         return [s for s in text.split("\0") if s] if t == DEVPROP_TYPE_STRING_LIST else text.rstrip("\0")
@@ -287,20 +328,25 @@ def _read_nodes() -> list[Node]:
                 continue
             inst = devinst.value
             battery = _prop(cfg, inst, KEY_BATTERY)
+            updated = _prop(cfg, inst, KEY_BATTERY_UPDATED) if isinstance(battery, int) else None
             if is_device_node(iid):
                 category = _prop(cfg, inst, KEY_CATEGORY)
                 if isinstance(category, list):
                     category = category[0] if category else ""
                 cod = _prop(cfg, inst, KEY_CLASS_OF_DEVICE)
+                last_conn = _prop(cfg, inst, KEY_LAST_CONNECTED)
                 nodes.append(Node(iid, battery=battery if isinstance(battery, int) else None,
                                   connected=_prop(cfg, inst, KEY_CONNECTED),
                                   name=_prop(cfg, inst, KEY_FRIENDLY_NAME) or "",
                                   category=category if isinstance(category, str) else "",
-                                  class_of_device=cod if isinstance(cod, int) else None))
+                                  class_of_device=cod if isinstance(cod, int) else None,
+                                  battery_updated=updated if isinstance(updated, int) else None,
+                                  last_connected=last_conn if isinstance(last_conn, int) else None))
             elif isinstance(battery, int):
-                nodes.append(Node(iid, battery=battery))
+                nodes.append(Node(iid, battery=battery, connected=_prop(cfg, inst, KEY_CONNECTED),
+                                  battery_updated=updated if isinstance(updated, int) else None))
             elif service_of(iid) in (HFP_AG, HFP_HF):
-                nodes.append(Node(iid))                 # sem carga, mas diz o tipo
+                nodes.append(Node(iid, connected=_prop(cfg, inst, KEY_CONNECTED)))   # sem carga, mas diz o tipo
     return nodes
 
 

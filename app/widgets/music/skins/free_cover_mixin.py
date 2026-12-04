@@ -11,7 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 
 from app.core.motion_curves import clamp, lerp
-from app.core.typography import get_ui_font
+from app.core.typography import get_ui_font, set_text_opacity
 from app.core.widget_animator import animations_enabled
 from app.widgets.music.skins.free_layout import Layout, Placed, cover_layout
 from app.widgets.music.skins.idle_backdrop import current_idle_hub, idle_backdrop_palette
@@ -128,7 +128,7 @@ class FreeCoverMixin:
 
     def _paint_logo(self, painter: QPainter, idle_pal):
         r = self._pl("logo")
-        if not r.visible:
+        if not r.visible or not self._draws("front"):
             return
         _p, text_alpha, text_dy, show_cover, use_dark_ink = self._idle_wave_state()
         if text_alpha <= 0.004:
@@ -151,13 +151,13 @@ class FreeCoverMixin:
                         box_h: float, color: QColor, upper: bool):
         r = self._pl(key)
         target = self._cur_layout[key]
-        if not r.visible or alpha <= 0.004:
+        if not r.visible or alpha <= 0.004 or not self._draws(key):
             return
         font = get_ui_font(int(round(target.h)), weight)
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, spacing)
         f = r.h / target.h if target.h > 0 else 1.0   # entre faixas o texto cresce/encolhe junto com a peça
         painter.save()
-        painter.setOpacity(alpha * r.a)
+        set_text_opacity(painter, alpha * r.a)
         painter.setFont(font)
         painter.setPen(color)
         painter.translate(r.x, r.y + dy)
@@ -191,8 +191,30 @@ class FreeCoverMixin:
         if getattr(self, "_idle_trans_active", False):
             painter.setOpacity(painter.opacity() * (0.35 + 0.65 * text_alpha))
         prev, nxt, bar = self._pl("prev"), self._pl("next"), self._pl("bar")
+        if self._draws("bar"):
+            self._draw_bar(painter, bar, light_idle)
+        if not self._draws("front"):
+            painter.restore()
+            return
         self._draw_skip_icon(painter, QPointF(prev.x, prev.y), is_next=False, hovered=(self.hovered_btn == "prev"))
 
+        self._draw_skip_icon(painter, QPointF(nxt.x, nxt.y), is_next=True, hovered=(self.hovered_btn == "next"))
+        for key, draw in (("shuffle", lambda c: self._draw_shuffle_icon(
+                painter, c, hovered=(self.hovered_btn == "shuffle"), active=self.is_shuffle)),
+                ("repeat", lambda c: self._draw_repeat_icon(
+                painter, c, hovered=(self.hovered_btn == "repeat"), mode=self.repeat_mode))):
+            r = self._pl(key)
+            if not r.visible:
+                continue
+            painter.save()
+            painter.setOpacity(painter.opacity() * r.a)
+            draw(QPointF(r.x, r.y))
+            painter.restore()
+        painter.restore()
+
+        self.paint_resize_grip(painter)
+
+    def _draw_bar(self, painter: QPainter, bar: Placed, light_idle: bool):
         progress = self._shown_progress(self._live_progress())
         hover_p = self._bar_hover_value()
         bh_rest = self._cur_layout["bar"].h
@@ -219,22 +241,6 @@ class FreeCoverMixin:
         th = lerp(self.TICK[1], self.TICK[3], hover_p)
         painter.setBrush(tick_col)
         painter.drawRoundedRect(QRectF(tick_x - tw / 2.0, cy - th / 2.0, tw, th), tw / 2.0, tw / 2.0)
-
-        self._draw_skip_icon(painter, QPointF(nxt.x, nxt.y), is_next=True, hovered=(self.hovered_btn == "next"))
-        for key, draw in (("shuffle", lambda c: self._draw_shuffle_icon(
-                painter, c, hovered=(self.hovered_btn == "shuffle"), active=self.is_shuffle)),
-                ("repeat", lambda c: self._draw_repeat_icon(
-                painter, c, hovered=(self.hovered_btn == "repeat"), mode=self.repeat_mode))):
-            r = self._pl(key)
-            if not r.visible:
-                continue
-            painter.save()
-            painter.setOpacity(painter.opacity() * r.a)
-            draw(QPointF(r.x, r.y))
-            painter.restore()
-        painter.restore()
-
-        self.paint_resize_grip(painter)
 
     def _draw_skip_icon(self, painter: QPainter, center: QPointF, is_next: bool, hovered: bool):
         painter.save()

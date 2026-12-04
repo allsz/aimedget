@@ -59,14 +59,14 @@ def test_card_accent_reads_option(qapp, monkeypatch):
 
 def _fake_controller(saved: dict):
     calls = []
-    skin = SimpleNamespace(begin_skin_crossfade=lambda *a, **k: calls.append("fade"),
+    skin = SimpleNamespace(begin_accent_transition=lambda *a, **k: calls.append("wave"),
                            update=lambda: calls.append("update"))
     emitted = []
     ctrl = SimpleNamespace(skin=skin, ring_color_changed=SimpleNamespace(emit=lambda: emitted.append(True)))
     return ctrl, calls, emitted
 
 
-def test_toggle_fades_saves_and_notifies(qapp, monkeypatch):
+def test_toggle_waves_saves_and_notifies(qapp, monkeypatch):
     saved = {"follow_accent": False}
     monkeypatch.setattr(battery_controller.config_manager, "get_battery", lambda k, d=None: saved.get(k, d))
     monkeypatch.setattr(battery_controller.config_manager, "set_battery", lambda k, v: saved.__setitem__(k, v))
@@ -74,9 +74,48 @@ def test_toggle_fades_saves_and_notifies(qapp, monkeypatch):
 
     battery_controller.BatteryWidgetController.set_follow_accent(ctrl, True)
     assert saved["follow_accent"] is True
-    assert calls[0] == "fade"   # foto da cor antiga antes de trocar (dissolve, sem corte)
+    assert calls[0] == "wave"   # onda diagonal nos anéis, sem crossfade transparente do cartão
     assert emitted == [True]    # a miniatura do Hub repinta
 
     calls.clear()
     battery_controller.BatteryWidgetController.set_follow_accent(ctrl, True)   # repetido: nada a fazer
     assert calls == []
+
+
+def test_diagonal_wave_is_380ms_staggered_and_opaque(qapp):
+    from app.widgets.battery.card_painter import _cell_wave, ring_colors
+    from app.widgets.battery.card_state import ACCENT_WAVE_S
+
+    assert ACCENT_WAVE_S == pytest.approx(0.380)
+
+    # Topo-esquerdo (0,0) avança antes do canto inferior direito (2,1)
+    e_tl, b_tl = _cell_wave(0.35, 0, 0, 3, 2)
+    e_br, b_br = _cell_wave(0.35, 2, 1, 3, 2)
+    assert e_tl > e_br
+    assert b_tl > 1.0
+
+    # Estado avança por 380 ms e assenta em 1.0 sem ficar transparente no meio
+    state = mock_state()
+    state.animated = True
+    old_ok, old_low = ring_colors(THEME_DARK, None)
+    state.start_accent_wave(old_ok, old_low)
+    assert state.accent_t == 0.0
+    assert state.busy() is True
+
+    # Meio da onda (~190 ms): cartão continua 100% opaco
+    for _ in range(4):
+        state.step(0.0475)
+    assert 0.45 < state.accent_t < 0.55
+    w, h = state.card_size()
+    img = QImage(int(w), int(h), QImage.Format.Format_ARGB32)
+    img.fill(0)
+    p = QPainter(img)
+    paint_battery_card(p, QRectF(0, 0, w, h), state, theme=THEME_DARK, accent=QColor("#FFA336"))
+    p.end()
+    assert img.pixelColor(int(w // 2), int(h // 2)).alpha() == 255
+
+    # Restante da onda assenta completamente
+    for _ in range(6):
+        state.step(0.05)
+    assert state.accent_t == 1.0
+    assert state.accent_from is None

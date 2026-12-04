@@ -24,7 +24,14 @@ from app.ui_components.floating_card import AMBIENT_FRAME_MS, FloatingCard
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
 from app.widgets.battery import layout as lay
-from app.widgets.battery.card_painter import PALETTES, THEME_BLACK, THEME_DARK, THEME_LAVENDER, THEME_LIGHT, paint_battery_card
+from app.widgets.battery.card_painter import (
+    PALETTES,
+    THEME_BLACK,
+    THEME_DARK,
+    THEME_LIGHT,
+    paint_battery_card,
+    ring_colors,
+)
 from app.widgets.battery.card_state import (
     CHARGE_SPRING,
     FACE_BOTH,
@@ -57,9 +64,7 @@ def card_theme() -> str:
     if pref == "true_dark":
         theme = THEME_BLACK
     elif hub.mode in PALETTES:
-        theme = hub.mode   # Outono (claro, escuro e OLED): paleta própria
-    elif hub.mode == "lavender":
-        theme = THEME_LAVENDER
+        theme = hub.mode   # Outono, Sálvia e Lavanda: paleta própria
     else:
         theme = THEME_DARK if hub.is_dark else THEME_LIGHT
     _theme_cache[0], _theme_cache[1], _theme_cache[2] = now, theme, hub.accent
@@ -277,6 +282,15 @@ class BatteryCard(FloatingCard):
         self.state.animated = self._live()
         self.state.set_base_size(w, h)
         self._refresh()
+
+    def begin_accent_transition(self):
+        """Captura a cor atual dos anéis e inicia a onda diagonal (380 ms) sem esmaecer o cartão."""
+        self.state.animated = self._live()
+        ok_hex, low_hex = ring_colors(card_theme(), card_accent())
+        self.state.start_accent_wave(ok_hex, low_hex)
+        self._last_tick = self.now()
+        self.kick()
+        self.update()
 
     def base_size(self) -> tuple[float, float]:
         return self.state.base_w, self.state.base_h

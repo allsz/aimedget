@@ -25,12 +25,12 @@ from app.hub.components.collapsible_section import CollapsibleSection
 from app.hub.components.dot_field import DotGrid, animations_enabled
 from app.hub.components.tab_pill import Blend
 from app.hub.components.theme_swatch import ThemeSwatchGroup
-from app.hub.theme import AUTUMN_THEMES, SAGE_THEMES, HubTheme
+from app.hub.theme import AUTUMN_THEMES, LAVENDER_THEMES, SAGE_THEMES, HubTheme
 from app.hub.ui_tokens import INFO_GAP, INLINE_GAP, ROWS_GAP, THUMB_GAP
 from app.widgets.weather.motion import cubic_bezier
 
 MODES = (("light", "gen_theme_light"), ("dark", "gen_theme_dark"), ("true_dark", "gen_autumn_oled"))
-SAGE_MODES = MODES[:2]
+LIGHT_DARK = MODES[:2]   # Sálvia e Lavanda
 BACKDROP_LABELS = ((FULL, "gen_autumn_full"), (NIGHT, "gen_autumn_night"))
 
 RISE_PX = 10.0
@@ -418,7 +418,12 @@ class AutumnOptions(ThemeOptions):
 
 class SageOptions(ThemeOptions):
     def __init__(self, mode: str, on_mode: Callable[[str], None], theme: HubTheme, opened: bool = False, parent=None):
-        super().__init__(SAGE_THEMES, SAGE_MODES, mode, on_mode, theme, opened=opened, parent=parent)
+        super().__init__(SAGE_THEMES, LIGHT_DARK, mode, on_mode, theme, opened=opened, parent=parent)
+
+
+class LavenderOptions(ThemeOptions):
+    def __init__(self, mode: str, on_mode: Callable[[str], None], theme: HubTheme, opened: bool = False, parent=None):
+        super().__init__(LAVENDER_THEMES, LIGHT_DARK, mode, on_mode, theme, opened=opened, parent=parent)
 
 
 class ThemeOptionsStack(QWidget):

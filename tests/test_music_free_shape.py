@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QMouseEvent, QPixmap
+from PySide6.QtCore import QBuffer, QIODevice, QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QImage, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from app.core.config_manager import config_manager
@@ -395,10 +395,14 @@ class TransportCaps(FreeShapeBase):
 class SkinSwitchColors(FreeShapeBase):
     def test_a_skin_built_off_screen_takes_the_cover_without_the_idle_wave(self):
         """Trocar para o Vinil: a capa chega antes da janela aparecer; os botões já nascem na cor da capa."""
-        from app.widgets.music.skins.preview_media import preview_media
+        cover = QImage(64, 64, QImage.Format.Format_ARGB32)
+        cover.fill(0xFFD62828)
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        cover.save(buf, "PNG")
         skin = VinylMusicSkin(scale=0.5)
         with mock.patch(ANIM, return_value=True):
-            skin._update_and_cache_cover(preview_media().cover_bytes)
+            skin._update_and_cache_cover(bytes(buf.data()))
         self.assertFalse(skin._idle_trans_active)
         self.assertEqual(skin._idle_wave_state()[3], True)   # já mostra a capa (botões com a paleta dela)
         self.assertIs(skin.current_palette, skin.target_palette)
@@ -665,6 +669,11 @@ class SkinSwitchSettle(FreeShapeBase):
         self.ctrl.set_skin("vinyl")
         new = self.ctrl.skin
         self.assertIsNot(new, old)
+        self.assertFalse(new.is_shape_animating())                  # primeiro a antiga some, depois o tamanho anda
+        end = time.perf_counter() + 5.0
+        while not new.is_shape_animating() and time.perf_counter() < end:
+            _app.processEvents()
+            time.sleep(0.002)
         self.assertTrue(new.is_shape_animating())
         sizes = self._settle(new)
         self.assertEqual(new.card_shape(), (1300.0, 700.0))
@@ -675,7 +684,7 @@ class SkinSwitchSettle(FreeShapeBase):
         self.assertEqual(config_manager.get_music_card_shape("card_shape_vinyl"), (1300.0, 700.0))
 
     def test_effect_sees_two_equal_cards_and_the_size_moves_after_it(self):
-        config_manager.set_skin_switch_effect("morph")
+        config_manager.set_skin_switch_effect("press")
         self.ctrl.set_skin("vinyl")
         new = self.ctrl.skin
         overlay = new._skin_switch_overlay

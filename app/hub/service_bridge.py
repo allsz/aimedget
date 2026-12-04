@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 from app.core.anchor_manager import anchor_manager
 from app.core.config_manager import config_manager
 from app.core.osd_anchor import link_flyouts
-from app.core.theme_crossfade import theme_crossfade
+from app.core.skin_switch import theme_switch
 from app.services.audio_endpoint_service import AudioEndpointService
 from app.services.audio_mixer_service import AudioMixerService
 from app.services.hotkey_service import get_hotkey_service
@@ -397,14 +397,14 @@ class HubServiceBridge(QObject):
             if swapped:
                 skin.reload_skin_theme()   # skin nova: já entra com a troca própria, um 2º fade por cima seria feio
             else:
-                with theme_crossfade(skin):   # a mesma transição do Clima, em todo tema
+                with theme_switch(skin):   # o efeito da troca de skin
                     skin.reload_skin_theme()
 
     def apply_timer_theme(self):
         """Aplica o tema do Timer escolhido no Hub ao widget vivo."""
         skin = self.timer_controller.skin
         if skin is not None and hasattr(skin, "reload_skin_theme"):
-            with theme_crossfade(skin):
+            with theme_switch(skin):
                 skin.reload_skin_theme()
 
     def apply_weather_theme(self):
@@ -417,8 +417,7 @@ class HubServiceBridge(QObject):
         ):
             self.set_weather_skin(font_skins.NOTHING_DOT_SKIN)
         else:
-            self.weather_controller.skin.begin_skin_crossfade()
-            self.weather_controller.skin.update()
+            self.weather_controller.skin.begin_theme_switch(weather_theme.load_user_theme)
 
     def apply_performance_theme(self):
         """Aplica o tema da skin Nothing Dot do Desempenho ao widget vivo (e ativa a skin se necessário)."""
@@ -429,8 +428,7 @@ class HubServiceBridge(QObject):
         if perf_theme.loader.active_id() != DEFAULT_ID and self.performance_controller.active_skin_name != SKIN_NOTHING_DOT:
             self.set_performance_skin(SKIN_NOTHING_DOT)
         else:
-            self.performance_controller.skin.begin_skin_crossfade()
-            self.performance_controller.skin.update()
+            self.performance_controller.skin.begin_theme_switch(perf_theme.load_user_theme)
 
     def theme_appliers(self) -> dict:
         """O que fazer em cada destino depois de escolher/importar um tema: flyouts aparecem para teste,

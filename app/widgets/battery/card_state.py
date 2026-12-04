@@ -26,6 +26,7 @@ FADE_SPRING = (380.0, 30.0)
 FILL_SPRING = (200.0, 26.0)
 FACE_SPRING = (520.0, 30.0)
 CHARGE_SPRING = (280.0, 34.0)   # CLOSE (amortecimento crítico): a bolinha entra/sai sem passar do ponto, discreta
+ACCENT_WAVE_S = 0.380       # duração da onda diagonal ao alternar "Seguir cor de destaque" (380 ms)
 RISE = 12.0                 # o anel novo sobe estes px enquanto aparece
 ATTACH_PX = 0.5             # arrastando o canto: o cartão já no alvo segue o ponteiro sem mola
 
@@ -134,6 +135,8 @@ class BatteryState:
     order: list = field(default_factory=list)      # ids na ordem do cartão
     cells: dict = field(default_factory=dict)      # id -> Cell (inclui as que estão saindo)
     layout: Optional[lay.Layout] = None
+    accent_t: float = 1.0                          # 0..1: progresso da onda diagonal de cor do anel
+    accent_from: Optional[tuple[str, str]] = None  # (ok_hex, low_hex) anteriores enquanto accent_t < 1
 
     def __post_init__(self):
         self.W = Spring(self.base_w, SIZE_SPRING, tol=0.2)
@@ -219,6 +222,15 @@ class BatteryState:
         if hovered != self.hovered:
             self.hovered = bool(hovered)
             self._retarget_face()
+
+    def start_accent_wave(self, from_ok: str, from_low: str):
+        """Inicia a onda diagonal (380 ms) da cor antiga dos anéis para a nova, sem apagar o cartão."""
+        if not self.animated:
+            self.accent_t = 1.0
+            self.accent_from = None
+            return
+        self.accent_from = (str(from_ok), str(from_low))
+        self.accent_t = 0.0
 
     def _face_targets(self) -> tuple[float, float]:
         face = self.options.face
@@ -307,10 +319,16 @@ class BatteryState:
         for s in (self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha):
             if s.settled():
                 s.snap()
+        if self.accent_t < 1.0:
+            self.accent_t = min(1.0, self.accent_t + dt / ACCENT_WAVE_S)
+            if self.accent_t >= 1.0:
+                self.accent_from = None
+            else:
+                busy = True
         return busy or any(c.leaving for c in self.cells.values())
 
     def busy(self) -> bool:
-        if any(c.leaving for c in self.cells.values()):
+        if self.accent_t < 1.0 or any(c.leaving for c in self.cells.values()):
             return True
         springs = [self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha]
         for c in self.cells.values():
@@ -318,6 +336,8 @@ class BatteryState:
         return not all(s.settled() for s in springs)
 
     def _settle_all(self):
+        self.accent_t = 1.0
+        self.accent_from = None
         for s in (self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha):
             s.snap()
         for dev_id, cell in list(self.cells.items()):

@@ -73,7 +73,10 @@ class WeatherCard(FloatingCard):
     # --- Pintura ---
 
     def paint_card_content(self, p: QPainter, rect: QRectF, now: float):
-        paint_card(p, rect, self.state, now, cache=self._paint_cache)
+        from app.widgets.weather import font_skins
+        from app.widgets.weather.theme import load_user_theme
+        theme = self._nothing_theme(font_skins.is_nothing_skin(self.state.skin_id), load_user_theme)
+        paint_card(p, rect, self.state, now, cache=self._paint_cache, nothing_theme=theme)
 
     # --- Mouse e teclado ---
 

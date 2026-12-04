@@ -68,15 +68,48 @@ class BuildTests(unittest.TestCase):
     def test_service_without_parent_ignored(self):
         self.assertEqual(bt.build_devices([bt.Node(QCY_AG, battery=80)]), [])
 
-    def test_phone_merges_classic_and_le_nodes(self):
-        # O nó LE (desconectado, categoria "Unknown") não pode esconder o clássico conectado
-        nodes = [bt.Node(PHONE_DEV, connected=True, name="Matthew's Phone", category="Communication.Phone"),
+    def test_phone_merges_classic_and_le_nodes_when_hfp_live_and_fresh(self):
+        # O nó LE (desconectado, categoria "Unknown") não esconde o clássico quando HFP está conectado e fresco
+        nodes = [bt.Node(PHONE_DEV, connected=True, name="Matthew's Phone", category="Communication.Phone",
+                         last_connected=100),
                  bt.Node(PHONE_LE, connected=False, name="Matthew's Phone", category="Unknown"),
-                 bt.Node(PHONE_HF, battery=80)]
+                 bt.Node(PHONE_HF, battery=20, connected=True, battery_updated=200)]
         out = bt.build_devices(nodes)
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0].kind, KIND_PHONE)
-        self.assertEqual(out[0].percent, 80.0)
+        self.assertEqual(out[0].percent, 20.0)
+        self.assertTrue(out[0].approximate)
+
+    def test_live_capture_phone_connected_with_disconnected_hfp_80_is_suppressed(self):
+        """Captura real: Dev_90B62214CAFE conectado, mas serviço {0000111f} desconectado com cache antigo 80%."""
+        nodes = [bt.Node(PHONE_DEV, connected=True, name="Matthew's Phone", category="Communication.Phone",
+                         class_of_device=5898764),
+                 bt.Node(PHONE_LE, connected=False, name="Matthew's Phone", category="Unknown"),
+                 bt.Node(PHONE_HF, battery=80, connected=False, battery_updated=None)]
+        self.assertEqual(bt.build_devices(nodes), [])
+
+    def test_phone_hfp_connected_without_fresh_timestamp_is_quarantined(self):
+        """Mesmo com serviço HFP conectado, sem timestamp fresco (ou mais antigo que last_connected) é cache velho."""
+        no_ts = [bt.Node(PHONE_DEV, connected=True, name="Matthew's Phone", category="Communication.Phone",
+                         last_connected=500),
+                 bt.Node(PHONE_HF, battery=80, connected=True, battery_updated=None)]
+        stale_ts = [bt.Node(PHONE_DEV, connected=True, name="Matthew's Phone", category="Communication.Phone",
+                            last_connected=500),
+                    bt.Node(PHONE_HF, battery=80, connected=True, battery_updated=400)]
+        self.assertEqual(bt.build_devices(no_ts), [])
+        self.assertEqual(bt.build_devices(stale_ts), [])
+
+    def test_disconnected_headset_hfp_service_is_suppressed(self):
+        """Fone conectado só em A2DP com Hands-Free AG desconectado: não mostra o cache antigo do HFP."""
+        nodes = [bt.Node(QCY_DEV, connected=True, name="QCY-T13 ANC", category=HEADSET_CAT),
+                 bt.Node(QCY_AG, battery=100, connected=False)]
+        self.assertEqual(bt.build_devices(nodes), [])
+
+    def test_classic_connected_never_validates_disconnected_le_battery_cache(self):
+        """Dispositivo dual-mode: nó clássico conectado não pode vazar o cache antigo de um nó LE desconectado."""
+        nodes = [bt.Node(PHONE_DEV, connected=True, name="Dual Mouse", category="Input.Mouse"),
+                 bt.Node(PHONE_LE, battery=90, connected=False, name="Dual Mouse", category="Input.Mouse")]
+        self.assertEqual(bt.build_devices(nodes), [])
 
     def test_le_device_battery_is_exact(self):
         nodes = [bt.Node(MX_LE, battery=60, connected=True, name="MX Master 3S", category="Input.Mouse")]

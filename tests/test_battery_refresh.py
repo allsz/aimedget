@@ -363,13 +363,13 @@ class ParallelReadTests(unittest.TestCase):
             return set()
 
         with mock.patch.object(svc.xinput, "read_devices", slow("xinput")), \
-                mock.patch.object(svc.hid_win, "enumerate_hid", lambda _v: []), \
+                mock.patch.object(svc.hid_win, "enumerate_hid", lambda *_a: []), \
                 mock.patch.object(svc.sony, "read_devices", slow("sony")), \
                 mock.patch.object(svc.switch_pro, "read_devices", slow("switch")), \
                 mock.patch.object(svc.logitech, "read_devices", slow("logitech")), \
                 mock.patch.object(svc.mouse_1k, "read_devices", slow("mouse_1k")), \
                 mock.patch.object(svc.razer, "read_devices", slow("razer")), \
-                mock.patch.object(svc.mouse_1k, "log_candidates", lambda: None), \
+                mock.patch.object(svc.mouse_1k, "log_candidates", lambda *_a: None), \
                 mock.patch.object(svc.bluetooth, "read_devices", lambda skip: [dev("bluetooth")]), \
                 mock.patch.object(svc, "bluetooth_skip", skip):
             t0 = time.monotonic()
@@ -390,7 +390,7 @@ class ParallelReadTests(unittest.TestCase):
                 mock.patch.object(svc.logitech, "read_devices", lambda h: []), \
                 mock.patch.object(svc.mouse_1k, "read_devices", lambda h: []), \
                 mock.patch.object(svc.razer, "read_devices", lambda h: []), \
-                mock.patch.object(svc.mouse_1k, "log_candidates", lambda: None), \
+                mock.patch.object(svc.mouse_1k, "log_candidates", lambda *_a: None), \
                 mock.patch.object(svc.bluetooth, "read_devices", boom), \
                 self.assertLogs("app.services.battery.service", "ERROR"):
             out = REAL_READ()

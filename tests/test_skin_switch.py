@@ -127,15 +127,68 @@ def test_window_swap_without_animations_is_instant(_app_and_config):
     new.close()
 
 
-def test_pinned_widget_keeps_the_plain_fade(_app_and_config):
-    """Fixado na área de trabalho, uma janela por cima ficaria acima dos apps: usa o dissolver de sempre."""
+def test_pinned_widget_plays_the_chosen_effect_without_topping_the_apps(_app_and_config):
+    """Fixado na área de trabalho, o efeito escolhido também toca; a janela dele não é "sempre no topo"."""
+    from PySide6.QtCore import Qt
     _app_and_config["e"] = "flip"
     old, new = _Card("#ff0000", 200, 120), _Card("#0000ff", 240, 140)
     old.desktop_mode_target = lambda: True
     old.show()
     with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
         widget_animator.swap_skin_windows(old, new, True)
-    assert getattr(new, "_skin_switch_overlay", None) is None
+    overlay = new._skin_switch_overlay
+    assert overlay.effect == "flip" and overlay.pinned
+    assert not overlay.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    overlay.finish()
+    assert new.windowOpacity() == 1.0 and not old.isVisible()
+    new.close()
+
+
+@pytest.mark.native
+def test_pinned_effect_window_sits_on_the_desktop_layer(_app_and_config):
+    from app.core import desktop_layer
+    _app_and_config["e"] = "flip"
+    old, new = _Card("#ff0000", 200, 120), _Card("#0000ff", 240, 140)
+    old.desktop_mode_target = lambda: True
+    old.move(100, 100)
+    new.move(100, 100)
+    old.show()
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
+        widget_animator.swap_skin_windows(old, new, True)
+    overlay = new._skin_switch_overlay
+    end = time.perf_counter() + 0.25
+    while time.perf_counter() < end:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    hwnd = int(overlay.winId())
+    assert not desktop_layer._user32.GetWindowLongW(hwnd, desktop_layer.GWL_EXSTYLE) & desktop_layer.WS_EX_TOPMOST
+    assert desktop_layer.owner_of(hwnd) == desktop_layer.desktop_host()
+    from shiboken6 import isValid
+    assert not isValid(old) or not old.isVisible()   # o efeito chegou à tela e a antiga fechou
+    overlay.finish()
+    new.close()
+
+
+@pytest.mark.parametrize("effect", [e for e in ss.EFFECTS if e != "flip"])
+def test_the_card_never_turns_see_through(effect):
+    """Os dois cartões meio-transparentes ao mesmo tempo deixavam o desktop aparecer (no Subir, 46%)."""
+    for i in range(101):
+        alpha = _frame(effect, i / 100, _layer("#ff0000", 240, 140), _layer("#0000ff", 240, 140)).pixelColor(160, 110)
+        assert alpha.alphaF() > 0.97, f"{effect} em t={i / 100}"
+
+
+def test_plain_fade_only_resizes_after_the_old_card_is_gone(_app_and_config):
+    _app_and_config["e"] = "fade"
+    old, new = _Card("#ff0000", 200, 120), _Card("#0000ff", 200, 120)
+    old.show()
+    seen = []
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
+        widget_animator.swap_skin_windows(old, new, True, after=lambda: seen.append(old.isVisible()))
+    assert seen == []
+    anim = new._skin_swap_anim
+    anim.setCurrentTime(anim.duration())
+    QApplication.processEvents()
+    assert seen == [False]
     new.close()
 
 
@@ -157,14 +210,149 @@ def test_floating_card_skin_switch_paints_every_effect(_app_and_config):
     card.close()
 
 
-def test_theme_changes_keep_the_plain_crossfade():
-    """Trocar de TEMA (não de skin) continua no dissolver rápido de sempre."""
+def test_mode_changes_keep_the_plain_crossfade():
+    """Claro/escuro (não é escolha de tema) continua na dissolvência própria."""
     from app.widgets.performance.performance_controller import PerformanceWidgetController as PerformanceController
     card = PerformanceController().skin
     with mock.patch.object(type(card), "isVisible", lambda self: True):
         card.begin_skin_crossfade()
     assert card._skin_swap_prev is not None and card._skin_swap_effect is None
     card.close()
+
+
+def _nothing_themes():
+    from app.core.nothing_theme import DEFAULT_NOTHING_THEME
+    from dataclasses import replace
+    fields = DEFAULT_NOTHING_THEME.__dataclass_fields__
+    name = next(n for n in ("card_bg", "bg", "background") if n in fields
+                and isinstance(getattr(DEFAULT_NOTHING_THEME, n), QColor))
+    return (replace(DEFAULT_NOTHING_THEME, **{name: QColor("#ff0000")}),
+            replace(DEFAULT_NOTHING_THEME, **{name: QColor("#0000ff")}))
+
+
+@pytest.mark.parametrize("kind", ["performance", "weather"])
+@pytest.mark.parametrize("effect", ss.EFFECTS)
+def test_theme_change_on_a_floating_card_plays_the_skin_effect(_app_and_config, kind, effect):
+    """E a foto é do tema ANTIGO, embora o novo já esteja escolhido quando o Hub avisa."""
+    _app_and_config["e"] = effect
+    import importlib
+    if kind == "performance":
+        from app.widgets.performance.performance_card import PerformanceCard as Card
+        from app.widgets.performance.card_state import SKIN_NOTHING_DOT as skin_id
+    else:
+        from app.widgets.weather.weather_card import WeatherCard as Card
+        from app.widgets.weather.font_skins import NOTHING_DOT_SKIN as skin_id
+    module = importlib.import_module(f"app.widgets.{kind}.theme")
+    red, blue = _nothing_themes()
+    card = Card()
+    card.state.skin_id = skin_id
+
+    def photo_color():
+        img = card._skin_swap_prev.toImage()
+        return img.pixelColor(img.width() // 2, 4)
+
+    with mock.patch.object(type(card), "isVisible", lambda self: True), \
+            mock.patch("app.ui_components.floating_card.animations_enabled", lambda: True), \
+            mock.patch.object(module, "load_user_theme", lambda: red):
+        card.grab()
+        card.begin_theme_switch(module.load_user_theme)        # o mesmo tema: nada a animar
+        assert card._skin_swap_prev is None
+        with mock.patch.object(module, "load_user_theme", lambda: blue):
+            card.begin_theme_switch(module.load_user_theme)
+            assert card._skin_swap_effect == effect
+            assert photo_color().red() > photo_color().blue()
+            card._skin_swap_t0 = card.now() - card._skin_swap_dur * 0.5
+            assert not card.grab().isNull()
+            card._skin_swap_t0 = card.now() - 10.0
+            card.grab()
+            assert card._skin_swap_prev is None
+            assert card._shown_nothing_theme is blue
+    card.close()
+
+
+def test_theme_change_without_animations_is_instant_on_a_floating_card():
+    from app.widgets.performance.performance_card import PerformanceCard
+    red, blue = _nothing_themes()
+    card = PerformanceCard()
+    card._shown_nothing_theme = red
+    with mock.patch("app.ui_components.floating_card.animations_enabled", lambda: False):
+        card.begin_theme_switch(lambda: blue)
+    assert card._skin_swap_prev is None
+    card.close()
+
+
+@pytest.mark.parametrize("effect", [e for e in ss.EFFECTS if e != "fade"])
+def test_theme_switch_uses_an_overlay_on_the_same_window(_app_and_config, effect):
+    _app_and_config["e"] = effect
+    w = _Card("#ff0000", 200, 120)
+    w.skin_theme = "a"
+    w.move(100, 100)
+    w.show()
+    QApplication.processEvents()
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
+        with ss.theme_switch(w):
+            w._color, w.skin_theme = QColor("#0000ff"), "b"
+    overlay = w._skin_switch_overlay
+    assert overlay.isVisible() and w.windowOpacity() == 1.0 and not w.updatesEnabled()
+    first = overlay.grab().toImage()                            # o 1º quadro é o tema antigo
+    c = first.pixelColor(first.width() // 2, first.height() // 2)
+    assert c.red() > 200 and c.blue() < 60
+    overlay._tick()
+    assert w.windowOpacity() == 0.0 and w.updatesEnabled()      # o widget espera invisível
+    before = overlay.pos()
+    w.move(w.pos().x() + 30, w.pos().y())                       # arrastado no meio: o efeito vai junto
+    overlay._tick()
+    assert overlay.pos().x() - before.x() == 30
+    overlay.t = 1.0
+    last = overlay.grab().toImage()
+    c = last.pixelColor(last.width() // 2, last.height() // 2)
+    assert c.blue() > 200 and c.red() < 60                      # e o último, o novo
+    overlay._t0 = time.perf_counter() - 10.0
+    overlay._tick()
+    assert w.windowOpacity() == 1.0 and w._skin_switch_overlay is None
+    w.close()
+
+
+def test_theme_switch_ends_if_the_widget_is_hidden_or_applied_twice(_app_and_config):
+    _app_and_config["e"] = "press"
+    w = _Card("#ff0000", 200, 120)
+    w.show()
+    QApplication.processEvents()
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
+        with ss.theme_switch(w):
+            pass
+        first = w._skin_switch_overlay
+        with ss.theme_switch(w):
+            pass
+    assert first._on_done is None                               # a primeira assentou
+    second = w._skin_switch_overlay
+    second.grab()
+    second._tick()
+    w.hide()
+    second._tick()
+    assert w._skin_switch_overlay is None and w.windowOpacity() == 1.0 and w.updatesEnabled()
+    w.close()
+
+
+def test_theme_switch_same_theme_failure_or_no_animations_only_applies(_app_and_config):
+    _app_and_config["e"] = "press"
+    w = _Card("#ff0000", 200, 120)
+    w.skin_theme = "a"
+    w.show()
+    QApplication.processEvents()
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: True):
+        with ss.theme_switch(w):
+            pass                                                # o mesmo tema
+        assert getattr(w, "_skin_switch_overlay", None) is None and w.updatesEnabled()
+        with pytest.raises(ValueError):
+            with ss.theme_switch(w):
+                raise ValueError
+        assert w.updatesEnabled()
+    with mock.patch.object(widget_animator, "animations_enabled", lambda: False):
+        with ss.theme_switch(w):
+            w.skin_theme = "b"
+    assert getattr(w, "_skin_switch_overlay", None) is None and w.updatesEnabled()
+    w.close()
 
 
 def test_hub_card_saves_the_choice(_app_and_config):

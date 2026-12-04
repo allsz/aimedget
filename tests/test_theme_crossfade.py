@@ -221,12 +221,12 @@ class WiringTests(unittest.TestCase):
 
         return calls, fake
 
-    def test_timer_and_music_themes_apply_inside_the_crossfade(self):
+    def test_timer_and_music_themes_apply_inside_the_skin_effect(self):
         from app.hub import service_bridge as sb
         calls, fake = self._recording()
         timer_skin = mock.Mock()
         music_skin = mock.Mock()
-        with mock.patch.object(sb, "theme_crossfade", fake):
+        with mock.patch.object(sb, "theme_switch", fake):
             sb.HubServiceBridge.apply_timer_theme(SimpleNamespace(timer_controller=SimpleNamespace(skin=timer_skin)))
             fake_music = SimpleNamespace(music_controller=SimpleNamespace(skin=music_skin, active_skin_name="capa_empilhada"))
             sb.HubServiceBridge.apply_music_theme(fake_music)
@@ -241,7 +241,7 @@ class WiringTests(unittest.TestCase):
         skin = mock.Mock()
         bridge = SimpleNamespace(music_controller=SimpleNamespace(skin=skin, active_skin_name="vinyl"),
                                  set_music_skin_active=mock.Mock(), set_music_skin=mock.Mock())
-        with mock.patch.object(sb, "theme_crossfade", fake), \
+        with mock.patch.object(sb, "theme_switch", fake), \
                 mock.patch("app.core.theme_loader.ThemeLoader.active_id", return_value="outro-tema"), \
                 mock.patch.object(sb.config_manager, "get_active_widget_skins", return_value=["capa_empilhada"]):
             sb.HubServiceBridge.apply_music_theme(bridge)

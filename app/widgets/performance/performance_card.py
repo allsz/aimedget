@@ -202,7 +202,9 @@ class PerformanceCard(FloatingCard):
     # --- Pintura ---
 
     def paint_card_content(self, p: QPainter, rect: QRectF, now: float):
-        paint_performance_card(p, rect, self.state, pinned=self._desktop_mode, now=now)
+        from app.widgets.performance.theme import load_user_theme
+        theme = self._nothing_theme(self.state.skin_id == SKIN_NOTHING_DOT, load_user_theme)
+        paint_performance_card(p, rect, self.state, pinned=self._desktop_mode, now=now, nothing_theme=theme)
 
     # --- Interação (pílulas de métrica, reordenação, arraste, teclado) ---
 

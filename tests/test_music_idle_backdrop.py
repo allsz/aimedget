@@ -92,7 +92,7 @@ def test_three_skins_paint_cleanly_in_idle_for_all_themes(cls, hub_theme):
     skin.deleteLater()
 
 
-def test_idle_drift_throttled_to_20_fps_and_paused_while_playing():
+def test_idle_drift_throttled_to_20_fps_and_stops_when_cover_present():
     _ensure_app()
     skin = VinylMusicSkin(scale=0.5)
     skin.timer.stop()
@@ -105,9 +105,16 @@ def test_idle_drift_throttled_to_20_fps_and_paused_while_playing():
         assert skin._idle_drift_tick(10.0 + IDLE_DRIFT_INTERVAL + 0.001) is True
         assert skin._idle_phase_sec > 0.0
 
-        # Tocando: não pede quadros extras de deriva ociosa
+        # Tocando SEM capa (ex.: YouTube sem thumbnail): os orbes continuam orbitando!
         skin.is_playing = True
-        assert skin._idle_drift_tick(11.0) is False
+        assert skin._idle_drift_tick(11.0) is True
+
+        # Com capa de álbum presente: o fundo ocioso sai de cena e não pede quadros extras
+        from PySide6.QtGui import QColor, QPixmap
+        pm = QPixmap(64, 64)
+        pm.fill(QColor("#224466"))
+        skin.album_pixmap = pm
+        assert skin._idle_drift_tick(12.0) is False
     skin.deleteLater()
 
 

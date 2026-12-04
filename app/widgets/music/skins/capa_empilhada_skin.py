@@ -311,18 +311,22 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
             return lerp_pastel_theme(self.skin_theme.palette, self.skin_theme.palette, 0.0)   # cópia
         return extract_pastel_theme_from_image(img)
 
-    def apply_preview_media(self, media):
+    def preview_palette(self) -> PastelStackTheme:
+        """Paleta das miniaturas: a do tema; sem ela, âmbar suave (o preto da capa padrão não tem matiz para extrair)."""
+        amber = QImage(40, 40, QImage.Format.Format_ARGB32)
+        amber.fill(QColor("#FFA13D"))   # o âmbar do logo, igual em todo tema do app
+        return self._palette_for(amber)
+
+    def apply_preview_look(self):
         """
         Miniatura do Hub: visual ORIGINAL da skin (os temas têm a própria galeria, em stack_theme_specs) com a capa
-        direto na frente da pilha, sem a animação de revelação do player.
+        padrão, preta com o logo âmbar, na frente da pilha.
         """
         self.skin_theme = stack_theme.DEFAULT_THEME
         # A margem transparente nasceu do tema do usuário; com o tema padrão ela some. Sem recalcular, a janela
         # continua maior que o natural_size (490x240) e o cartão sai descentralizado no palco do Hub.
         self._apply_art_margin()
-        self.album_pixmap = QPixmap.fromImage(media.cover)
-        self._main_cover_pm = self._prepare_square_cover(media.cover, 380)
-        self.pastel_theme = self.target_pastel_theme = self._palette_for(media.backdrop)
+        self.pastel_theme = self.target_pastel_theme = self.preview_palette()
 
     def reload_skin_theme(self):
         """Relê o tema escolhido (barato se nada mudou). Chamado ao mostrar o widget e quando o Hub aplica um tema."""
@@ -386,7 +390,7 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         painter.scale(k, k)
         rect = QRectF(0.0, 0.0, *self._art_size())
         if not above and art.background is not None:
-            paint_background(painter, rect, art.background, self._card_r() / k)
+            paint_background(painter, rect, art.background, self._sheet_radius(self._card_r() / k))
         if not above:
             painter.setClipping(False)   # figurinhas "below" podem passar da borda do cartão (o restore() religa o recorte)
         paint_stickers(painter, rect, self._fitted_stickers(), above=above)
@@ -413,6 +417,21 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         """Ponto da geometria de sempre da pilha -> desenho do cartão, no lugar da faixa atual."""
         st = (lay or self._layout())["stack"]
         return st.x + (x - STACK_BOX[0]) * st.w, st.y + (y - STACK_BOX[1]) * st.w
+
+    def carry_ready(self) -> bool:
+        return super().carry_ready() and not (self._anim_active or self._reveal_active or self._pending_external_anim
+                                              or abs(self._cover_drag_dx_canvas) > 0.5)
+
+    def carry_cover(self):
+        k = self._layout()["stack"].w
+        x, y = self._stack_to_card(self.COVER1_RECT.x(), self.COVER1_RECT.y())
+        return QRectF(x, y, self.COVER1_RECT.width() * k, self.COVER1_RECT.height() * k), self.COVER1_RADIUS * k, 0.0, 0.5
+
+    def skip_entrance(self):
+        super().skip_entrance()
+        self.pastel_theme = self.target_pastel_theme
+        self._reveal_active = False      # a capa já estava na skin antiga: nada a revelar
+        self._reveal_from_pm = None
 
     def _update_hitboxes(self):
         s = self.scale
@@ -1008,11 +1027,13 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         radius = float(lay.vals["radius"])
         card_rect = QRectF(0, 0, W, H)
         card_clip = QPainterPath()
-        card_clip.addRoundedRect(card_rect, radius, radius)
+        clip_r = self._sheet_radius(radius)
+        card_clip.addRoundedRect(card_rect, clip_r, clip_r)
         painter.setClipPath(card_clip)
 
-        painter.fillRect(card_rect, self.pastel_theme.card_bg)
-        self._paint_theme_art(painter, above=False)
+        if self._draws("bg"):
+            painter.fillRect(card_rect, self.pastel_theme.card_bg)
+            self._paint_theme_art(painter, above=False)
 
         # --- 2. Pilha de 3 Capas de Álbum (com suporte a Swipe e Animação Zoom/Stack): um grupo no lugar da faixa ---
         st = self._pl("stack")
@@ -1028,7 +1049,8 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         self._draw_typography(painter)
 
         # --- 4. Controles à Direita: Botão Play/Pause Squircle Neumórfico + Repeat + Shuffle ---
-        self._draw_squircle_play_button(painter)
+        if self._draws("play"):
+            self._draw_squircle_play_button(painter)
         for key, draw in (
             ("repeat", lambda c: self._draw_repeat_icon(painter, c, hovered=(self.hovered_btn == "repeat"),
                                                         mode=self.repeat_mode)),
@@ -1037,14 +1059,15 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         ):
             r = self._pl(key)   # sai com fade sem espaço ou sem suporte do player (set_transport_caps)
             a = r.a
-            if a <= 0.004:
+            if a <= 0.004 or not self._draws("front"):
                 continue
             painter.save()
             painter.setOpacity(painter.opacity() * a)
             draw(QPointF(r.x, r.y))
             painter.restore()
         painter.setClipping(False)                   # as figurinhas de cima podem sair da borda do cartão
-        self._paint_theme_art(painter, above=True)
+        if self._draws("front"):
+            self._paint_theme_art(painter, above=True)
 
         self.paint_resize_grip(painter)
 
@@ -1171,8 +1194,9 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
                 return
 
         # Caso C: Estado estático em repouso
-        self._draw_rounded_pixmap(painter, self.COVER3_RECT, self.COVER3_RADIUS, cov3, opacity=1.0)
-        self._draw_rounded_pixmap(painter, self.COVER2_RECT, self.COVER2_RADIUS, cov2, opacity=1.0)
+        if self._draws("back"):
+            self._draw_rounded_pixmap(painter, self.COVER3_RECT, self.COVER3_RADIUS, cov3, opacity=1.0)
+            self._draw_rounded_pixmap(painter, self.COVER2_RECT, self.COVER2_RADIUS, cov2, opacity=1.0)
         self._draw_main_cover_with_progress(painter, cov1, rect=self.COVER1_RECT, radius=self.COVER1_RADIUS)
 
     def _draw_main_cover_with_progress(
@@ -1281,7 +1305,7 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
                     painter.setPen(QPen(QColor(255, 255, 255, int(150 * (1.0 - p_rev))), 2.5))
                     painter.drawLine(QPointF(edge_x - 1.0, target_rect.y()), QPointF(edge_x - 1.0, target_rect.bottom()))
                 painter.restore()
-        else:
+        elif self._draws("back") and not (self._carry_part is not None and self._carry_cover):
             painter.drawPixmap(target_rect, cov1, QRectF(0, 0, cov1.width(), cov1.height()))
 
         if bar_opacity > 0.01:
@@ -1300,7 +1324,11 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
             )
             bot_grad.setColorAt(0.0, QColor(0, 0, 0, 0))
             bot_grad.setColorAt(1.0, QColor(0, 0, 0, 125))
-            painter.fillRect(target_rect, bot_grad)
+            if self._carry_part is None or (self._carry_part == "back" and not self._carry_cover):
+                painter.fillRect(target_rect, bot_grad)
+            if not self._draws("bar"):
+                painter.restore()
+                return
 
             # Barra de progresso em cápsula na parte inferior da capa
             is_bar_active = (self.hovered_btn == "bar" or self.pressed_btn == "bar")
@@ -1333,7 +1361,7 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         """Título/subtítulo no lugar animado da faixa (à esquerda ao lado da pilha, ou centralizado embaixo dela)."""
         r = self._pl(key)
         target = self._cur_layout[key]
-        if r.a <= 0.004:
+        if r.a <= 0.004 or not self._draws("artist" if key == "sub" else key):
             return
         center = self._cur_layout.vals["align"] == "center"
         f = r.h / target.h if target.h > 0 else 1.0   # entre faixas o texto cresce/encolhe junto com a peça

@@ -209,6 +209,8 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._settle_from = 1.0 if self._desktop_mode else 0.0
         self._settle_t0 = -1e9
         self._skin_swap_prev: Optional[QPixmap] = None
+        self._photographing = False   # a foto da troca em curso: pinta o tema que ESTAVA na tela
+        self._shown_nothing_theme = None   # tema da Nothing Dot do último quadro (None = outra skin)
         self._skin_swap_t0: float = -1e9
         self._skin_swap_dur: float = 0.160
         self._skin_swap_mode: bool = False   # troca claro/escuro: curva in-out, sem encolher (ver mode_crossfade)
@@ -406,8 +408,12 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        self.paint_card_content(p, QRectF(0.0, 0.0, rect.width(), rect.height()), self.now())
-        p.end()
+        self._photographing = True
+        try:
+            self.paint_card_content(p, QRectF(0.0, 0.0, rect.width(), rect.height()), self.now())
+        finally:
+            self._photographing = False
+            p.end()
         self._skin_swap_prev = pm
         self._skin_swap_t0 = self.now()
         self._skin_swap_dur = max(0.04, duration_ms / 1000.0)
@@ -415,9 +421,29 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._skin_swap_effect = None
         self.kick()
 
+    def _nothing_theme(self, active: bool, load):
+        """O tema da Nothing Dot a pintar. Quando o Hub avisa da troca, o novo já está escolhido: a foto usa o que
+        estava na tela."""
+        if not active:
+            theme = None
+        elif self._photographing and self._shown_nothing_theme is not None:
+            return self._shown_nothing_theme
+        else:
+            theme = load()
+        if not self._photographing:
+            self._shown_nothing_theme = theme
+        return theme
+
+    def begin_theme_switch(self, load):
+        """O tema da Nothing Dot foi trocado no Hub: o mesmo efeito da troca de skin, se algo muda na tela."""
+        shown = self._shown_nothing_theme
+        if shown is not None and shown != load():
+            self.begin_skin_switch()
+        self.update()
+
     def begin_skin_switch(self):
         """
-        Troca de SKIN (não de tema): fotografa o cartão e anima com o efeito escolhido no Hub (skin_switch.py).
+        Troca de skin ou de tema: fotografa o cartão e anima com o efeito escolhido no Hub (skin_switch.py).
         Chame antes de aplicar a skin nova; o cartão novo é pintado ao vivo durante a troca.
         """
         from app.core import skin_switch

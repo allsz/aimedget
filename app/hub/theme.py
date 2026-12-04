@@ -19,7 +19,7 @@ from app.core.contrast import contrast_ratio  # noqa: F401  (reexportado: as pá
 
 @dataclass(frozen=True)
 class HubTheme:
-    mode: str        # 'light', 'lavender', 'dark', 'true_dark', 'autumn_light/_dark/_oled' ou 'sage_light/_dark'
+    mode: str        # 'light', 'dark', 'true_dark', 'autumn_light/_dark/_oled', 'sage_light/_dark' ou 'lavender_light/_dark'
     is_dark: bool
     bg: str          # Fundo geral da aplicação
     sidebar_bg: str  # Fundo da barra lateral
@@ -129,25 +129,54 @@ THEME_TRUE_DARK = HubTheme(
     hover="#25252A",
 )
 
-# Soft Pastel Lavender - paleta calma em tons de lavanda (#F7F5FE -> #302767)
+# Lavanda - fundo liso, modos claro ("Paper") e escuro ("Plum"), escolhidos pelo usuário em
+# mockups/lavender-dark-theme.html.
 THEME_LAVENDER = HubTheme(
-    mode="lavender",
+    mode="lavender_light",
     is_dark=False,
-    bg="#F2EDFC",         # Lavender 100
-    sidebar_bg="#E8DFF9", # Lavender 200
-    panel="#F7F5FE",      # Lavender 50 (cards)
-    panel2="#E8DFF9",     # Lavender 200 (bento, chips e item ativo)
-    line="#D9CBF5",       # Lavender 300 (bordas e divisores)
-    text="#302767",       # Lavender 900 (títulos)
-    body="#3E3377",       # Texto de leitura confortável
-    mute="#695B99",       # Texto secundário legível
-    accent="#513FA2",     # Lavender 800
-    accent_hover="#302767",
-    ink="#F7F5FE",        # Lavender 50 sobre o acento
-    stage_bg="#E8DFF9",   # Lavender 200
-    menu_bg="#F7F5FE",    # Lavender 50
-    hover="#DFD3F6",      # Realce suave em listas e menus
+    bg="#EAE2FA",
+    sidebar_bg="#EAE2FA",
+    panel="#FFFFFF",
+    panel2="#EEE7FB",
+    line="#D9CBF5",       # 300
+    text="#302767",       # 900
+    body="#3E3377",
+    mute="#5E5090",
+    accent="#6650B8",
+    accent_hover="#513FA2",
+    ink="#FFFFFF",
+    stage_bg="#E1D6F7",
+    menu_bg="#FFFFFF",
+    hover="#E1D6F7",
+    pill="#513FA2",       # 800
+    pill_ink="#F7F5FE",   # 50
+    switch_off="#BCAEDD",
 )
+
+THEME_LAVENDER_DARK = HubTheme(
+    mode="lavender_dark",
+    is_dark=True,
+    bg="#1D1624",
+    sidebar_bg="#1D1624",
+    panel="#291F33",
+    panel2="#3A2D48",
+    line="#403150",
+    text="#FAF5FE",
+    body="#EADFF3",
+    mute="#BDAACC",
+    accent="#D6BFF2",
+    accent_hover="#C3A7E6",
+    ink="#271A36",
+    stage_bg="#35293F",
+    menu_bg="#291F33",
+    hover="#3A2D48",
+    pill="#5F3F86",
+    pill_ink="#FAF5FE",
+    switch_off="#655473",
+)
+
+LAVENDER = "lavender"
+LAVENDER_THEMES = {"light": THEME_LAVENDER, "dark": THEME_LAVENDER_DARK}
 
 # Outono ("Autumn ridge") - terra, cobre e trigo, com modo próprio (claro/escuro/OLED) e fundo de losangos.
 # As cores lisas daqui valem para cartões, menus e widgets; o degradê do Hub está em app/hub/backdrop.py.
@@ -262,10 +291,10 @@ THEME_SAGE_DARK = HubTheme(
 SAGE = "sage"
 SAGE_THEMES = {"light": THEME_SAGE_LIGHT, "dark": THEME_SAGE_DARK}
 
-# Temas com modos próprios e cor de destaque própria
-FAMILY_THEMES = (*AUTUMN_THEMES.values(), *SAGE_THEMES.values())
+# Temas com modos próprios, cuja cor de destaque padrão não é o âmbar
+FAMILY_THEMES = (*AUTUMN_THEMES.values(), *SAGE_THEMES.values(), *LAVENDER_THEMES.values())
 
-THEME_MODES = ("system", "light", "lavender", "dark", "true_dark", AUTUMN, SAGE)
+THEME_MODES = ("system", "light", LAVENDER, "dark", "true_dark", AUTUMN, SAGE)
 
 
 def autumn_theme(mode: str, backdrop: str) -> HubTheme:
@@ -276,12 +305,12 @@ def autumn_theme(mode: str, backdrop: str) -> HubTheme:
 
 def has_own_accent(theme: HubTheme) -> bool:
     """Temas cuja cor de destaque padrão não é o âmbar do app (Lavanda, Outono e Sálvia)."""
-    return theme.mode == THEME_LAVENDER.mode or theme.mode in (a.mode for a in FAMILY_THEMES)
+    return theme.mode in (a.mode for a in FAMILY_THEMES)
 
 
 def default_accent(theme: HubTheme) -> str:
     """Cor de destaque padrão do tema, sem cor personalizada."""
-    for own in (THEME_LAVENDER, *FAMILY_THEMES):
+    for own in FAMILY_THEMES:
         if theme.mode == own.mode:
             return own.accent
     return (THEME_DARK if theme.is_dark else THEME_LIGHT).accent
@@ -434,8 +463,9 @@ def resolve_theme(preference: str, accent=_UNSET) -> HubTheme:
         base = THEME_DARK if sys_mode == "dark" else THEME_LIGHT
     elif preference == "true_dark":
         base = THEME_TRUE_DARK
-    elif preference == "lavender":
-        base = THEME_LAVENDER
+    elif preference == LAVENDER:
+        from app.core.config_manager import config_manager
+        base = LAVENDER_THEMES[config_manager.get_lavender_mode()]
     elif preference == AUTUMN:
         from app.core.config_manager import config_manager
         base = autumn_theme(config_manager.get_autumn_mode(), config_manager.get_autumn_backdrop())

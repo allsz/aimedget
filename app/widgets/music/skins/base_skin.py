@@ -24,6 +24,8 @@ from app.core.colorimetry import (
 )
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
+from app.widgets.music.skins.idle_cache import IdleCache
+from app.widgets.music.skins.orb_magnet import OrbMagnet
 from app.widgets.music.skins.free_layout import SNAP_PX, LayoutMotion, clamp_shape
 
 _WM_SETCURSOR, _HTCLIENT = 0x0020, 1
@@ -117,6 +119,73 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     PLAYHEAD_STEPS: int = 2000
 
     IDLE_WAVE_DURATION_S: float = 0.52
+    ORB_FRAME_S: float = 0.0135
+    _idle_dirty: bool = True         # algo além dos orbes mudou desde o último quadro
+    _idle_only: str | None = None    # "front" enquanto se fotografa a frente do cartão ocioso
+    _grip_held: bool = False
+
+    def update(self, *args):
+        """Todo pedido de quadro descarta as fotos do fundo ocioso, menos o dos orbes (`_update_orbs`)."""
+        self._idle_dirty = True
+        super().update(*args)
+
+    def _update_orbs(self):
+        super().update()
+
+    # --- Peças da troca de skin "Carry over" (carry_over.py) ---
+    # Com `_carry_part` a skin pinta só uma peça: "bg", "back", "shade", "front", "title", "artist", "play" ou "bar".
+    # `_carry_cover`: a capa está voando por fora, então nenhuma peça a pinta.
+
+    _carry_part: str | None = None
+    _carry_cover: bool = False
+    _carry_live: bool = False
+
+    def _draws(self, part: str) -> bool:
+        return self._carry_part is None or self._carry_part == part
+
+    def _sheet_radius(self, radius: float) -> float:
+        """Fundo e vinheta sozinhos são pintados até os cantos: quem recorta é o cartão da troca, com outro raio."""
+        return 0.0 if self._carry_part in ("bg", "shade") else radius
+
+    def carry_ready(self) -> bool:
+        """Parada o bastante para as peças voarem (sem troca de faixa, onda da capa ou arraste no meio)."""
+        motion = getattr(self, "_motion", None)
+        return not (self._is_resizing or getattr(self, "_idle_trans_active", False)
+                    or (motion is not None and motion.busy))
+
+    def carry_cover(self):
+        """(retângulo no desenho, raio, ângulo em graus, âncora vertical do recorte) da capa."""
+        raise NotImplementedError
+
+    def skip_entrance(self):
+        """Recém-montada numa troca de skin: já nasce com as cores da capa, sem transição própria."""
+        self.current_palette = self.target_palette
+
+    def carry_freeze(self):
+        """Invisível por baixo da troca: para o relógio e a pintura (o formato anda sem refazer o fundo)."""
+        self._carry_live = True
+        self._carry_t0 = time.perf_counter()
+        timer = getattr(self, "timer", None)
+        if timer is not None:
+            timer.stop()
+        self.setUpdatesEnabled(False)
+
+    def carry_thaw(self):
+        if not self._carry_live:
+            return
+        self._carry_live = False
+        now = time.perf_counter()
+        self._carry_resumed(now - self._carry_t0)
+        if hasattr(self, "last_tick"):
+            self.last_tick = now
+        self.setUpdatesEnabled(True)
+        timer = getattr(self, "timer", None)
+        if timer is not None and self.isVisible():
+            timer.start()
+        self.repaint()      # o quadro certo já está pronto quando a janela reaparece
+
+    def _carry_resumed(self, paused_s: float):
+        """Skins com animação marcada por hora de início a empurram pelo tempo parado."""
 
     def _uses_idle_backdrop(self) -> bool:
         """True quando a skin usa o fundo ocioso reativo ao tema do app (sem capa de álbum)."""
@@ -174,8 +243,8 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         painter.setClipPath(path, Qt.ClipOperation.IntersectClip)
 
     def _idle_drift_tick(self, now: float) -> bool:
-        """Avança a órbita lenta dos orbes ociosos a 20 FPS enquanto pausado/sem capa."""
-        if self.is_playing or not self._uses_idle_backdrop() or not animations_enabled():
+        """Avança a órbita lenta dos orbes ociosos a 20 FPS sempre que o fundo sem capa está visível."""
+        if not self._uses_idle_backdrop() or not animations_enabled():
             return False
         from app.widgets.music.skins.idle_backdrop import IDLE_DRIFT_INTERVAL
         last = getattr(self, "_last_idle_drift_at", 0.0)
@@ -188,6 +257,29 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._last_idle_drift_at = now
         self._idle_phase_sec = getattr(self, "_idle_phase_sec", 0.0) + min(elapsed, 0.25)
         return True
+
+    def _orb_cursor(self) -> tuple[float, float] | None:
+        """O mouse em coordenadas do desenho, só dentro do cartão e com os orbes à vista."""
+        if not self._hovered or not self._uses_idle_backdrop():
+            return None
+        pos = self.mapFromGlobal(QCursor.pos())
+        x, y = (pos.x() - self.art_margin) / self.scale, (pos.y() - self.art_margin) / self.scale
+        return (x, y) if 0.0 <= x <= self.canvas_w and 0.0 <= y <= self.canvas_h else None
+
+    def _orb_magnet_tick(self, dt: float) -> bool:
+        """Orbes ociosos puxados pelo mouse (orb_magnet.py); True pede um quadro."""
+        if not self.USES_APP_IDLE_BACKDROP:
+            return False
+        if not animations_enabled():
+            had = self._orb_magnet.state() is not None
+            self._orb_magnet.reset()
+            return had
+        # No máximo ~60 quadros por segundo: em monitor de 144 Hz, repintar o Vinil a cada quadro tomaria quase um núcleo
+        self._orb_wait += dt
+        if self._orb_wait < self.ORB_FRAME_S:
+            return False
+        dt, self._orb_wait = min(self._orb_wait, 0.05), 0.0
+        return self._orb_magnet.step(self._orb_cursor(), dt)
 
     def _on_cover_transition(self, had_cover: bool, has_cover: bool, exit_covers: dict | None = None) -> None:
         """Dispara a onda direta Idle ↔ Capa (sem jamais passar pelo azul legado)."""
@@ -282,8 +374,9 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         if self._track_motion_tick(now):   # troca de faixa animada (track_motion.py)
             needs_update = True
 
-        if self._idle_drift_tick(now):
-            needs_update = True
+        drifted = self._idle_drift_tick(now)
+        if self._orb_magnet_tick(dt) or drifted:
+            self._update_orbs()
 
         if self._idle_blend_tick(dt):
             needs_update = True
@@ -383,6 +476,9 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self.current_palette: ThemePalette = get_default_palette()
         self.target_palette: ThemePalette = get_default_palette()
         self._idle_phase_sec: float = 0.0
+        self._orb_magnet = OrbMagnet()
+        self._orb_wait: float = 0.0
+        self._idle_cache = IdleCache()   # o que não muda entre os quadros dos orbes (idle_cache.py)
         self._last_idle_drift_at: float = 0.0
         self._idle_trans_p: float = 0.0 if self.USES_APP_IDLE_BACKDROP else 1.0
         self._idle_trans_target: float = self._idle_trans_p
@@ -444,15 +540,11 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
                 return True
         return False
 
-    def apply_preview_media(self, media):
+    def apply_preview_look(self):
         """
-        Põe a mídia de demonstração (`preview_media.PreviewMedia`) nesta skin para a miniatura do Hub: a capa entra
-        como se o player a tivesse enviado, e a paleta do fundo sai do `backdrop` (sem o logo). Serve para qualquer
-        skin nova; só uma skin com estado próprio de capa/paleta precisa sobrescrever.
+        Aparência desta skin na miniatura do Hub. Sem capa, as skins pintam o fundo ocioso (parado, ver
+        `idle_backdrop.still_preview`); só uma skin com visual próprio sem capa precisa sobrescrever.
         """
-        self._update_and_cache_cover(media.cover_bytes)
-        self.target_palette = extract_palette_from_image(media.backdrop)
-        self.current_palette = self.target_palette
 
     def on_media_updated(
         self,
@@ -847,7 +939,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self.update()
 
     def is_shape_animating(self) -> bool:
-        return self._shape_anim is not None and self._shape_anim.is_active()
+        return self._carry_live or (self._shape_anim is not None and self._shape_anim.is_active())
 
     def animate_shape_to(self, w: float, h: float, save: bool = True):
         """Leva o formato até (w, h) com a mola de tamanho. Sem animações do Windows ou oculto, vale na hora."""
@@ -1007,7 +1099,7 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         A cor vem do que está pintado embaixo dele (capa, gradiente, tema pastel): ver `GripInk`.
         Oculto quando não em hover ou não em redimensionamento ativo.
         """
-        if not self._hovered and not self._is_resizing:
+        if self._carry_part is not None or not self._hovered and not self._is_resizing or self._grip_held:
             return
 
         painter.save()
@@ -1169,13 +1261,14 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
 
     def hideEvent(self, event):
         """Pausa o loop de animação enquanto oculto: zero wakeups de CPU em segundo plano."""
+        self._orb_magnet.reset()   # ao reaparecer, os orbes partem da órbita
         timer = getattr(self, "timer", None)
         if timer is not None:
             timer.stop()
         anim = getattr(self, "_scale_animator", None)
         if anim is not None and anim.is_active():   # oculto não anima: assenta no tamanho final
             anim.finish()
-        if self.is_shape_animating():
+        if self._shape_anim is not None and self._shape_anim.is_active():
             self._shape_anim.finish()
         self._desktop_pin_hidden()
         super().hideEvent(event)

@@ -20,6 +20,7 @@ from app.core.i18n import t
 from app.hub.components.direction_pad import DirectionPad
 from app.hub.components.fold import Fold
 from app.hub.components.help_badge import HelpBadge
+from app.hub.components.phone_battery_card import PhoneBatteryCard
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.position_picker import PositionPicker
 from app.hub.components.scale_card import ScaleCard
@@ -388,7 +389,18 @@ class BatteryPage(BaseHubPage):
         col.addLayout(show_row)
         self.content_layout.addWidget(card)
 
-        # 5. Atalho de teclado
+        # 5. Bateria do celular (rede local via KDE Connect — desligado por padrão)
+        self.phone_card = PhoneBatteryCard(self.controller, self._theme, self)
+        self.content_layout.addWidget(self.phone_card)
+
+        # 6. Dispositivos suportados
+        card, row = self._card()
+        row.addLayout(self._info("battery_sources_title", "battery_sources_sub", 14), stretch=1)
+        self.sources_help = HelpBadge(t("battery_sources_help"), self._theme, card)
+        row.addWidget(self.sources_help, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.content_layout.addWidget(card)
+
+        # 7. Atalho de teclado (sempre o último card em todas as abas do Hub)
         card, row = self._card()
         hk_info = self._info("perf_hotkey_title", "perf_hotkey_sub", 14)
         row.addLayout(hk_info, stretch=1)
@@ -401,13 +413,6 @@ class BatteryPage(BaseHubPage):
         )
         self.hk_picker.shortcut_changed.connect(self.bridge.set_battery_hotkey)
         row.addWidget(self.hk_picker)
-        self.content_layout.addWidget(card)
-
-        # 6. Dispositivos suportados
-        card, row = self._card()
-        row.addLayout(self._info("battery_sources_title", "battery_sources_sub", 14), stretch=1)
-        self.sources_help = HelpBadge(t("battery_sources_help"), self._theme, card)
-        row.addWidget(self.sources_help, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.content_layout.addWidget(card)
 
         self.content_layout.addStretch()
@@ -522,6 +527,7 @@ class BatteryPage(BaseHubPage):
             self.sw_desktop,
             self.sw_startup,
             self.sw_accent,
+            self.phone_card,
             *self._groups.values(),
         ):
             if hasattr(w, "set_theme"):
@@ -549,3 +555,4 @@ class BatteryPage(BaseHubPage):
         self.btn_reset.setText(t("battery_shape_reset"))
         self.scale_card.retranslate()
         self.btn_show.setText(t("weather_opt_show_btn"))
+        self.phone_card.retranslate_ui()

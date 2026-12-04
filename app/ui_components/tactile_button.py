@@ -8,7 +8,7 @@ from PySide6.QtGui import (
     QFont,
 )
 from app.core.colorimetry import ThemePalette
-from app.core.typography import get_ui_font
+from app.core.typography import get_ui_font, set_text_opacity
 
 
 def draw_tactile_physical_button(
@@ -126,6 +126,7 @@ def draw_tactile_physical_button(
         lbl_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.6)
         painter.setFont(lbl_font)
         painter.setPen(label_color)
+        set_text_opacity(painter, painter.opacity())
         painter.drawText(QRectF(x, y + pill_h + 3, pill_w, 26), Qt.AlignmentFlag.AlignCenter, text)
 
     elif kind == "prev":

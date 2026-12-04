@@ -7,7 +7,7 @@ com zero timers ativos e sem overhead de CPU.
 from PySide6.QtCore import QSizeF, QPoint
 from app.core.i18n import t
 from app.core.preview_registry import SkinSpec, register_skin, get_skins_for_widget
-from app.widgets.music.skins.preview_media import preview_media
+from app.widgets.music.skins.idle_backdrop import still_preview
 
 
 _cached_instances = {}
@@ -21,15 +21,15 @@ def _get_headless(skin_id: str, skin_class_loader):
         skin.set_card_shape(*skin.default_shape)   # miniatura sempre no 16:9 da galeria, nunca no formato do usuário
         if hasattr(skin, "timer"):
             skin.timer.stop()
-        skin.title_text = "Nome da Música"
-        skin.artist_text = "Artista"
         skin.is_playing = True
         skin.current_time = 85.0
         skin.duration = 243.0
-        # A mesma "música" em todas as miniaturas (ver preview_media.py); cada skin sabe aplicá-la
-        skin.apply_preview_media(preview_media())
+        skin.apply_preview_look()
         _cached_instances[skin_id] = skin
-    return _cached_instances[skin_id]
+    skin = _cached_instances[skin_id]
+    skin.title_text = t("music_preview_title")   # a cada uso: acompanha a troca de idioma
+    skin.artist_text = t("music_preview_artist")
+    return skin
 
 
 _loaders: dict = {}   # skin_id -> loader, para o aquecimento em segundo plano
@@ -61,7 +61,8 @@ def _make_skin_paint(skin_id: str, skin_class_loader):
     _loaders[skin_id] = skin_class_loader
     def paint_fn(p, rect, state, theme):
         skin = _get_headless(skin_id, skin_class_loader)
-        skin.render(p, QPoint(int(rect.x()), int(rect.y())))
+        with still_preview(theme):
+            skin.render(p, QPoint(int(rect.x()), int(rect.y())))
     return paint_fn
 
 

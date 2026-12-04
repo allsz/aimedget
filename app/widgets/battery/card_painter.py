@@ -23,7 +23,6 @@ from app.core.typography import card_font
 from app.hub.theme import (
     FAMILY_THEMES,
     THEME_DARK as HUB_DARK,
-    THEME_LAVENDER as HUB_LAVENDER,
     THEME_LIGHT as HUB_LIGHT,
     THEME_TRUE_DARK as HUB_TRUE_DARK,
     HubTheme,
@@ -48,7 +47,6 @@ PULSE_S = 1.8             # período da bolinha de carregando
 
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
-THEME_LAVENDER = "lavender"
 THEME_BLACK = "black"
 
 
@@ -65,7 +63,7 @@ class Palette:
 
 
 def _hub_palette(hub: HubTheme) -> Palette:
-    """Outono e Sálvia."""
+    """Outono, Sálvia e Lavanda."""
     if not hub.backdrop:
         ok, low = ("#3fc46b", "#d9a441") if hub.is_dark else ("#1f7a3a", "#8a4f0c")
         return Palette(QColor(hub.widget_bg), QColor(hub.text), QColor(hub.body), QColor(hub.nav or hub.mute), QColor(hub.line),
@@ -81,15 +79,13 @@ PALETTES = {
                         QColor("#3c3d3c"), QColor("#14c414"), QColor("#d9922a")),
     THEME_LIGHT: Palette(QColor(HUB_LIGHT.widget_bg), QColor("#161616"), QColor("#55544f"), QColor("#66655f"),
                          QColor("#dcddd6"), QColor("#10b010"), QColor("#a8620f")),
-    THEME_LAVENDER: Palette(QColor(HUB_LAVENDER.widget_bg), QColor("#302767"), QColor("#3e3377"), QColor("#695b99"),
-                            QColor("#dfd3f6"), QColor("#10b010"), QColor("#a8620f")),
     THEME_BLACK: Palette(QColor(HUB_TRUE_DARK.widget_bg), QColor("#ffffff"), QColor(255, 255, 255, 199), QColor("#8f8f8f"),
                          QColor("#2c2d2c"), QColor("#14c414"), QColor("#d9922a")),
 }
 
 # Bateria fraca com "Seguir cor de destaque": vermelho, legível no fundo de cada tema
 LOW_RED = {**{hub.mode: "#ff5a4f" if hub.is_dark else "#d93a2f" for hub in FAMILY_THEMES},
-           THEME_DARK: "#ff5a4f", THEME_LIGHT: "#d93a2f", THEME_LAVENDER: "#d93a2f", THEME_BLACK: "#ff5a4f"}
+           THEME_DARK: "#ff5a4f", THEME_LIGHT: "#d93a2f", THEME_BLACK: "#ff5a4f"}
 
 _ICON_PATHS = {
     KIND_MOUSE: '<rect x="4.5" y="1.5" width="7" height="13" rx="3.5"/><path d="M8 4.5v2.5"/>',
@@ -136,6 +132,72 @@ def count_label(n: int) -> str:
     return t("battery_count_one") if n == 1 else t("battery_count").format(n=n)
 
 
+def _srgb_to_lin(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _lin_to_srgb(c: float) -> float:
+    v = max(0.0, min(1.0, c))
+    return 12.92 * v if v <= 0.0031308 else 1.055 * (v ** (1.0 / 2.4)) - 0.055
+
+
+def _qcolor_to_oklab(c: QColor) -> tuple[float, float, float]:
+    lr, lg, lb = _srgb_to_lin(c.redF()), _srgb_to_lin(c.greenF()), _srgb_to_lin(c.blueF())
+    l_ = math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+    m_ = math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+    s_ = math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+    return (
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    )
+
+
+def mix_oklab(a: QColor, b: QColor, t_val: float) -> QColor:
+    """Interpolação perceptual em Oklab: evita o cinza apagado no meio da troca entre verde e destaque."""
+    if t_val <= 0.0:
+        return QColor(a)
+    if t_val >= 1.0:
+        return QColor(b)
+    la, aa, ba = _qcolor_to_oklab(a)
+    lb, ab, bb = _qcolor_to_oklab(b)
+    L = la + (lb - la) * t_val
+    ca = aa + (ab - aa) * t_val
+    cb = ba + (bb - ba) * t_val
+    l_ = L + 0.3963377774 * ca + 0.2158037573 * cb
+    m_ = L - 0.1055613458 * ca - 0.0638541728 * cb
+    s_ = L - 0.0894841775 * ca - 1.2914855480 * cb
+    l3, m3, s3 = l_ ** 3, m_ ** 3, s_ ** 3
+    r = _lin_to_srgb(+4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3)
+    g = _lin_to_srgb(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3)
+    bl = _lin_to_srgb(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3)
+    return QColor.fromRgbF(r, g, bl, a.alphaF() + (b.alphaF() - a.alphaF()) * t_val)
+
+
+def _cell_wave(t_raw: float, col: int, row: int, cols: int, rows: int) -> tuple[float, float]:
+    """Onda diagonal (topo-esq -> base-dir): retorna (progresso easeOutCubic, respiro de escala 1..1.045)."""
+    if t_raw >= 1.0:
+        return 1.0, 1.0
+    max_diag = max(0, (cols - 1) + (rows - 1))
+    if max_diag == 0:
+        local = max(0.0, min(1.0, t_raw))
+    else:
+        step = min(0.14, 0.50 / max_diag)
+        span = 1.0 - max_diag * step
+        local = max(0.0, min(1.0, (t_raw - (col + row) * step) / span))
+    e = 1.0 - (1.0 - local) ** 3
+    breath = 1.0 + 0.045 * math.sin(math.pi * local)
+    return e, breath
+
+
+def ring_colors(theme: str = THEME_DARK, accent: QColor | None = None) -> tuple[str, str]:
+    """Retorna (ok_hex, low_hex) ativos para o tema e cor de destaque atuais."""
+    pal = PALETTES.get(theme, PALETTES[THEME_DARK])
+    if accent is not None:
+        return QColor(accent).name(), LOW_RED.get(theme, LOW_RED[THEME_DARK])
+    return pal.ok.name(), pal.low.name()
+
+
 def paint_battery_card(p: QPainter, rect: QRectF, state: BatteryState, theme: str = THEME_DARK, now: float = 0.0,
                        accent: QColor | None = None):
     """`accent`: "Seguir cor de destaque" ligado: o anel e a bolinha de carga usam a cor do app em vez do verde
@@ -170,8 +232,23 @@ def paint_battery_card(p: QPainter, rect: QRectF, state: BatteryState, theme: st
         ty = lay.typo(d, opts.names)
         lw = d + min((state.layout.gap_x if state.layout else 20.0) * 0.8, 56.0)
         pulse = 0.5 - 0.5 * math.cos(2.0 * math.pi * ((now % PULSE_S) / PULSE_S)) if state.animated else 0.0
+        wave_active = state.accent_t < 1.0 and state.accent_from is not None
+        from_ok = QColor(state.accent_from[0]) if wave_active else None
+        from_low = QColor(state.accent_from[1]) if wave_active else None
+        cols = state.layout.cols if (state.layout and state.layout.cols > 0) else 1
+        rows = state.layout.rows if (state.layout and state.layout.rows > 0) else 1
+        order_idx = {dev_id: i for i, dev_id in enumerate(state.order)}
         for cell in state.visible_cells():
-            _paint_cell(p, pal, state, cell, d, ty, lw, pulse)
+            cell_pal = pal
+            breath = 1.0
+            if wave_active:
+                idx = order_idx.get(cell.device.id)
+                if idx is not None:
+                    e, breath = _cell_wave(state.accent_t, idx % cols, idx // cols, cols, rows)
+                else:
+                    e = 1.0 - (1.0 - max(0.0, min(1.0, state.accent_t))) ** 3
+                cell_pal = replace(pal, ok=mix_oklab(from_ok, pal.ok, e), low=mix_oklab(from_low, pal.low, e))
+            _paint_cell(p, cell_pal, state, cell, d, ty, lw, pulse, breath=breath)
     p.restore()
 
 
@@ -219,12 +296,13 @@ def _paint_empty(p: QPainter, pal: Palette, W: float, H: float, header: bool, sc
     p.drawText(QPointF((W - fm.horizontalAdvance(text)) / 2.0, y), text)
 
 
-def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, ty: lay.Typo, lw: float, pulse: float):
+def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, ty: lay.Typo, lw: float, pulse: float,
+                breath: float = 1.0):
     dev = cell.device
     alpha = max(0.0, min(1.0, cell.alpha.x))
     if alpha <= 0.003:
         return
-    sc = cell.scale.x
+    sc = cell.scale.x * breath
     cx, cy = cell.x.x + d / 2.0, cell.y.x + d / 2.0
     p.save()
     p.setOpacity(alpha)

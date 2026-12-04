@@ -54,6 +54,7 @@ Desktop.ini
 Referências Visuais/
 *.webp
 assets/files.zip
+tests/bugs
 
 # Logs e arquivos locais temporários
 *.log
@@ -86,3 +87,7 @@ thinking
 
 # Arte das skins (Shinra, Persona 5...): distribuída à parte, só a lógica que a aceita fica no repositório
 assets/skins/
+
+
+# Pacotes de skin e tema: distribuídos à parte, nunca no repositório
+*.aimskin

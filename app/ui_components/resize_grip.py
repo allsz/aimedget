@@ -3,8 +3,12 @@ Alça de redimensionamento (3 pontos diagonais no canto inferior direito), a mes
 
 A COR da alça não vem do tema do app nem de uma regra por skin: vem do que está pintado embaixo dela. `GripInk`
 tira uma amostra pequena do próprio widget em volta da alça (sem a alça), mede a luminância (app/core/contrast.py)
-e escolhe a tinta com mais contraste: grafite sobre fundo claro, branco sobre fundo escuro. Assim funciona igual para
-cartões lisos, gradientes, capas de álbum, céus animados e skins de arte importadas, sem código por widget.
+e escolhe a tinta: grafite sobre fundo claro, branco sobre fundo escuro ou de tom médio (INK_TIE). Assim funciona igual
+para cartões lisos, gradientes, capas de álbum, céus animados e skins de arte importadas, sem código por widget.
+
+Nos tons médios (o cinza do "Nublado", o roxo do Exclusivo) o grafite vence na fórmula da WCAG, mas em pontos de 3 px
+se confunde com o fundo. Ali a tinta é branca, mais cheia e com uma sombra fina atrás (mais fortes quanto mais claro o
+fundo).
 
 Uso em qualquer widget:
 
@@ -36,6 +40,12 @@ _LUM = {"light": luminance_of(LIGHT_INK), "dark": luminance_of(DARK_INK)}
 
 REFRESH_S = 0.75     # de quanto em quanto tempo a amostra é refeita enquanto a alça está à vista
 HYSTERESIS = 1.12    # a outra tinta só vence com 12% a mais de contraste (fundo perto do empate não pisca)
+INK_TIE = 0.50       # luminância do fundo em que grafite e branco empatam (acima dela, grafite)
+SHADE_FROM = 0.18    # fundo a partir do qual o branco ganha sombra; ela chega ao máximo em INK_TIE
+SHADE_ALPHA = 0.42   # opacidade máxima da sombra, relativa à dos pontos
+SHADE_SOLID = 0.80   # com a sombra no máximo, quanto do que falta para o branco ficar opaco é preenchido
+SHADE_GROW = 1.0     # px que a sombra passa do ponto, de cada lado
+SHADE_STEP = 0.08    # mudança de sombra menor que esta não vale um quadro novo
 SAMPLE_PAD = 4.0     # px além dos pontos, de cada lado, que entram na amostra
 
 
@@ -48,25 +58,41 @@ def paint_resize_dots(
     scale: float = 1.0,
     radius: float = 1.4,
     spacing: float = 4.2,
+    shade: float = 0.0,
 ) -> None:
     """
     Desenha os 3 pontos diagonais no canto inferior direito ancorados em (grip_x, grip_y):
     um ponto no vértice (grip_x, grip_y), um à esquerda e um acima.
+    `shade` (0..1): força da sombra fina atrás dos pontos (ver `shade_for`).
     """
     col = QColor(color)
+    alpha = alpha + (255 - alpha) * SHADE_SOLID * max(0.0, min(1.0, shade))   # no tom médio o branco fica mais cheio
     col.setAlpha(max(0, min(255, int(round(col.alphaF() * alpha)))))
 
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QBrush(col))
 
     r = radius * scale
     step = spacing * scale
-    painter.drawEllipse(QPointF(grip_x, grip_y), r, r)
-    painter.drawEllipse(QPointF(grip_x - step, grip_y), r, r)
-    painter.drawEllipse(QPointF(grip_x, grip_y - step), r, r)
+    centers = (QPointF(grip_x, grip_y), QPointF(grip_x - step, grip_y), QPointF(grip_x, grip_y - step))
+    if shade > 0.0:
+        soft = QColor(DARK_INK)
+        soft.setAlphaF(col.alphaF() * SHADE_ALPHA * min(1.0, shade))
+        painter.setBrush(QBrush(soft))
+        for c in centers:
+            painter.drawEllipse(c, r + SHADE_GROW * scale, r + SHADE_GROW * scale)
+    painter.setBrush(QBrush(col))
+    for c in centers:
+        painter.drawEllipse(c, r, r)
     painter.restore()
+
+
+def shade_for(side: str, background: float) -> float:
+    """Força (0..1) da sombra atrás dos pontos: só na tinta branca, crescendo do fundo escuro ao de tom médio."""
+    if side != "light":
+        return 0.0
+    return max(0.0, min(1.0, (background - SHADE_FROM) / (INK_TIE - SHADE_FROM)))
 
 
 def grip_footprint(grip_x: float, grip_y: float, scale: float = 1.0, radius: float = 1.4,
@@ -84,6 +110,7 @@ class GripInk:
         self._widget = widget
         self._side: Optional[str] = None       # 'light' / 'dark'; None = ainda sem amostra
         self._from_side: Optional[str] = None  # lado de onde a dissolvência em curso parte
+        self._shade = self._from_shade = 0.0   # sombra atrás dos pontos: a de agora e a de onde ela parte
         self._mix = 1.0                        # 0..1 da dissolvência (1 = só a tinta atual)
         self._region: Optional[QRectF] = None  # área amostrada, em coordenadas do widget
         self._sampled_at = -1e9
@@ -115,6 +142,10 @@ class GripInk:
             round(frm.green() + (to.green() - frm.green()) * k),
             round(frm.blue() + (to.blue() - frm.blue()) * k),
         )
+
+    def shade(self) -> float:
+        """Força da sombra de agora (segue a mesma dissolvência da tinta)."""
+        return self._from_shade + (self._shade - self._from_shade) * self._mix
 
     # --- Amostra ---
 
@@ -151,22 +182,25 @@ class GripInk:
         self._sampled_at = time.monotonic()
         lum = image_luminance(image)
         if lum is None:   # nada opaco embaixo da alça: mantém o que havia (ou branco, a tinta de sempre)
-            self._set_side(self._side or "light")
+            self._set_side(self._side or "light", self._shade)
             return self._side
-        side = pick_ink(lum, _LUM["light"], _LUM["dark"], current=self._side, hysteresis=HYSTERESIS)
-        self._set_side(side)
+        side = pick_ink(lum, _LUM["light"], _LUM["dark"], current=self._side, hysteresis=HYSTERESIS,
+                        tie=INK_TIE)
+        self._set_side(side, shade_for(side, lum))
         return side
 
-    def _set_side(self, side: str) -> None:
-        if side == self._side:
+    def _set_side(self, side: str, shade: float = 0.0) -> None:
+        if side == self._side and abs(shade - self._shade) < SHADE_STEP:
             return
+        shade_now = self.shade()
         previous, self._side = self._side, side
+        self._from_shade, self._shade = shade_now, shade
         if previous is None or not animations_enabled():
             # Primeira tinta (a alça ainda não foi vista) ou sem animações do Windows: direto
             self._anim.stop()
             self._from_side, self._mix = None, 1.0
         else:
-            self._from_side, self._mix = previous, 0.0
+            self._from_side, self._mix = (previous if previous != side else None), 0.0
             self._anim.stop()
             self._anim.start()
         self._widget.update()
@@ -195,4 +229,5 @@ def paint_resize_grip(
     color = ink.color()
     if color is None:
         return
-    paint_resize_dots(painter, grip_x, grip_y, color, alpha=alpha, scale=scale, radius=radius, spacing=spacing)
+    paint_resize_dots(painter, grip_x, grip_y, color, alpha=alpha, scale=scale, radius=radius, spacing=spacing,
+                      shade=ink.shade())

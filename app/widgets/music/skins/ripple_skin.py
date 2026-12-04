@@ -323,6 +323,10 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
             painter.drawEllipse(QPointF(0.0, 0.0), r_full, r_full)
         painter.restore()
 
+    def carry_cover(self):
+        d = self.RIPPLE_RINGS[-1][0] * self._ring_k()
+        return (QRectF((self.canvas_w - d) / 2.0, (self.canvas_h - d) / 2.0, d, d), d / 2.0, 0.0, 0.5)
+
     def _ring_k(self) -> float:
         """Os anéis crescem com a diagonal do cartão (1 no 16:9 de sempre)."""
         return math.hypot(self.canvas_w, self.canvas_h) / math.hypot(CANVAS_W, CANVAS_H)
@@ -417,6 +421,17 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
         unificado à camada da capa. Em Idle ↔ Capa, expande/recolhe uma onda circular a partir
         do botão Play direto sobre o Dot-Matrix Dual Aura.
         """
+        if self._carry_part is not None and self._carry_cover:
+            if self._carry_part == "bg":
+                painter.fillRect(card_rect, QColor("#0b0b0d"))
+            elif self._carry_part == "back":
+                for i in range(len(self.RIPPLE_RINGS) - 1):   # o do meio é a capa que voa
+                    self._draw_ring(painter, self._ripple_square or self._fallback_square(), i)
+            elif self._carry_part == "shade":
+                self._paint_ripple_vignettes(painter, card_rect)
+            return
+        if not self._draws("bg"):
+            return
         if self._motion.busy:
             old_sq = self._motion.frm.covers.get("square")
             new_sq = self._ripple_square
@@ -432,7 +447,8 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
         has_any_cover = (self._ripple_src is not None) or (cover_pm is not None and not cover_pm.isNull())
 
         if p < 0.998 or not has_any_cover:
-            idle_pal = render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled())
+            idle_pal = render_idle_dot_dual_aura(painter, card_rect, self._idle_phase_sec, animate=animations_enabled(),
+                                                 magnet=self._orb_magnet.state(), only=self._idle_only)
             cx, cy = card_rect.center().x(), card_rect.center().y()
             k = self._ring_k()
 
@@ -488,16 +504,25 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
         W, H = float(self.canvas_w), float(self.canvas_h)
         card_rect = QRectF(0, 0, W, H)
         clip_path = QPainterPath()
-        clip_path.addRoundedRect(card_rect, 42, 42)
+        radius = self._sheet_radius(42.0)
+        clip_path.addRoundedRect(card_rect, radius, radius)
         painter.setClipPath(clip_path)
 
+        if self._carry_part is not None or not self._idle_cache.paint(self, painter, card_rect, 42.0):
+            self._paint_card(painter, card_rect)
+
+    def _paint_card(self, painter: QPainter, card_rect: QRectF):
+        """O cartão inteiro, já recortado; com `_idle_only`, só o que fica na frente dos orbes (idle_cache.py)."""
+        W, H = float(self.canvas_w), float(self.canvas_h)
         self._draw_ripple_background(painter, card_rect)
 
         p, _ta, _tdy, _sc, _dark = self._idle_wave_state()
         idle_pal = idle_backdrop_palette(current_idle_hub()) if p < 0.998 else None
 
         # Borda interna sutil de acabamento
-        if p < 0.5:
+        if not self._draws("front"):
+            pass
+        elif p < 0.5:
             render_idle_card_border(painter, card_rect, 42.0)
         else:
             painter.setPen(QPen(QColor(255, 255, 255, 28), 2.0))
@@ -512,7 +537,8 @@ class RippleSkin(FreeCoverMixin, CrispIconsMixin, TrackMotionMixin, BaseMusicSki
 
         # --- 4. Botão Circular Flutuante Play/Pause à Direita ---
         center, radius = self._play_center()
-        self._draw_floating_play_button(painter, center, radius)
+        if self._draws("play"):
+            self._draw_floating_play_button(painter, center, radius)
 
         # --- 5. Barra de Controles Inferior ---
         self._draw_bottom_controls(painter)

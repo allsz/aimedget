@@ -29,7 +29,9 @@ que estiverem secas.
   Troca de área de trabalho virtual: `SlideFadeAnimator.sweep` (fica invisível 400 ms enquanto o Windows desliza,
   porque nesse tempo ele não desenha os widgets fixados; depois entra 24 px do lado da área nova com a SLIDE e fade;
   protótipo `mockups/virtual-desktop-switch.html`, variação B, "Depois do slide").
-- **Troca de tema/aparência:** escolher um tema = `theme_crossfade` (160 ms, saída cúbica). Trocar o MODO claro/escuro
+- **Troca de tema/aparência:** escolher um tema num widget = o MESMO efeito da troca de skin
+  (`skin_switch.theme_switch` no Music e Timer, `FloatingCard.begin_theme_switch` no Clima e Desempenho; "Dissolver" =
+  `theme_crossfade`, 160 ms). O mixer tem a transição própria. Trocar o MODO claro/escuro
   (manual ou seguindo o Windows) = `mode_crossfade` (300 ms, in-out, sem encolher; cartões flutuantes:
   `begin_skin_crossfade(MODE_DURATION_MS, mode_switch=True)`), com a barra de título nativa do Hub mudando de cor
   junto, quadro a quadro (`app/core/theme_crossfade.py`, protótipo `mockups/theme-mode-transition.html`, variante C).
@@ -40,12 +42,17 @@ que estiverem secas.
   quadros. As opções (`autumn_options.py`) abrem com "Pour" (420 ms, reversível) e a dissolvência da troca acompanha
   a dobra (`SplitFold`). O Outono guarda a própria cor de destaque (`_accent_prefix`). Protótipos
   `mockups/autumn-ridge-theme.html` e `mockups/autumn-theme-options.html`. **Sálvia** (`SAGE_THEMES`, fundo liso, cores
-  escolhidas em `mockups/sage-theme.html`) só tem a linha Modo; trocar entre os dois fecha uma seção com a curva
+  escolhidas em `mockups/sage-theme.html`) e **Lavanda** (`LAVENDER_THEMES`, `mockups/lavender-dark-theme.html`) só têm a linha Modo; trocar entre eles fecha uma seção com a curva
   espelhada enquanto a outra abre (`ThemeOptionsStack`), para a altura não tremer.
 - **Troca de visual do mixer:** não usa a foto do `theme_crossfade`. 200 ms, mola MORPH 320/20 no cartão; se algum dos
   dois visuais tem figurinhas, "Encolhe e salta" (elas se recolhem, depois saem da borda), senão só a mola de morph
   (`app/widgets/volume_mixer/skin_transition.py`, protótipo `mockups/skin-switch-transition.html`). A janela guarda a folga
   da arte antiga até o fim; o card desliza ao lugar novo (a âncora depende da arte).
+- **Troca de skin do Music ("Mola" = Carry over):** 420 ms, protótipo `mockups/music-skin-transition.html` (estilo 01),
+  código em `app/widgets/music/skins/carry_over.py`. Capa, título, artista, play e barra voam (SLIDE) e o cartão muda de
+  tamanho junto (MORPH). Skin nova: todo desenho passa por `_draws(peça)` e `carry_cover()` diz onde está a capa.
+  Os outros efeitos (`app/core/skin_switch.py`) valem para todos os widgets, inclusive fixados no desktop, e nunca
+  deixam o cartão transparente: o antigo só some depois que o novo o cobre.
 - **Formato livre do Music (Vinil, Capa Completa, Ecos):** largura e altura do desenho são livres (canto do widget,
   "Igualar tamanho" da ancoragem via `match_card_size`); a escala é só o tamanho do texto. Cada skin troca de FAIXA
   pelo formato (`app/widgets/music/skins/free_layout.py`); na troca, `LayoutMotion` desliza as peças (SLIDE) e some/
@@ -56,7 +63,7 @@ que estiverem secas.
 - **Tamanho por skin do Music:** cada skin lembra o seu (`SHAPE_KEY`: `card_shape_vinyl`/`_fullcover`/`_ripple`/
   `_stacked`; o antigo `card_shape` só vale até a skin gravar o dela). Num grupo que igualou o tamanho, o lado do
   grupo (`group_side`) vence em qualquer skin enquanto agrupado, sem gravar no tamanho lembrado; o canto do widget
-  apaga esse lado. Trocar de skin na tela = "Live settle": a nova nasce do tamanho da antiga (o efeito de "Troca de
+  apaga esse lado. Trocar de skin na tela (efeitos que não o Mola) = "Live settle": a nova nasce do tamanho da antiga (o efeito de "Troca de
   skin" nunca estica foto) e, no fim do efeito, vai ao dela com `animate_shape_to` (`swap_skin_windows(after=...)`).
   "Tamanho padrão" (menu Skins) só aparece com tamanho diferente do de sempre. Protótipo
   `mockups/skin-size-memory-switch.html`.

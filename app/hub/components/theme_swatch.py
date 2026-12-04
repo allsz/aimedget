@@ -44,7 +44,7 @@ SCALE_HOVER = 1.14
 SCALE_PRESS = 0.94
 
 
-# Degradês (posição, cor) dos círculos do Outono e da Sálvia, do alto para a base
+# Degradês (posição, cor) dos círculos do Outono, da Sálvia e dos modos da Lavanda, do alto para a base
 GRADIENT_FILLS = {
     "autumn": ((0.0, "#24160F"), (0.30, "#5D2E1C"), (0.55, "#A45631"), (0.78, "#D38D5C"), (1.0, "#EAC08C")),
     "autumn_light": ((0.20, "#FFF8EC"), (0.60, "#F3D6AE"), (1.0, "#D99B68")),
@@ -53,6 +53,8 @@ GRADIENT_FILLS = {
     "sage": ((0.0, "#F2F4F2"), (0.45, "#B9C6B7"), (1.0, "#576E54")),
     "sage_light": ((0.30, "#F2F4F2"), (1.0, "#B9C6B7")),
     "sage_dark": ((0.25, "#172016"), (1.0, "#576E54")),
+    "lavender_light": ((0.30, "#FFFFFF"), (1.0, "#CFBDF2")),
+    "lavender_dark": ((0.25, "#1D1624"), (1.0, "#5F3F86")),
 }
 
 
@@ -174,9 +176,9 @@ class ThemeSwatchButton(QAbstractButton):
         return r.adjusted(-expand, -expand, expand, expand)
 
     def _inner_border_color(self) -> QColor:
-        if self._mode in ("light", "lavender", "autumn_light", "sage", "sage_light"):
+        if self._mode in ("light", "lavender", "lavender_light", "autumn_light", "sage", "sage_light"):
             return QColor(0, 0, 0, 44)
-        if self._mode in ("dark", "true_dark", "autumn", "autumn_dark", "autumn_oled", "sage_dark"):
+        if self._mode in ("dark", "true_dark", "autumn", "autumn_dark", "autumn_oled", "sage_dark", "lavender_dark"):
             return QColor(255, 255, 255, 62) if self._theme.is_dark else QColor(0, 0, 0, 40)
         return QColor(255, 255, 255, 56) if self._theme.is_dark else QColor(0, 0, 0, 48)
 

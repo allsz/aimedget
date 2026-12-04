@@ -26,6 +26,7 @@ from app.services.battery.models import KIND_MOUSE, BatteryDevice
 
 log = logging.getLogger(__name__)
 
+CMD_ONLINE = 0x03
 CMD_BATTERY = 0x04
 PACKET_LEN = 17
 CHECKSUM_TOTAL = 0x55          # a soma dos 17 bytes (id incluído) dá 0x55 módulo 256
@@ -34,6 +35,7 @@ REQUEST_ID = 0x08
 SEND_OUTPUT = "output"         # WriteFile na coleção do pedido
 SEND_FEATURE = "feature"       # HidD_SetFeature na coleção do pedido
 
+ONLINE_WINDOW_MS = 180
 READ_WINDOW_MS = 500
 
 Reading = tuple[float, bool, int]   # (porcentagem, carregando, tensão em mV)
@@ -49,6 +51,7 @@ class Family:
     request_page: int = 0xFF02
     reply_page: int = 0xFF02
     reply_id: int = REQUEST_ID
+    check_online: bool = False          # consulta 0x03 no dongle antes da bateria (evita cache antigo em RAM)
 
     @property
     def same_collection(self) -> bool:
@@ -65,8 +68,10 @@ AJAZZ = Family(
     source="ajazz", vid=0x25A7,
     # FA7C = dongle "2.4G Wireless Receiver" do AJ139 PRO; FA7B = o próprio mouse no cabo ("2.4G Wireless
     # Mouse&KeyBoard"), mesmo transporte. Pedido por recurso na FF02, resposta id 9 na FF01.
+    # Confirmado com aparelho: no cabo com a chave ligada o dongle mantém a última carga em cache no cmd 0x04
+    # (ex.: 40% carregando), mas responde 0x00 no cmd 0x03 (sem enlace RF).
     pids={0xFA7C: "AJAZZ Mouse", 0xFA7B: "AJAZZ Mouse"}, wired_pids=frozenset({0xFA7B}),
-    send=SEND_FEATURE, reply_page=0xFF01, reply_id=0x09,
+    send=SEND_FEATURE, reply_page=0xFF01, reply_id=0x09, check_online=True,
 )
 
 REDRAGON = Family(
@@ -103,6 +108,15 @@ def parse_reply(reply: Optional[bytes], reply_id: int = REQUEST_ID) -> Optional[
     if level > 100:
         return None
     return float(level), reply[7] == 1, (reply[8] << 8) | reply[9]
+
+
+def parse_online_reply(reply: Optional[bytes], reply_id: int = REQUEST_ID) -> Optional[bool]:
+    """True/False da resposta ao pedido 0x03 (enlace RF ativo no dongle), ou None se não for essa resposta."""
+    if reply is None or len(reply) < PACKET_LEN or reply[0] != reply_id or reply[1] != CMD_ONLINE:
+        return None
+    if reply[PACKET_LEN - 1] != checksum(reply):
+        return None
+    return reply[6] != 0
 
 
 # ------------------------------------------------------------------------------------------------------ coleções
@@ -163,24 +177,44 @@ def _await_reply(handle, reply_id: int) -> Optional[Reading]:
     return None
 
 
+def _await_online(handle, reply_id: int) -> Optional[bool]:
+    remaining, step = ONLINE_WINDOW_MS, 30
+    while remaining > 0:
+        data = handle.read(step)
+        remaining -= step
+        if data is None:
+            continue
+        parsed = parse_online_reply(data, reply_id)
+        if parsed is not None:
+            return parsed
+    return None
+
+
 def _drain(handle):
     while handle.read(1) is not None:     # esvazia relatórios antigos (e deixa uma leitura armada)
         pass
 
 
-def _send(fam: Family, handle) -> bool:
-    request = build_request()
+def _send(fam: Family, handle, command: int = CMD_BATTERY) -> bool:
+    request = build_request(command=command)
     return handle.set_feature(request) if fam.send == SEND_FEATURE else handle.write(request)
 
 
+def _query_handles(fam: Family, sender, listener, check_online: bool) -> Optional[Reading]:
+    _drain(listener)
+    if check_online and _send(fam, sender, CMD_ONLINE):
+        if _await_online(listener, fam.reply_id) is False:
+            return None
+    return _await_reply(listener, fam.reply_id) if _send(fam, sender, CMD_BATTERY) else None
+
+
 def query(fam: Family, request: hid_win.HidInfo, reply: hid_win.HidInfo) -> Optional[Reading]:
+    check_online = fam.check_online and request.pid not in fam.wired_pids
     if fam.same_collection:
         with hid_win.HidHandle(request, write=True) as handle:
-            _drain(handle)
-            return _await_reply(handle, fam.reply_id) if _send(fam, handle) else None
+            return _query_handles(fam, handle, handle, check_online)
     with hid_win.HidHandle(reply) as listener, hid_win.HidHandle(request, write=True) as sender:
-        _drain(listener)
-        return _await_reply(listener, fam.reply_id) if _send(fam, sender) else None
+        return _query_handles(fam, sender, listener, check_online)
 
 
 def read_family(fam: Family, hids: list[hid_win.HidInfo]) -> list[BatteryDevice]:
@@ -192,19 +226,24 @@ def read_family(fam: Family, hids: list[hid_win.HidInfo]) -> list[BatteryDevice]
         except OSError:
             continue
         if result is not None and request.pid not in fam.wired_pids and result[0] == 0 and not result[1]:
-            # Dongle sem mouse no ar (ex.: o AJAZZ com o mouse no cabo responde nível 0). Um mouse de verdade a 0%
+            # Dongle sem mouse no ar (ex.: firmware que responde nível 0). Um mouse de verdade a 0%
             # já desligou e nem chegaria a responder pelo dongle: vale como dongle mudo.
             result = None
         entry = (fam.pids[request.pid], _card_key(fam, request), result)
         (wired if request.pid in fam.wired_pids else found).append(entry)
 
-    # No cabo o dongle fica mudo e o mouse aparece sozinho: cada mouse no cabo com leitura assume o lugar de um
-    # dongle sem resposta (mesmo id, o cartão não duplica nem pisca). O que sobrar entra como dispositivo próprio.
+    # No cabo o dongle fica sem enlace RF e o mouse aparece sozinho: cada mouse no cabo com leitura assume o lugar de
+    # um dongle sem enlace (mesmo id, o cartão não duplica nem pisca). Em famílias sem `check_online`, um dongle que
+    # ainda devolveu `charging=True` enquanto o cabo está espetado no mesmo PC também é cache do instante em que o cabo
+    # entrou, e cede o lugar ao cabo. O que sobrar entra como dispositivo próprio.
     silent = sorted((i for i, f in enumerate(found) if f[2] is None), key=lambda i: found[i][1])
+    stale_charging = ([] if fam.check_online else
+                      sorted((i for i, f in enumerate(found) if f[2] is not None and f[2][1]),
+                             key=lambda i: found[i][1]))
     absorbed: set[str] = set()
     for entry in sorted(wired, key=lambda w: w[1]):
-        if entry[2] is not None and silent:
-            i = silent.pop(0)
+        if entry[2] is not None and (silent or stale_charging):
+            i = silent.pop(0) if silent else stale_charging.pop(0)
             found[i] = (found[i][0], found[i][1], entry[2])
             absorbed.add(f"{fam.source}:{entry[1]}")
         else:

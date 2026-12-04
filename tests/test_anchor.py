@@ -745,8 +745,11 @@ def test_align_swings_around_the_clicked_widget_then_ends_clean(env):
     r0 = math.hypot(start.l - ra.l, start.t - ra.t)
     r1 = math.hypot(goal[0] - ra.l, goal[1] - ra.t)
     radii = [math.hypot(x - ra.l, y - ra.t) for x, y in pts]
-    # gira em volta do clicado: a distância até ele só encurta (r0 → r1; a mola 380/30 passa poucos px de r1)
-    assert all(r2 <= r1_ + 1.0 for r1_, r2 in zip([r0] + radii, radii))
+    # gira em volta do clicado: a distância até ele só encurta até o ponto mais próximo; a mola 380/30 passa poucos px
+    # de r1 e volta. A volta não tem limite por quadro (num quadro atrasado ela anda vários px), só não passa de r1.
+    nearest = radii.index(min(radii))
+    assert all(r2 <= r1_ + 1.0 for r1_, r2 in zip([r0] + radii, radii[:nearest + 1]))
+    assert max(radii[nearest:]) <= r1 + 2.0
     assert min(radii) >= r1 - 0.06 * (r0 - r1) - 2.0
     # e é um arco, não uma reta do começo ao fim
     (x0, y0), (x1, y1) = (start.l, start.t), goal
