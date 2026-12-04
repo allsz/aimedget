@@ -67,6 +67,11 @@ que estiverem secas.
   skin" nunca estica foto) e, no fim do efeito, vai ao dela com `animate_shape_to` (`swap_skin_windows(after=...)`).
   "Tamanho padrão" (menu Skins) só aparece com tamanho diferente do de sempre. Protótipo
   `mockups/skin-size-memory-switch.html`.
+- **Textos do Baterias** (`app/widgets/battery/card_state.py`, 320 ms, protótipo
+  `mockups/battery-text-options-motion.html`): Título = "Anéis primeiro" (ligando, os anéis descem e o título sobe
+  4 px 160 ms depois; desligando, o título sai e os anéis só sobem depois de 160 ms, via `layout_header`); Nomes =
+  "Letra a letra" (onda pelas letras, anéis nas molas de sempre); Dispositivo ↔ Tipo = "Morph de largura" (a caixa do
+  texto vai da largura antiga à nova pela curva da MORPH e os textos se cruzam dentro dela).
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
 - **Respeite o Windows:** com `animations_enabled()` (app/core/widget_animator.py) falso, tudo acontece na hora.

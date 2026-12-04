@@ -701,6 +701,136 @@ class CountToggleTests(unittest.TestCase):
         st.set_options(Options(count=False))
         self.assertEqual(st.count_alpha.x, 0.0)
 
+    # --- Textos: Título "Anéis primeiro", Nomes "Letra a letra", Dispositivo <-> Tipo "Morph de largura" ---
+
+    def _ring_y(self, st):
+        return [st.cells[i].y.x for i in st.order]
+
+    def test_title_off_text_leaves_first_then_rings_rise(self):
+        from app.widgets.battery.card_state import HEAD_LEAD_S, SHOW_NAMES
+
+        st = BatteryState(animated=True)
+        st.set_devices(devs(3))
+        run(st)
+        before = self._ring_y(st)
+        st.set_options(Options(show=SHOW_NAMES))
+        for _ in range(int(HEAD_LEAD_S * 120) - 2):
+            st.step(1 / 120)
+        self.assertTrue(0.0 < st.head.x < 1.0)                       # o título esmaece, não some no corte
+        self.assertEqual(self._ring_y(st), before)                     # os anéis ainda esperam
+        hs, _ws = run(st)
+        self.assertEqual(st.head.x, 0.0)
+        self.assertFalse(st.layout_header)
+        self.assertLess(self._ring_y(st)[0], before[0])                # subiram para a faixa do título
+        self.assertTrue(monotonic(hs))
+        self.assertFalse(st.busy())
+
+    def test_title_on_rings_open_room_then_text_rises(self):
+        from app.widgets.battery.card_state import HEAD_LEAD_S, SHOW_ALL, SHOW_NAMES
+
+        st = BatteryState(animated=True, options=Options(show=SHOW_NAMES))
+        st.set_devices(devs(3))
+        run(st)
+        before = self._ring_y(st)
+        st.set_options(Options(show=SHOW_ALL))
+        for _ in range(int(HEAD_LEAD_S * 120) - 2):
+            st.step(1 / 120)
+        self.assertGreater(self._ring_y(st)[0], before[0])            # os anéis já descem
+        self.assertEqual(st.head.x, 0.0)                               # o título espera
+        for _ in range(12):
+            st.step(1 / 120)
+        self.assertTrue(0.0 < st.head.x < 1.0)
+        hs, _ws = run(st)
+        self.assertEqual(st.head.x, 1.0)
+        self.assertTrue(monotonic(hs))
+        self.assertFalse(st.busy())
+
+    def test_title_back_on_before_rings_move_keeps_them_still(self):
+        from app.widgets.battery.card_state import SHOW_ALL, SHOW_NAMES
+
+        st = BatteryState(animated=True)
+        st.set_devices(devs(3))
+        run(st)
+        before = self._ring_y(st)
+        st.set_options(Options(show=SHOW_NAMES))
+        for _ in range(6):
+            st.step(1 / 120)
+        dipped = st.head.x
+        st.set_options(Options(show=SHOW_ALL))
+        st.step(1 / 120)
+        self.assertGreater(st.head.x, dipped - 0.05)                   # volta de onde estava, sem esperar
+        run(st)
+        self.assertEqual(self._ring_y(st), before)
+        self.assertEqual(st.head.x, 1.0)
+
+    def test_names_fade_letter_by_letter_and_end_clean(self):
+        from app.widgets.battery.card_state import SHOW_ALL, SHOW_HEADER
+
+        st = BatteryState(animated=True)
+        st.set_devices(devs(3))
+        run(st)
+        st.set_options(Options(show=SHOW_HEADER))
+        st.step(1 / 120)
+        self.assertTrue(0.0 < st.names_t.x < 1.0)
+        hs, _ws = run(st)
+        self.assertEqual(st.names_t.x, 0.0)
+        self.assertTrue(monotonic(hs))
+        st.set_options(Options(show=SHOW_ALL))
+        st.step(1 / 120)
+        self.assertTrue(0.0 < st.names_t.x < 1.0)
+        run(st)
+        self.assertEqual(st.names_t.x, 1.0)
+        self.assertFalse(st.busy())
+
+    def test_label_swap_morphs_and_reverses_without_a_jump(self):
+        from app.widgets.battery.card_state import LABEL_NAME, LABEL_TYPE, TEXT_S
+
+        st = BatteryState(animated=True)
+        st.set_devices(devs(3))
+        run(st)
+        st.set_options(Options(label=LABEL_TYPE))
+        self.assertEqual(st.label_from, LABEL_NAME)
+        for _ in range(int(TEXT_S * 120 * 0.08)):            # a mola MORPH passa de 1 cedo
+            st.step(1 / 120)
+        mid = st.label_t.x
+        self.assertTrue(0.0 < mid < 1.0)
+        st.set_options(Options(label=LABEL_NAME))                       # volta no meio
+        self.assertEqual(st.label_from, LABEL_TYPE)
+        self.assertLess(abs(st.label_t.x - (1.0 - mid)), 0.35)          # parte de perto de onde estava
+        run(st)
+        self.assertEqual(st.label_t.x, 1.0)
+        self.assertFalse(st.busy())
+
+    def test_text_options_without_animations_are_immediate(self):
+        from app.widgets.battery.card_state import LABEL_TYPE, SHOW_NONE
+
+        st = BatteryState(animated=False)
+        st.set_devices(devs(3))
+        st.set_options(Options(show=SHOW_NONE, label=LABEL_TYPE))
+        st.step(0.0)
+        self.assertEqual((st.head.x, st.names_t.x, st.label_t.x), (0.0, 0.0, 1.0))
+        self.assertFalse(st.layout_header)
+        self.assertFalse(st.busy())
+
+    def test_painter_runs_mid_text_transitions(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+
+        from app.widgets.battery.card_painter import paint_battery_card
+        from app.widgets.battery.card_state import LABEL_TYPE, SHOW_ALL, SHOW_NONE
+
+        st = BatteryState(animated=True)
+        st.set_devices(devs(4, charging_ids=("d1",)))
+        run(st)
+        img = QImage(400, 400, QImage.Format.Format_ARGB32_Premultiplied)
+        for opts in (Options(show=SHOW_NONE), Options(show=SHOW_ALL, label=LABEL_TYPE), Options(show=SHOW_ALL)):
+            st.set_options(opts)
+            for _ in range(60):
+                st.step(1 / 120)
+                p = QPainter(img)
+                paint_battery_card(p, QRectF(0, 0, st.W.x, st.H.x), st, now=time.perf_counter())
+                p.end()
+
     def test_option_reads_from_config(self):
         cfg = {"count": False}
         self.assertFalse(Options.from_config(lambda k, d=None: cfg.get(k, d)).count)

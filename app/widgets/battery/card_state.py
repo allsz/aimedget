@@ -8,6 +8,13 @@ Molas no modelo do app (massa 1, Euler semi-implícito, 4 subpassos). Valores es
   janela não treme e a altura do cartão não faz "dente";
 - entrar/sair (opacidade e escala) com SETTLE 380/30; o arco enche com 200/26; a face (ícone <-> porcentagem) 520/30.
 
+Textos (protótipo `mockups/battery-text-options-motion.html`, todos em TEXT_S = 320 ms):
+- Título: "Anéis primeiro". Ligando, os anéis descem na hora e o título (com a contagem) aparece subindo 4 px depois de
+  HEAD_LEAD_S; desligando, o título some primeiro e os anéis só sobem depois de HEAD_LEAD_S.
+- Nomes: "Letra a letra", uma onda pelas letras de cada nome enquanto os anéis crescem/encolhem com as molas.
+- Dispositivo <-> Tipo: "Morph de largura". A largura do texto vai da antiga à nova com a curva da mola MORPH; os dois
+  textos se cruzam dentro dela e o centro desliza junto.
+
 Sem animações do Windows (`animated=False`), tudo vai direto ao alvo.
 """
 
@@ -29,6 +36,8 @@ CHARGE_SPRING = (280.0, 34.0)   # CLOSE (amortecimento crítico): a bolinha entr
 ACCENT_WAVE_S = 0.380       # duração da onda diagonal ao alternar "Seguir cor de destaque" (380 ms)
 RISE = 12.0                 # o anel novo sobe estes px enquanto aparece
 ATTACH_PX = 0.5             # arrastando o canto: o cartão já no alvo segue o ponteiro sem mola
+TEXT_S = 0.320              # título, nomes e troca Dispositivo <-> Tipo
+HEAD_LEAD_S = 0.160         # "Anéis primeiro": quanto o título espera os anéis (e os anéis esperam o título sair)
 
 FACE_HOVER = "hover"        # ícone; passar o mouse no cartão mostra a porcentagem
 FACE_ICON = "icon"
@@ -71,6 +80,73 @@ class Spring:
 
     def settled(self) -> bool:
         return abs(self.x - self.t) < self.tol and abs(self.v) < self.tol * 20
+
+
+def out_cubic(p: float) -> float:
+    return 1.0 - (1.0 - p) ** 3
+
+
+def _spring_table(kc: tuple, hz: int = 240) -> list:
+    """A mola do app (de 0 a 1) amostrada até assentar: a curva de uma mola numa duração fixa."""
+    s = Spring(0.0, kc, tol=0.002)
+    s.t = 1.0
+    pts = [0.0]
+    for i in range(hz * 10):
+        s.step(1.0 / hz)
+        pts.append(s.x)
+        if i > 10 and s.settled():
+            break
+    pts[-1] = 1.0
+    return pts
+
+
+_MORPH_TABLE = _spring_table(CELL_SPRING)       # MORPH 320/20 (passa um pouco do ponto)
+
+
+def morph_ease(p: float) -> float:
+    if p >= 1.0:
+        return 1.0
+    f = max(0.0, p) * (len(_MORPH_TABLE) - 1)
+    i = int(f)
+    return _MORPH_TABLE[i] + (_MORPH_TABLE[i + 1] - _MORPH_TABLE[i]) * (f - i)
+
+
+class Tween:
+    """Vai de onde está até o alvo em `dur` segundos, pela curva `ease`, depois de `delay`."""
+
+    def __init__(self, x: float, dur: float = TEXT_S, ease=out_cubic):
+        self.x = self.t = self.src = float(x)
+        self.p = 1.0
+        self.delay = 0.0
+        self.dur = dur
+        self.ease = ease
+
+    def go(self, target: float, delay: float = 0.0, progress: float = 0.0):
+        self.src, self.t = self.x, float(target)
+        self.p = progress
+        self.delay = max(0.0, delay)
+        if progress > 0.0:
+            self.x = self.src + (self.t - self.src) * self.ease(progress)
+
+    def step(self, dt: float):
+        if self.p >= 1.0:
+            return
+        if self.delay > 0.0:
+            use = min(dt, self.delay)
+            self.delay -= use
+            dt -= use
+            if dt <= 0.0:
+                return
+        self.p = min(1.0, self.p + dt / self.dur)
+        self.x = self.t if self.p >= 1.0 else self.src + (self.t - self.src) * self.ease(self.p)
+
+    def snap(self):
+        self.x = self.t
+        self.p = 1.0
+        self.delay = 0.0
+
+    def settled(self) -> bool:
+        return self.p >= 1.0
 
 
 @dataclass
@@ -145,6 +221,12 @@ class BatteryState:
         self.face_pct = Spring(self._face_targets()[0], FACE_SPRING, tol=0.004)
         self.face_both = Spring(self._face_targets()[1], FACE_SPRING, tol=0.004)
         self.count_alpha = Spring(1.0 if self.options.count else 0.0, FADE_SPRING, tol=0.004)
+        self.head = Tween(1.0 if self.options.header else 0.0)          # título + contagem
+        self.names_t = Tween(1.0 if self.options.names else 0.0)       # nomes, letra a letra
+        self.label_t = Tween(1.0, ease=morph_ease)                      # troca Dispositivo <-> Tipo (0 = antigo)
+        self.label_from = self.options.label
+        self.layout_header = self.options.header    # o título que o layout considera (espera HEAD_LEAD_S ao sair)
+        self._head_relayout_in = 0.0
         self.relayout(snap=True)
 
     # --- Consultas ---
@@ -205,12 +287,43 @@ class BatteryState:
         return changed
 
     def set_options(self, options: Options):
-        self.options = options
+        old, self.options = self.options, options
         self._retarget_face()
         self.count_alpha.t = 1.0 if options.count else 0.0
+        if options.header != old.header:
+            self._retarget_header(options.header)
+        if options.names != old.names:
+            self.names_t.go(1.0 if options.names else 0.0)
+        if options.label != old.label:
+            if not self.label_t.settled() and options.label == self.label_from:
+                # Volta no meio da troca: parte do ponto equivalente, sem pular para o começo
+                self.label_from = old.label
+                self.label_t.x = 0.0
+                self.label_t.go(1.0, progress=max(0.0, 1.0 - self.label_t.p))
+            else:
+                self.label_from = old.label
+                self.label_t.x = 0.0
+                self.label_t.go(1.0)
         if not self.animated:
             self.count_alpha.snap()
+            for tw in (self.head, self.names_t, self.label_t):
+                tw.snap()
+            self.layout_header = options.header
+            self._head_relayout_in = 0.0
         self.relayout()
+
+    def _retarget_header(self, on: bool):
+        """"Anéis primeiro": ligando, os anéis abrem a faixa e o título espera; desligando, o título sai e os anéis
+        esperam para subir."""
+        if on:
+            self._head_relayout_in = 0.0
+            delay = 0.0 if self.layout_header else HEAD_LEAD_S
+            self.layout_header = True
+            self.head.go(1.0, delay=delay)
+        else:
+            self.head.go(0.0)
+            if self.layout_header:
+                self._head_relayout_in = HEAD_LEAD_S
 
     def set_base_size(self, w: float, h: float, direct: bool = False):
         """Tamanho escolhido pelo usuário (canto). `direct`: o cartão segue o ponteiro sem mola."""
@@ -258,7 +371,7 @@ class BatteryState:
         n = len(self.order)
         prefer = prev.cols if prev is not None and n > 0 and len(prev.cells) == n else None
         L = lay.compute(
-            n, self.base_w, self.base_h, header=o.header, names=o.names, odd=o.odd, prefer=prefer, expand=o.expand
+            n, self.base_w, self.base_h, header=self.layout_header, names=o.names, odd=o.odd, prefer=prefer, expand=o.expand
         )
         self.layout = L
         instant = snap or not self.animated
@@ -298,6 +411,16 @@ class BatteryState:
             self._settle_all()
             return False
         busy = False
+        if self._head_relayout_in > 0.0:
+            self._head_relayout_in -= dt
+            if self._head_relayout_in <= 0.0:
+                self._head_relayout_in = 0.0
+                self.layout_header = self.options.header
+                self.relayout()
+            busy = True
+        for tw in (self.head, self.names_t, self.label_t):
+            tw.step(dt)
+            busy = busy or not tw.settled()
         for s in (self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha):
             s.step(dt)
             busy = busy or not s.settled()
@@ -328,7 +451,9 @@ class BatteryState:
         return busy or any(c.leaving for c in self.cells.values())
 
     def busy(self) -> bool:
-        if self.accent_t < 1.0 or any(c.leaving for c in self.cells.values()):
+        if self.accent_t < 1.0 or any(c.leaving for c in self.cells.values()) or self._head_relayout_in > 0.0:
+            return True
+        if not all(tw.settled() for tw in (self.head, self.names_t, self.label_t)):
             return True
         springs = [self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha]
         for c in self.cells.values():
@@ -338,6 +463,12 @@ class BatteryState:
     def _settle_all(self):
         self.accent_t = 1.0
         self.accent_from = None
+        for tw in (self.head, self.names_t, self.label_t):
+            tw.snap()
+        if self._head_relayout_in > 0.0 or self.layout_header != self.options.header:
+            self._head_relayout_in = 0.0
+            self.layout_header = self.options.header
+            self.relayout(snap=True)
         for s in (self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha):
             s.snap()
         for dev_id, cell in list(self.cells.items()):

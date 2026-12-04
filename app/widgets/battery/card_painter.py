@@ -44,6 +44,9 @@ HEAD_TOP, HEAD_LH = 24.0, 22.0
 STROKE = 0.095            # espessura do anel em fração do diâmetro
 LOW_PCT = 20.0
 PULSE_S = 1.8             # período da bolinha de carregando
+HEAD_RISE = 4.0           # o título aparece subindo estes px ("Anéis primeiro")
+NAME_RISE = 4.0           # cada letra do nome sobe estes px ("Letra a letra")
+NAME_SPREAD = 0.5         # defasagem da onda pelas letras, em fração do tempo
 
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
@@ -221,15 +224,15 @@ def paint_battery_card(p: QPainter, rect: QRectF, state: BatteryState, theme: st
     p.setBrush(pal.surface)
     p.drawRect(QRectF(0.0, 0.0, W, H))
 
-    opts = state.options
-    if opts.header:
-        _paint_header(p, pal, W, len(state.order), max(0.0, min(1.0, state.count_alpha.x)))
+    head = max(0.0, min(1.0, state.head.x))
+    if head > 0.003:
+        _paint_header(p, pal, W, len(state.order), max(0.0, min(1.0, state.count_alpha.x)), head)
 
     if not state.order and not any(c.leaving for c in state.cells.values()):
-        _paint_empty(p, pal, W, H, opts.header, state.scanned)
+        _paint_empty(p, pal, W, H, state.layout_header, state.scanned)
     else:
         d = max(8.0, state.D.x)
-        ty = lay.typo(d, opts.names)
+        ty = lay.typo(d, True)      # os nomes ficam no lugar deles enquanto aparecem e somem
         lw = d + min((state.layout.gap_x if state.layout else 20.0) * 0.8, 56.0)
         pulse = 0.5 - 0.5 * math.cos(2.0 * math.pi * ((now % PULSE_S) / PULSE_S)) if state.animated else 0.0
         wave_active = state.accent_t < 1.0 and state.accent_from is not None
@@ -257,10 +260,13 @@ def count_fit(slack: float) -> float:
     return max(0.0, min(1.0, slack / COUNT_FADE))
 
 
-def _paint_header(p: QPainter, pal: Palette, W: float, n: int, count_alpha: float = 1.0):
+def _paint_header(p: QPainter, pal: Palette, W: float, n: int, count_alpha: float = 1.0, vis: float = 1.0):
+    """`vis` (0..1): o título aparece subindo HEAD_RISE px ("Anéis primeiro"; a contagem vai junto)."""
     f_title = _font(16.0, QFont.Weight.Medium)
     fm_t = QFontMetricsF(f_title)
-    base = _baseline(HEAD_TOP, HEAD_LH, fm_t)
+    base = _baseline(HEAD_TOP, HEAD_LH, fm_t) + HEAD_RISE * (1.0 - vis)
+    p.save()
+    p.setOpacity(p.opacity() * vis)
     title = t("battery_title")
     count = count_label(n) if (n and count_alpha > 0.003) else ""
     f_count = _font(12.0, QFont.Weight.Normal, tabular=True)
@@ -282,6 +288,7 @@ def _paint_header(p: QPainter, pal: Palette, W: float, n: int, count_alpha: floa
         p.setPen(pal.muted)
         p.drawText(QPointF(W - PAD - count_w, base), count)
         p.restore()
+    p.restore()
 
 
 def _paint_empty(p: QPainter, pal: Palette, W: float, H: float, header: bool, scanned: bool):
@@ -352,8 +359,9 @@ def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, 
     p.restore()
 
     # Nome (fora da escala do anel para o texto não "respirar" ao entrar)
-    if state.options.names and ty.lh > 0:
-        text = kind_label(dev.kind) if state.options.label == LABEL_TYPE else dev.name
+    names_v = max(0.0, min(1.0, state.names_t.x))
+    if names_v > 0.003 and ty.lh > 0:
+        text = _label_text(dev, state.options.label)
         f = _font(ty.fs)
         fm = QFontMetricsF(f)
         charge = max(0.0, min(1.0, cell.charge.x))
@@ -361,13 +369,23 @@ def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, 
         slot = dot * 1.8 * charge                 # bolinha + vão: abre/fecha com a mola, o nome desliza junto
         # Corta o nome pelo espaço FINAL (o texto não troca de reticências no meio do movimento)
         final_slot = dot * 1.8 if dev.charging else 0.0
-        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(10.0, lw - final_slot))
+        room = max(10.0, lw - final_slot)
+        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, room)
         tw = fm.horizontalAdvance(text)
+        swap = None
+        if not state.label_t.settled() and state.label_from != state.options.label:
+            # "Morph de largura": a caixa vai da largura antiga à nova (mola MORPH) e os textos se cruzam dentro dela
+            old = fm.elidedText(_label_text(dev, state.label_from), Qt.TextElideMode.ElideRight, room)
+            e = state.label_t.x
+            wo = fm.horizontalAdvance(old)
+            tw_box = wo + (tw - wo) * e
+            swap = (old, e, tw_box)
+            tw = tw_box
         x0 = cx - (slot + tw) / 2.0
         top = cell.y.x + d + ty.gap
         base = _baseline(top, ty.lh, fm)
         p.save()
-        p.setOpacity(alpha)
+        p.setOpacity(alpha * names_v)
         if charge > 0.003:
             # Bolinha à esquerda do nome, apoiada na linha de base, menor que a altura da maiúscula; entra crescendo
             # e acendendo a partir do centro do próprio espaço
@@ -380,5 +398,28 @@ def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, 
             p.drawEllipse(QPointF(x0 + dot / 2.0 * charge, base - dot / 2.0), rr, rr)
         p.setFont(f)
         p.setPen(pal.label if dev.percent is not None else pal.muted)
-        p.drawText(QPointF(x0 + slot, base), text)
+        p.setOpacity(alpha)
+        if swap is not None:
+            old, e, box = swap
+            p.setClipRect(QRectF(x0 + slot - 1.0, base - ty.fs * 1.4, box + 2.0, ty.fs * 2.0),
+                          Qt.ClipOperation.IntersectClip)
+            p.setOpacity(alpha * names_v * (1.0 - max(0.0, min(1.0, e * 1.6))))
+            p.drawText(QPointF(x0 + slot, base), old)
+            p.setOpacity(alpha * names_v * max(0.0, min(1.0, (e - 0.25) / 0.75)))
+            p.drawText(QPointF(x0 + slot, base), text)
+        elif names_v < 1.0:
+            # "Letra a letra": uma onda da esquerda para a direita; cada letra sobe NAME_RISE px enquanto aparece
+            n = len(text)
+            for i, ch in enumerate(text):
+                vi = max(0.0, min(1.0, names_v * (1.0 + NAME_SPREAD) - NAME_SPREAD * i / max(1, n - 1)))
+                if vi <= 0.003:
+                    continue
+                p.setOpacity(alpha * vi)
+                p.drawText(QPointF(x0 + slot + fm.horizontalAdvance(text[:i]), base + NAME_RISE * (1.0 - vi)), ch)
+        else:
+            p.drawText(QPointF(x0 + slot, base), text)
         p.restore()
+
+
+def _label_text(dev, label: str) -> str:
+    return kind_label(dev.kind) if label == LABEL_TYPE else dev.name
