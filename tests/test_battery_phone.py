@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QPoint
 from PySide6.QtNetwork import QHostAddress, QSsl, QSslCertificate, QSslConfiguration, QSslKey, QSslSocket
 from PySide6.QtWidgets import QApplication
 
@@ -635,6 +635,51 @@ class PhoneBatteryCardTests(unittest.TestCase):
             self.assertTrue(_spin(lambda: "p1" not in card._rows, timeout_s=3.0))
             self.assertEqual(ctrl.phone_service.removed_ids, ["p1"])
 
+        card.close()
+        card.deleteLater()
+        QCoreApplication.processEvents()
+
+    def test_bin_stays_on_the_right_while_the_phone_is_removed(self):
+        """A lixeira ia para o meio do cartão (e a linha encolhia) quando o resto da linha sumia."""
+        _app()
+        ctrl = _FakeController()
+        card = PhoneBatteryCard(ctrl, THEME_DARK)
+        card.resize(560, 400)
+        card.show()
+        with mock.patch("app.hub.components.fold.animations_enabled", return_value=False),                 mock.patch("app.hub.components.expandable_button.animations_enabled", return_value=True),                 mock.patch("app.hub.components.phone_battery_card.animations_enabled", return_value=True):
+            card.sw_enabled.setChecked(True)
+            ctrl.phone_service.push_peers([
+                PhonePeer(device_id="p1", name="Galaxy", paired=False, connected=True, percent=48.0, charging=False)
+            ])
+            QCoreApplication.processEvents()
+            row = card._rows["p1"]
+            bin_btn = row.btn_remove
+            bin_btn.set_expanded(True)
+            self.assertTrue(_spin(lambda: not bin_btn.is_animating(), timeout_s=3.0))
+
+            def right():
+                return bin_btn.mapTo(card, QPoint(bin_btn.width(), 0)).x()
+
+            right0, height0, wide = right(), row.height(), bin_btn.width()
+            seen = []
+            bin_btn.click()
+            job = card._fx_overlay._jobs[0]
+
+            def watch():
+                if "p1" in card._rows and row.isVisible() and card._fx_overlay.is_running():
+                    seen.append((right(), row.height(), bin_btn.width()))
+                return "p1" not in card._rows
+
+            self.assertTrue(_spin(watch, timeout_s=4.0))
+            self.assertGreater(len(seen), 10)
+            for r, h, _w in seen:
+                self.assertLessEqual(abs(r - right0), 2)
+                self.assertEqual(h, height0)
+            self.assertGreater(seen[0][2], bin_btn.height())          # recolhe com movimento, não no corte
+            self.assertLess(min(w for _r, _h, w in seen), wide)
+            # O orbe cai no centro da lixeira recolhida
+            self.assertLessEqual(abs(job.bin_center.x() - (right0 - bin_btn.height() / 2.0)), 2)
+            self.assertEqual(row.btn_pair._pop_progress, 0.0)
         card.close()
         card.deleteLater()
         QCoreApplication.processEvents()

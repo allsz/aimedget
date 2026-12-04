@@ -23,7 +23,7 @@ import math
 import time
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -505,6 +505,14 @@ class _BinExpandableButton(ExpandableIconButton):
     def _paint_bin(self, p: QPainter, rect: QRectF, color: QColor):
         draw_bin_icon(p, rect, color, lid_angle_deg=self._lid_angle)
 
+    def _sync_width(self):
+        before = self.width()
+        super()._sync_width()
+        # A linha se reorganiza no mesmo quadro: senão a borda direita anda e volta enquanto a largura muda
+        parent = self.parentWidget()
+        if self.width() != before and parent is not None and parent.layout() is not None:
+            parent.layout().activate()
+
     def set_lid_angle(self, deg: float):
         self._lid_angle = float(deg)
         self.update()
@@ -552,6 +560,9 @@ class _BinExpandableButton(ExpandableIconButton):
         p.scale(sx, sy)
         p.drawPixmap(QPointF(-cx, -cy), pix)
         p.end()
+
+
+PAIR_OUT_MS = 160   # o "Parear" some quando o celular é removido
 
 
 class _DeviceRow(QFrame):
@@ -703,7 +714,8 @@ class _DeviceRow(QFrame):
         self._removing = True
         self.btn_pair.setEnabled(False)
         self.btn_remove.setEnabled(False)
-        self.btn_remove.set_expanded(False, animated=False)
+        # A linha encolhe pela direita: a lixeira recolhida termina encostada na mesma borda direita de agora
+        self.btn_remove.set_expanded(False)
 
         host = self._fx_overlay.parentWidget()
         badge_pix = self.badge.grab()
@@ -716,14 +728,25 @@ class _DeviceRow(QFrame):
         badge_rect = QRectF(b_pos.x(), b_pos.y(), float(self.badge.width()), float(self.badge.height()))
         text_rect = QRectF(t_pos.x(), t_pos.y(), float(self._text_wrap.width()), float(self._text_wrap.height()))
         bin_center = QPointF(
-            bin_pos.x() + self.btn_remove.width() / 2.0,
+            bin_pos.x() + self.btn_remove.width() - self.btn_remove.height() / 2.0,
             bin_pos.y() + self.btn_remove.height() / 2.0,
         )
 
-        # Esconde elementos originais enquanto o overlay assume a coreografia Orb Morph & Drop
-        self.badge.setVisible(False)
-        self._text_wrap.setVisible(False)
-        self.btn_pair.setVisible(False)
+        # O overlay assume o badge e o texto: os originais somem mas guardam o lugar. Sem isso a lixeira fica sozinha
+        # na linha, vai para o meio do cartão e a linha perde altura.
+        for w in (self.badge, self._text_wrap):
+            policy = w.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            w.setSizePolicy(policy)
+            w.setVisible(False)
+        self._pop_timer.stop()
+        self.btn_remove.set_pop_progress(1.0)
+        self._pair_out = QVariantAnimation(self)
+        self._pair_out.setDuration(PAIR_OUT_MS)
+        self._pair_out.setStartValue(1.0)
+        self._pair_out.setEndValue(0.0)
+        self._pair_out.valueChanged.connect(lambda v: self.btn_pair.set_pop_progress(float(v)))
+        self._pair_out.start()
 
         self._fx_overlay.play_orb_morph_and_drop(
             badge_pix=badge_pix,
