@@ -88,7 +88,7 @@ class VolumeMixerFlyout(QWidget):
         # Estado Master
         self.master_volume = 50
         self.master_muted = False
-        self.master_slider = FluentSlider(x_start=45.0, x_end=162.0, cy=24.5)
+        self.master_slider = FluentSlider(*DEFAULT_HEADER.slider, cy=24.5)
         self.master_slider.value = 50
         self.theme: MixerTheme = DEFAULT_THEME
         # Folga da janela transparente (esq., topo, dir., base) e quanto a arte passa do card em cima/embaixo;
@@ -1071,7 +1071,8 @@ class VolumeMixerFlyout(QWidget):
         if th.digits is None:
             p.setFont(get_ui_font(14, QFont.Weight.Normal))
             p.setPen(th.muted_text if self.master_muted else th.text)
-            num_rect = QRectF(x0 + 167.0, header_cy - 11.0, 31.0, 22.0)
+            num_cx = x0 + self._header().number_center_x(FluentSlider.THUMB_OUTER_R)
+            num_rect = QRectF(num_cx - 15.5, header_cy - 11.0, 31.0, 22.0)
             p.drawText(
                 num_rect,
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,

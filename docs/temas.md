@@ -437,7 +437,7 @@ largura; pode passar da borda, a janela cresce sozinha):
 "header": {"slider": [40, 235], "chevron_x": 244}
 ```
 
-`slider` é `[x inicial, x final]` (mínimo 40 px de comprimento; padrão `[45, 162]`) e `chevron_x` é onde começa o botão da seta
+`slider` é `[x inicial, x final]` (mínimo 40 px de comprimento; padrão `[45, 156]`) e `chevron_x` é onde começa o botão da seta
 (26 px de largura; padrão 203). O alto-falante continua em x = 23 e o número em texto em x = 167 a 198: com uma faixa mais
 longa, use `digits` para o número. Só vale para o volume principal; as faixas dos apps ficam onde estão. `slider_taper`
 transforma as faixas (principal e dos apps) em cunha.
