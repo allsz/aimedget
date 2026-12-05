@@ -25,10 +25,11 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QPainter
 from PySide6.QtWidgets import QWidget
 
+from app.core.clock_animation import ClockAnimation
 from app.core.contrast import image_luminance, luminance_of, pick_ink
 from app.core.theme_crossfade import DURATION_MS
 from app.core.widget_animator import animations_enabled
@@ -116,7 +117,7 @@ class GripInk:
         self._sampled_at = -1e9
         self._pending = False
         self.sampling = False                  # True durante a amostra: a alça não se pinta na própria foto
-        self._anim = QVariantAnimation(widget)
+        self._anim = ClockAnimation(widget)
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
         self._anim.setDuration(DURATION_MS)

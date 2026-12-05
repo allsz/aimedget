@@ -7,10 +7,11 @@ PreviewStage - Palco de renderização vetorial sob demanda para miniaturas de w
 """
 
 from typing import Any
-from PySide6.QtCore import QEasingCurve, Qt, QRectF, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, Qt, QRectF
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QWidget, QSizePolicy
 
+from app.core.clock_animation import ClockAnimation
 from app.core.i18n import i18n
 from app.core.preview_registry import WidgetSpec, SkinSpec
 from app.core.widget_animator import animations_enabled
@@ -42,7 +43,7 @@ class PreviewStage(QWidget):
         self._prev_pixmap: QPixmap | None = None
         self._swap_progress: float = 1.0
 
-        self._swap_anim = QVariantAnimation(self)
+        self._swap_anim = ClockAnimation(self)
         self._swap_anim.setStartValue(0.0)
         self._swap_anim.setEndValue(1.0)
         self._swap_anim.setDuration(PREVIEW_SWAP_MS)

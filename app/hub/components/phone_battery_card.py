@@ -23,7 +23,7 @@ import math
 import time
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.clock_animation import ClockAnimation
 from app.core.frame_clock import FrameTimer
 from app.core.i18n import t
 from app.core.refresh_rate import FRAME_MS, refresh_interval_ms
@@ -741,7 +742,7 @@ class _DeviceRow(QFrame):
             w.setVisible(False)
         self._pop_timer.stop()
         self.btn_remove.set_pop_progress(1.0)
-        self._pair_out = QVariantAnimation(self)
+        self._pair_out = ClockAnimation(self)
         self._pair_out.setDuration(PAIR_OUT_MS)
         self._pair_out.setStartValue(1.0)
         self._pair_out.setEndValue(0.0)

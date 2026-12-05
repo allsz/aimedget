@@ -9,7 +9,7 @@ Design refinado com integração nativa ao Windows 11 DWM:
 
 import sys
 import time
-from PySide6.QtCore import QEasingCurve, QPoint, QRect, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.clock_animation import ClockAnimation
 from app.core.config_manager import config_manager
 from app.core.i18n import t
 from app.core.theme_crossfade import SplitFold, mode_crossfade
@@ -80,7 +81,7 @@ class AimedgetHubWindow(QMainWindow):
         self._accent_timer.timeout.connect(self._flush_accent)
 
         # Fade-in sutil ao exibir/restaurar o Hub: esconde o 1º frame branco do Win32/DWM
-        self._reveal_anim = QVariantAnimation(self)
+        self._reveal_anim = ClockAnimation(self)
         self._reveal_anim.setDuration(170)
         self._reveal_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._reveal_anim.valueChanged.connect(lambda v: self.setWindowOpacity(float(v)))

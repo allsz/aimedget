@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from app.core.frame_clock import FrameTimer, frame_clock
+from test_vblank_clock import run_loop
 import pytest
 
 
@@ -59,7 +60,8 @@ def test_one_clock_drives_every_subscriber_at_its_own_rate_and_stops_when_idle()
     fast.start(8)
     slow.start(33)
     assert clock.is_running() and clock.interval() <= 8          # bate no menor ritmo pedido
-    QTest.qWait(700)
+    run_loop(700)
+    live, vblank_s = clock.vsync_live(), clock._vblank_s
     fast.stop()
     slow.stop()
     assert not _subscribed(fast) and not _subscribed(slow)        # parados saem do relógio
@@ -67,7 +69,9 @@ def test_one_clock_drives_every_subscriber_at_its_own_rate_and_stops_when_idle()
         assert not clock.is_running()                             # ninguém anima: relógio parado
     # Cada um no seu ritmo (com folga para o agendador do Windows). Depende da suíte na tela não ser estrangulada
     # pelo Windows 11 com as janelas de teste escondidas (conftest: _keep_precise_timers)
-    assert 70 <= _rate(hits["fast"]) <= 135
+    # No vblank, quem pede mais que o monitor recebe um quadro por vblank (mais seria quadro jogado fora)
+    fast_hz = min(125.0, 1.0 / vblank_s) if live else 125.0
+    assert fast_hz * (0.85 if live else 0.56) <= _rate(hits["fast"]) <= 135
     assert 24 <= _rate(hits["slow"]) <= 34
     # Mesma batida: cada aviso do lento coincide com um do rápido (um acordar por quadro, não dois)
     shared = sum(1 for s in hits["slow"] if any(abs(s - f) < 0.002 for f in hits["fast"]))

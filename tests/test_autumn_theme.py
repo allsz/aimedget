@@ -208,6 +208,58 @@ class DotGridTests(unittest.TestCase):
                 return i
         self.fail("os pontos não assentaram")
 
+    def test_cells_built_by_row_and_column_match_the_per_dot_rule(self):
+        """A grade é montada por linha e coluna (rápida no redimensionamento); o resultado é o da regra ponto a ponto."""
+        for size, dim, nav in ((QSize(600, 500), QRectF(), False), (QSize(1100, 420), QRectF(0, 30, 180, 260), True),
+                               (QSize(37, 23), QRectF(5, 5, 10, 10), False)):
+            grid = DotGrid(nav_safe=nav)
+            grid.set_size(size)
+            grid.set_ramp(ramp_for("autumn_dark", FULL))
+            grid.set_dim(dim)
+            expected = [(x, y, grid._tone(x, y), dim.contains(x, y)) for _x0, _y0, _t, _d in grid.cells()
+                        for x, y in [(_x0, _y0)]]
+            self.assertEqual(grid.cells(), expected, size)
+
+    def test_dragging_the_edge_reuses_the_ready_image_and_settles_the_tones_after(self):
+        """Arrastar a borda do Hub não refaz a camada de losangos a cada passo; os tons da altura final vêm depois."""
+        grid = DotGrid(nav_safe=True, overscan=df.OVERSCAN_PX)
+        grid.set_ramp(ramp_for("autumn_dark", FULL))
+        grid.set_size(QSize(1000, 700))
+        full = grid.plain_pixmap(1.0) and grid._full
+        grid.set_size(QSize(1080, 700))                     # só a largura, dentro da sobra: nada a refazer
+        grid._ensure(1.0)
+        self.assertIs(grid._full, full)
+        self.assertFalse(grid.is_stale())
+        grid.set_size(QSize(1080, 690))                     # a altura mudou: tons para depois
+        grid._ensure(1.0)
+        self.assertIs(grid._full, full)
+        self.assertTrue(grid.is_stale())
+        self.assertTrue(grid.refresh())                     # fim do arrasto
+        grid._ensure(1.0)
+        self.assertIsNot(grid._full, full)
+        exact = DotGrid(nav_safe=True)
+        exact.set_ramp(ramp_for("autumn_dark", FULL))
+        exact.set_size(QSize(1080, 690))
+        mine = {(x, y): tone for x, y, tone, _d in grid.cells()}
+        self.assertTrue(all(mine[(x, y)] == tone for x, y, tone, _d in exact.cells()))   # tons da altura final
+        grid.set_size(QSize(1400, 690))                     # passou da sobra: grade nova
+        self.assertGreaterEqual(grid._grid_size.width(), 1400 + df.OVERSCAN_PX)
+
+    def test_hub_backdrop_settles_the_tones_after_a_resize(self):
+        shell = QWidget()
+        from PySide6.QtWidgets import QStackedWidget
+        sidebar, stack = QWidget(shell), QStackedWidget(shell)
+        stack.addWidget(QWidget())
+        shell.resize(900, 600)
+        shell.show()                                       # escondido, o Qt guarda o Resize para quando mostrar
+        self.addCleanup(shell.close)
+        field = df.DotField(shell, sidebar, stack)
+        field.set_theme(THEME_AUTUMN_DARK)
+        shell.resize(900, 580)
+        self.assertTrue(field.grid.is_stale() and field._settle.isActive())
+        QTest.qWait(df.SETTLE_MS + 80)
+        self.assertFalse(field.grid.is_stale())
+
     def test_dots_part_away_from_the_pointer_and_come_back(self):
         self.grid.pointer = (300.0, 250.0)
         self.grid.step(0.008)

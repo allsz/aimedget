@@ -20,9 +20,10 @@ import sys
 import time
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QObject, QPoint, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, Qt, QTimer
 from PySide6.QtWidgets import QWidget
 
+from app.core.clock_animation import ClockAnimation
 from app.core.frame_clock import FrameTimer
 from app.core.refresh_rate import refresh_interval_ms
 
@@ -117,7 +118,7 @@ class SlideFadeAnimator(QObject):
         self._target = 1.0
         self._rest: QPoint | None = None  # posição de repouso enquanto a animação estiver ativa
 
-        self._anim = QVariantAnimation(self)
+        self._anim = ClockAnimation(self)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_value)
         self._anim.finished.connect(self._on_finished)
@@ -136,7 +137,7 @@ class SlideFadeAnimator(QObject):
     # --- Estado ---
 
     def is_animating(self) -> bool:
-        return (self._anim.state() == QVariantAnimation.State.Running or self._delay_timer.isActive()
+        return (self._anim.state() == ClockAnimation.State.Running or self._delay_timer.isActive()
                 or self._sweep is not None)
 
     def is_sweeping(self) -> bool:
@@ -243,7 +244,7 @@ class SlideFadeAnimator(QObject):
         w = self._widget
         if not direction or not w.isVisible() or not animations_enabled():
             return
-        if self._anim.state() == QVariantAnimation.State.Running or self._delay_timer.isActive():
+        if self._anim.state() == ClockAnimation.State.Running or self._delay_timer.isActive():
             return   # surgindo/sumindo: essa animação manda
         glide = getattr(w, "_position_glide", None)
         if glide is not None and glide.is_running():
@@ -468,7 +469,7 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
     new_skin.raise_()
     new_skin.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
 
-    anim = QVariantAnimation(new_skin)
+    anim = ClockAnimation(new_skin)
     anim.setStartValue(0.0)
     anim.setEndValue(1.0)
     anim.setDuration(max(1, int(duration_ms)))

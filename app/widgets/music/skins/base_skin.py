@@ -127,10 +127,52 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     def update(self, *args):
         """Todo pedido de quadro descarta as fotos do fundo ocioso, menos o dos orbes (`_update_orbs`)."""
         self._idle_dirty = True
+        self._frame_requested()
         super().update(*args)
 
     def _update_orbs(self):
+        self._frame_requested()
         super().update()
+
+    # --- Cochilo do relógio: parado (pausado, nada animando), a skin não acorda 60x/s à toa ---
+    # Depois de DOZE_AFTER_S sem pedir quadro, o relógio passa a bater a cada DOZE_MS: o que ainda mudar sozinho
+    # (ex.: um estado trocado sem `update`) aparece no máximo DOZE_MS depois. Qualquer pedido de quadro (`update`,
+    # que o mouse, a faixa e o tamanho já chamam) volta na hora à taxa do monitor. Tocando, nunca cochila (o tempo da
+    # faixa anda por `dt`). Sem `event()` em Python aqui: ele roda para todo evento e a coleta de lixo dentro dele
+    # derrubava o processo nos testes.
+
+    DOZE_AFTER_S: float = 0.5
+    DOZE_MS: int = 200
+    _dozing: bool = False
+    _frame_req_at: float = 0.0
+    _doze_hooked: bool = False
+
+    def is_dozing(self) -> bool:
+        return self._dozing
+
+    def _frame_requested(self):
+        self._frame_req_at = time.perf_counter()
+        if self._dozing:
+            self._wake_clock()
+
+    def _wake_clock(self):
+        self._dozing = False
+        timer = getattr(self, "timer", None)
+        if timer is not None and timer.isActive():
+            if hasattr(self, "last_tick"):
+                self.last_tick = time.perf_counter()   # o cochilo não vira um `dt` grande
+            timer.setInterval(refresh_interval_ms(self))
+
+    def _doze_check(self):
+        """Depois de cada quadro do relógio: parado há DOZE_AFTER_S, passa a bater devagar."""
+        if self._dozing or self.is_playing or self._is_resizing or getattr(self, "is_dragging_bar", False):
+            return
+        if time.perf_counter() - self._frame_req_at < self.DOZE_AFTER_S:
+            return
+        timer = getattr(self, "timer", None)
+        if timer is not None and timer.isActive():
+            self._dozing = True
+            timer.setInterval(self.DOZE_MS)
 
     # --- Peças da troca de skin "Carry over" (carry_over.py) ---
     # Com `_carry_part` a skin pinta só uma peça: "bg", "back", "shade", "front", "title", "artist", "play" ou "bar".
@@ -181,6 +223,8 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self.setUpdatesEnabled(True)
         timer = getattr(self, "timer", None)
         if timer is not None and self.isVisible():
+            self._dozing, self._frame_req_at = False, now   # volta acordado, na taxa do monitor
+            timer.setInterval(refresh_interval_ms(self))
             timer.start()
         self.repaint()      # o quadro certo já está pronto quando a janela reaparece
 
@@ -1249,9 +1293,14 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     def showEvent(self, event):
         """Liga o loop de animação (~60 FPS) só enquanto o widget está visível."""
         timer = getattr(self, "timer", None)
+        if timer is not None and not self._doze_hooked:
+            timer.timeout.connect(self._doze_check)   # depois do quadro da skin (ligado antes, no __init__)
+            self._doze_hooked = True
         if timer is not None and not timer.isActive():
             if hasattr(self, "last_tick"):
                 self.last_tick = time.perf_counter()  # evita um dt grande no primeiro frame
+            self._dozing = False
+            self._frame_req_at = time.perf_counter()
             timer.setInterval(refresh_interval_ms(self))   # na taxa do monitor onde o widget está (não 16 ms fixos)
             timer.start()
         super().showEvent(event)

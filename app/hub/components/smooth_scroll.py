@@ -27,6 +27,11 @@ WHEEL_STEP_PX = 100.0   # um clique de roda (120 unidades) = 100 px, como o Chro
 LAMBDA = 9.0            # 1/s: ~0,35 s para cobrir 95% do caminho; mais alto = mais seco, mais baixo = mais deslizante
 SNAP_PX = 0.4           # a menos disso do alvo, assenta e para o relógio
 MAX_DT_S = 0.05         # um quadro travado não vira um salto gigante
+# Nunca menos de 1 px por quadro (nem de MIN_SPEED_PX_S): a barra só tem posições inteiras, e o amortecimento puro
+# passava os últimos ~400 ms de cada clique andando frações de pixel. Na tela isso era 1 px, parado, 1 px, parado,
+# parado... (30, 20, 15 Hz) e a rolagem inteira parecia a 30 fps. Com o piso, a cauda anda 1 px a cada quadro e assenta.
+MIN_STEP_PX = 1.0
+MIN_SPEED_PX_S = 60.0
 
 
 class SmoothScroller(QObject):
@@ -85,10 +90,11 @@ class SmoothScroller(QObject):
         dt = min(MAX_DT_S, max(0.0, now - self._last_t))
         self._last_t = now
         gap = self._target - self._pos
-        if abs(gap) <= SNAP_PX:
+        step = max(abs(gap) * (1.0 - math.exp(-LAMBDA * dt)), MIN_STEP_PX, MIN_SPEED_PX_S * dt)
+        if abs(gap) <= max(SNAP_PX, step):
             self._pos = self._target
         else:
-            self._pos += gap * (1.0 - math.exp(-LAMBDA * dt))
+            self._pos += math.copysign(step, gap)
         self._write(self._pos)
         if self._pos == self._target:
             self._timer.stop()

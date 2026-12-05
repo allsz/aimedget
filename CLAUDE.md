@@ -74,6 +74,11 @@ que estiverem secas.
   texto vai da largura antiga à nova pela curva da MORPH e os textos se cruzam dentro dela).
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
+- **Relógio no vblank:** animação quadro a quadro usa `FrameTimer` (`app/core/frame_clock.py`) ou `ClockAnimation`
+  (`app/core/clock_animation.py`), nunca QTimer próprio, `QVariantAnimation` ou `QPropertyAnimation`: o relógio bate
+  logo depois de cada vblank do monitor (fase lida do Windows, `app/core/vblank.py`), e um timer solto escorrega de
+  fase e tropeça (~30 Hz por alguns quadros num monitor de 60). Nada de thread esperando o vblank: ela disputa o GIL
+  com a pintura e cada quadro da rolagem ficava ~4 ms mais caro.
 - **Respeite o Windows:** com `animations_enabled()` (app/core/widget_animator.py) falso, tudo acontece na hora.
 - **Movimento novo ou de gosto discutível:** primeiro um protótipo HTML em `mockups/` (seguindo a skill `.agents/skills/motion-mockup-lab/SKILL.md`: 10 estilos distintos, slider `120–600 ms`, slow-mo `0.33×`, loop e temas Claro/Escuro/OLED) para o usuário escolher; só depois implementar com os valores escolhidos.
 - **Vizinhos juntos:** quando algo anima dentro de um layout, tudo o que muda na MESMA atualização (botões que

@@ -64,6 +64,26 @@ class SmoothScrollTests(unittest.TestCase):
         self.assertEqual(values, sorted(values))          # só cresce: sem tremida nem volta
         self.assertEqual(self.bar.value(), int(smooth_scroll.WHEEL_STEP_PX))
 
+    def test_every_frame_moves_until_it_settles(self):
+        """A barra só tem posições inteiras: a cauda não pode andar frações de pixel (1 px, parado, 1 px... = 30 Hz)."""
+        for hz in (60, 144, 240):
+            self.bar.setValue(0)
+            clock = [100.0]
+            with mock.patch.object(smooth_scroll.time, "perf_counter", lambda: clock[0]):
+                _wheel(self.area, -1)
+                self.scroller._timer.stop()           # o teste anda os quadros
+                values, frames = [self.bar.value()], 0
+                while self.scroller.target() != self.bar.value() and frames < 400:
+                    clock[0] += 1.0 / hz
+                    self.scroller._step()
+                    values.append(self.bar.value())
+                    frames += 1
+            steps = [b - a for a, b in zip(values, values[1:])]
+            stalls = sum(1 for s in steps if s == 0)
+            self.assertEqual(self.bar.value(), int(smooth_scroll.WHEEL_STEP_PX), hz)
+            self.assertLessEqual(stalls, 1, (hz, steps))                  # no máximo o arredondamento do último px
+            self.assertLess(frames / hz, 0.5, hz)                          # assenta em menos de meio segundo
+
     def test_ends_clean(self):
         _wheel(self.area, -2)
         _pump(2000, until=lambda: not self.scroller.is_animating())

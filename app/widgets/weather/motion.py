@@ -141,6 +141,13 @@ def golden_spread(i: int) -> float:
     return (i * 0.6180339887) % 1.0
 
 
+@lru_cache(maxsize=None)
+def peak_slope(ease) -> float:
+    """A maior inclinação da curva (progresso por unidade de tempo): quanto mais rápido ela anda no meio."""
+    n = 400
+    return max((ease((i + 1) / n) - ease(i / n)) * n for i in range(n))
+
+
 def lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
 

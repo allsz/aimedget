@@ -8,7 +8,7 @@ Diretrizes Impeccable (Operate/Tool Mode):
 """
 
 import ctypes
-from PySide6.QtCore import Qt, Signal, QSize, QRectF, QEasingCurve, QVariantAnimation
+from PySide6.QtCore import Qt, Signal, QSize, QRectF, QEasingCurve
 from PySide6.QtGui import (
     QKeyEvent,
     QFont,
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
+from app.core.clock_animation import ClockAnimation
 from app.core.i18n import t
 from app.core.typography import get_ui_font
 from app.core.widget_animator import animations_enabled
@@ -151,7 +152,7 @@ class ShortcutPicker(QWidget):
         self._theme = theme
         self._is_recording = False
         self._pending: str | None = None     # atalho que o Windows já usa, esperando o "Substituir"
-        self._rows_anim: QVariantAnimation | None = None
+        self._rows_anim: ClockAnimation | None = None
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
@@ -363,7 +364,7 @@ class ShortcutPicker(QWidget):
             self.fold_hint.set_open(hint)
             self.fold_warn.set_open(warn)
             return
-        anim = QVariantAnimation(self)
+        anim = ClockAnimation(self)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
         anim.setDuration(ROWS_MS)

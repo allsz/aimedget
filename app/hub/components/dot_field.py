@@ -20,7 +20,7 @@ multiplicação por eixo, o que importa porque são centenas de pontos por quadr
 import math
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPixmap, QRegion, QTransform
 from PySide6.QtWidgets import QFrame, QLabel, QWidget
 
@@ -42,6 +42,8 @@ STEPS = 64             # tons pré-calculados da rampa
 HEAT_STEPS = 16
 STILL_PX = 0.2          # deslocado menos que isto (e quase sem calor), o ponto fica na imagem pronta
 STILL_HEAT = 0.03
+OVERSCAN_PX = 192       # sobra da grade do Hub além da janela: arrastar a borda reaproveita a imagem pronta
+SETTLE_MS = 150         # depois do arrasto, os tons são refeitos para a altura final
 
 _OMEGA = 5.2 / DURATION_S
 _ZETA = 0.55
@@ -81,8 +83,13 @@ def _diamond(x: float, y: float, r: float) -> QRectF:
 class DotGrid:
     """Grade de losangos sobre o degradê. `y0` > 0 mostra só a parte de baixo da rampa (miniaturas)."""
 
-    def __init__(self, cell: float = CELL, reach: float = REACH, y0: float = 0.0, nav_safe: bool = False):
+    def __init__(self, cell: float = CELL, reach: float = REACH, y0: float = 0.0, nav_safe: bool = False,
+                 overscan: float = 0.0):
         self.cell = cell
+        self._overscan = int(math.ceil(overscan))
+        self._grid_size = QSize(0, 0)   # área coberta pela grade e pelas imagens (o tamanho + a sobra)
+        self._built_h = 0               # altura para a qual os tons foram calculados
+        self._stale = False             # a altura mudou dentro da sobra: tons ainda da altura anterior
         self.reach = reach
         self._y0 = y0
         self._nav_safe = nav_safe
@@ -125,14 +132,39 @@ class DotGrid:
         self._hot = rgb(ramp.hot)
 
     def set_size(self, size: QSize):
+        """Com sobra (`overscan`), um tamanho que cabe na grade já pronta não refaz nada: a largura não muda o tom de
+        nenhum ponto, e a altura muda só um pouco (fica para `refresh`). Refazer tudo a cada passo do arrasto custava
+        a maior parte de cada quadro do redimensionamento do Hub."""
         if size == self._size:
             return
         self._size = QSize(size)
-        self._cols = int(math.ceil(size.width() / self.cell))
-        self._rows = int(math.ceil(size.height() / self.cell))
+        ov = self._overscan
+        gw, gh = self._grid_size.width(), self._grid_size.height()
+        if ov and size.width() <= gw <= size.width() + 3 * ov and size.height() <= gh <= size.height() + 3 * ov:
+            if size.height() != self._built_h:
+                self._stale = True
+            return
+        self._grid_size = QSize(size.width() + ov, size.height() + ov)
+        self._cols = int(math.ceil(self._grid_size.width() / self.cell))
+        self._rows = int(math.ceil(self._grid_size.height() / self.cell))
+        self._built_h = size.height()
+        self._stale = False
         self._plain = self._full = None
         self._cells = []
         self.active.clear()   # o índice dos pontos muda com o número de colunas
+
+    def is_stale(self) -> bool:
+        return self._stale
+
+    def refresh(self) -> bool:
+        """Refaz os tons para a altura atual (depois do arrasto). True se algo mudou."""
+        if not self._stale:
+            return False
+        self._stale = False
+        self._built_h = self._size.height()
+        self._plain = self._full = None
+        self._cells = []   # mesmas colunas: os pontos animados seguem válidos
+        return True
 
     def set_dim(self, rect: QRectF):
         if rect != self._dim:
@@ -160,12 +192,25 @@ class DotGrid:
         return max(0, min(STEPS - 1, round(pos * (STEPS - 1))))
 
     def cells(self) -> list[tuple]:
-        if not self._cells:
+        """Por ponto: (x, y, tom, atrás dos rótulos?). O tom é o de `_tone`, montado por linha e coluna: a altura só
+        depende da linha e a ondulação só da coluna. Ponto a ponto (~4.400 chamadas) custava ~30 ms a cada mudança
+        de tamanho, e arrastar a borda do Hub no Outono ia a ~18 quadros por segundo."""
+        if not self._cells and self._rows and self._cols:
+            c, top = self.cell, STEPS - 1
+            xs = [(col + 0.5) * c for col in range(self._cols)]
+            ridges = [ridge(x) for x in xs]
+            dim = self._dim
+            dim_x = [dim.left() <= x <= dim.right() for x in xs] if not dim.isEmpty() else None
+            out = self._cells
             for row in range(self._rows):
-                y = (row + 0.5) * self.cell
-                for col in range(self._cols):
-                    x = (col + 0.5) * self.cell
-                    self._cells.append((x, y, self._tone(x, y), self._dim.contains(x, y)))
+                y = (row + 0.5) * c
+                pos = self.position(y)
+                lift = min(1.0, pos * 1.6)
+                in_dim_row = dim_x is not None and dim.top() <= y <= dim.bottom()
+                for col, x in enumerate(xs):
+                    tone = round((pos + ridges[col] * lift) * top)
+                    tone = 0 if tone < 0 else top if tone > top else tone
+                    out.append((x, y, tone, in_dim_row and dim_x[col]))
         return self._cells
 
     def dirty_rect(self) -> QRect:
@@ -253,8 +298,9 @@ class DotGrid:
         if dpr != self._dpr:
             self._dpr = dpr
             self._plain = self._full = None
-        w, h = self._size.width(), self._size.height()
-        px = QSize(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        h = self._built_h   # tons e degradê da altura para a qual a grade foi feita
+        w, gh = self._grid_size.width(), self._grid_size.height()
+        px = QSize(max(1, round(w * dpr)), max(1, round(gh * dpr)))
         if self._plain is None:
             pm = QPixmap(px)
             pm.setDevicePixelRatio(dpr)
@@ -263,7 +309,7 @@ class DotGrid:
             for i in range(33):
                 y = i / 32.0
                 grad.setColorAt(y, self._bg[round(self.position(y * h) * (STEPS - 1))])
-            p.fillRect(QRectF(0, 0, w, h), grad)
+            p.fillRect(QRectF(0, 0, w, gh), grad)   # abaixo da altura, a última cor (sobra)
             p.end()
             self._plain = pm
             self._full = None
@@ -369,7 +415,11 @@ class DotField(QWidget):
         self._sidebar = sidebar
         self._stack = stack
         self._theme: HubTheme | None = None
-        self._grid = DotGrid(nav_safe=True)
+        self._grid = DotGrid(nav_safe=True, overscan=OVERSCAN_PX)
+        self._settle = QTimer(self)           # fim do arrasto da borda: tons da altura final
+        self._settle.setSingleShot(True)
+        self._settle.setInterval(SETTLE_MS)
+        self._settle.timeout.connect(self._settle_size)
         self._watched: dict[int, QWidget] = {}   # cartões, palcos e rótulos que o campo pinta
         self._window_handle: QObject | None = None
         self._last = 0.0
@@ -413,6 +463,16 @@ class DotField(QWidget):
         for b in buttons:
             rect = rect.united(QRect(b.mapTo(shell, QPoint(0, 0)), b.size()))
         self._grid.set_dim(QRectF(rect))
+
+    def _settle_size(self):
+        """Os tons mudam só um degrau em alguns pontos (a altura mudou pouco a cada passo): troca direta, sem foto."""
+        if self._grid.refresh():
+            self.update()
+            for w in list(self._watched.values()):
+                try:
+                    w.update()
+                except RuntimeError:   # já destruído (sai da lista no próximo rescan)
+                    pass
 
     def card_color(self, w: QWidget) -> QColor:
         """Cor do cartão na altura do centro de `w`."""
@@ -461,6 +521,8 @@ class DotField(QWidget):
         if obj is self.parentWidget():
             if kind == QEvent.Type.Resize:
                 self._fit()
+                if self._grid.is_stale():
+                    self._settle.start()
             return False
         if id(obj) in self._watched:
             if kind == QEvent.Type.Paint:

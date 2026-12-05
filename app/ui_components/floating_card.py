@@ -21,7 +21,7 @@ from app.core import desktop_layer
 from app.core.anchor_manager import anchor_manager
 from app.core.desktop_pin_guard import DesktopPinGuard
 from app.core.position_glide import glide_widget_to
-from app.core.refresh_rate import refresh_interval_ms
+from app.core.refresh_rate import refresh_hz, refresh_interval_ms
 from app.core.scale_animator import ScaleAnimator
 from app.core import screen_watcher
 from app.core.screen_metrics import get_screen_scale_ratio
@@ -48,6 +48,10 @@ GRIP = 22.0
 SHADOW = 18.0
 MIN_FRAME_MS = 16
 AMBIENT_FRAME_MS = 33
+# Modo ambiente adaptável (`ambient_interval_ms`): o cartão parado só redesenha quando algo andou o bastante para se
+# ver. Nada anda mais que AMBIENT_STEP_PX (px de tela) entre dois quadros; no mais lento, AMBIENT_MAX_MS.
+AMBIENT_STEP_PX = 0.35
+AMBIENT_MAX_MS = 100
 SCREEN_MARGIN = 24
 
 # Onda de pontos ao fixar/soltar da área de trabalho
@@ -165,6 +169,23 @@ def restore_card_position(
             card.move_card_to(x, y)
             return
     place_card_default(card, margin=margin)
+
+
+def ambient_interval_ms(widget: QWidget | None, speed_px_s: float) -> int:
+    """
+    Intervalo do modo ambiente para um movimento de pico `speed_px_s` (px de tela por segundo): o mais longo em que
+    nada anda mais que AMBIENT_STEP_PX entre dois quadros, entre AMBIENT_FRAME_MS e AMBIENT_MAX_MS, num número
+    inteiro de vblanks do monitor (o relógio bate preso a ele, sem alternar 4 e 5 vblanks). `inf` (chuva, neve,
+    raio) = AMBIENT_FRAME_MS. O movimento é função do tempo: menos quadros não mudam onde as coisas estão.
+    """
+    if speed_px_s == math.inf:
+        return AMBIENT_FRAME_MS
+    wanted = AMBIENT_MAX_MS if speed_px_s <= 0.0 else min(AMBIENT_MAX_MS, 1000.0 * AMBIENT_STEP_PX / speed_px_s)
+    if wanted <= AMBIENT_FRAME_MS:
+        return AMBIENT_FRAME_MS
+    period = 1000.0 / refresh_hz(widget)
+    k = max(1, int(wanted / period + 1e-6))   # 100 ms a 60 Hz = 6 vblanks, não 5 por arredondamento
+    return max(AMBIENT_FRAME_MS, int(round(k * period)))
 
 
 class FloatingCard(AnimatedSkinMixin, QWidget):
@@ -490,9 +511,13 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
             or self._card_is_busy(now)
         )
 
+    def _ambient_interval_ms(self) -> int:
+        """Intervalo do modo ambiente (nada em transição). Cartões com movimento lento conhecido sobrescrevem."""
+        return AMBIENT_FRAME_MS
+
     def _set_frame_interval(self):
         busy = self._busy(self.now())
-        interval = max(MIN_FRAME_MS, refresh_interval_ms(self)) if busy else AMBIENT_FRAME_MS
+        interval = max(MIN_FRAME_MS, refresh_interval_ms(self)) if busy else self._ambient_interval_ms()
         if not self._clock.isActive():
             self._clock.start(interval)
         elif self._clock.interval() != interval:

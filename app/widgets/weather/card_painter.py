@@ -17,7 +17,7 @@ from app.widgets.weather import font_skins
 from app.widgets.weather import motion as mo
 from app.widgets.weather.card_state import CardState
 from app.widgets.weather.icons import DROPS_TOP_UNITS, DROPS_WIDTH_UNITS, icon_pixmap
-from app.widgets.weather.sky_painter import CARD_H, CARD_W, paint_sky, paint_sky_particles, paint_sky_soft
+from app.widgets.weather.sky_painter import CARD_H, CARD_W, paint_sky, paint_sky_particles, paint_sky_soft, sky_speed
 
 RADIUS = 27.0
 PAD = 24.0
@@ -967,6 +967,24 @@ def _paint_day_morph(p: QPainter, state: CardState, now: float, fm: QFontMetrics
 
 
 # --- Ícone grande ---
+
+def ambient_speed(state: CardState) -> float:
+    """
+    Pico de velocidade (px do cartão por segundo) do que anda sozinho no cartão "glass" parado: o céu e o ícone
+    grande. `inf` = algo rápido (chuva, neve, raio, gotas do ícone). Base do modo ambiente adaptável do WeatherCard.
+    """
+    if state.message:
+        return sky_speed(cond.UNAVAILABLE_SCENE)   # o ícone de "sem dados" fica parado
+    scene = cond.scene_for(state.sky.current)
+    key = state.icon.current
+    if key == "bolt" or (key in ("rain", "snow") and scene.drops):
+        return math.inf
+    if key == "sun":
+        icon = 2.0 * math.pi * (ICON_SIZE / 2.0) / mo.SPIN_DUR   # ponta dos raios girando
+    else:
+        icon = 2.0 * mo.FLOAT_DISTANCE * mo.peak_slope(mo.EASE_IN_OUT) / mo.FLOAT_DUR   # sobe e desce
+    return max(sky_speed(scene), icon)
+
 
 def _icon_center() -> QPointF:
     return QPointF(CARD_W - PAD - ICON_BOX / 2, HERO_TOP + HERO_LH / 2)

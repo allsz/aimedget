@@ -12,9 +12,10 @@ Um progresso (0 -> 1) controla tudo, então a animação pode ser interrompida n
 posicionados à mão (um layout não anima posição). `inset` alinha a ponta direita à da trilha do seletor.
 """
 
-from PySide6.QtCore import QEasingCurve, QVariantAnimation
+from PySide6.QtCore import QEasingCurve
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QLineEdit, QPushButton, QSizePolicy, QWidget
 
+from app.core.clock_animation import ClockAnimation
 from app.core.widget_animator import animations_enabled
 
 DURATION_MS = 480          # entrada/saída completas; trechos parciais (interrupção) são proporcionais
@@ -49,7 +50,7 @@ class AccentEntryRow(QWidget):
         self._reset_curve = QEasingCurve(QEasingCurve.Type.OutBack)
         self._reset_curve.setOvershoot(RESET_OVERSHOOT)
 
-        self._anim = QVariantAnimation(self)
+        self._anim = ClockAnimation(self)
         self._anim.setDuration(DURATION_MS)
         # O tempo é suavizado nas duas pontas (parte e chega sem tranco); as curvas de cada voz entram por cima em _apply.
         self._anim.setEasingCurve(QEasingCurve.Type.InOutSine)
@@ -69,7 +70,7 @@ class AccentEntryRow(QWidget):
         return self._shown
 
     def is_animating(self) -> bool:
-        return self._anim.state() == QVariantAnimation.State.Running
+        return self._anim.state() == ClockAnimation.State.Running
 
     def when_idle(self, fn):
         """Roda `fn` já, ou quando a animação em curso terminar. Serve para adiar trabalho pesado (reaplicar o

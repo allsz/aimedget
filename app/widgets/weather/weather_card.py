@@ -18,6 +18,7 @@ from app.core.i18n import t
 from app.core.widget_animator import animations_enabled
 from app.hub.theme import resolve_theme
 from app.ui_components.floating_card import (
+    AMBIENT_FRAME_MS,
     APPEAR_MS,
     GRIP,
     HIDE_MS,
@@ -26,10 +27,11 @@ from app.ui_components.floating_card import (
     SCALES,
     SHADOW,
     FloatingCard,
+    ambient_interval_ms,
 )
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
-from app.widgets.weather.card_painter import paint_card, tab_at, tab_rect
+from app.widgets.weather.card_painter import ambient_speed, paint_card, tab_at, tab_rect
 from app.widgets.weather.card_state import CardState
 from app.widgets.weather.sky_painter import CARD_H, CARD_W
 
@@ -69,6 +71,15 @@ class WeatherCard(FloatingCard):
 
     def _card_is_busy(self, now: float) -> bool:
         return self.state.transitions_busy(now)
+
+    def _ambient_interval_ms(self) -> int:
+        """Céu limpo ou nublado anda poucos px por segundo: menos quadros, mesmo movimento (ver ambient_interval_ms).
+        Nothing Dot e Midnight têm desenho próprio e seguem nos 33 ms."""
+        from app.widgets.weather import font_skins
+        if font_skins.is_nothing_skin(self.state.skin_id) or self.state.skin_id == font_skins.MIDNIGHT_SKIN:
+            return AMBIENT_FRAME_MS
+        px = self.card_rect().width() / CARD_W * (self.devicePixelRatioF() or 1.0)
+        return ambient_interval_ms(self, ambient_speed(self.state) * px)
 
     # --- Pintura ---
 

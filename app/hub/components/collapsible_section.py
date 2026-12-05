@@ -17,10 +17,11 @@ Respeita "Efeitos de animação" do Windows (desligado = troca instantânea). Fe
 nada nela recebe foco nem clique.
 """
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
+from app.core.clock_animation import ClockAnimation
 from app.core.widget_animator import animations_enabled
 from app.hub.ui_tokens import CARD_RADIUS
 
@@ -50,7 +51,7 @@ class CollapsibleSection(QWidget):
         content.installEventFilter(self)   # o conteúdo cresceu/encolheu (ex.: temas importados): a seção acompanha
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-        self._anim = QVariantAnimation(self)
+        self._anim = ClockAnimation(self)
         self._anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
         self._anim.valueChanged.connect(self._on_progress)
         self._anim.finished.connect(self._on_finished)
@@ -69,7 +70,7 @@ class CollapsibleSection(QWidget):
         return self._open
 
     def is_animating(self) -> bool:
-        return self._anim.state() == QVariantAnimation.State.Running
+        return self._anim.state() == ClockAnimation.State.Running
 
     # --- Controle ---
 
@@ -99,8 +100,9 @@ class CollapsibleSection(QWidget):
             nat_h = self._natural_height(self._width_for_measure())
             if nat_h > 0:
                 self._progress = self._progress_at(cur_h / nat_h)
-        # Guarda o ponto de partida ANTES de mexer na animação: setStartValue/setEndValue emitem valueChanged, que
-        # atualizava _progress para o valor final e deixava a abertura com 1 ms (a galeria "aparecia" sem animar).
+        # Guarda o ponto de partida ANTES de mexer na animação: no QVariantAnimation, setStartValue/setEndValue emitiam
+        # valueChanged, que atualizava _progress para o valor final e deixava a abertura com 1 ms (a galeria "aparecia"
+        # sem animar). A ClockAnimation não emite ali, mas o bloqueio fica: é barato e segura o mesmo contrato.
         start = self._progress
         end = 1.0 if opened else 0.0
         self._anim.stop()
