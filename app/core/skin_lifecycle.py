@@ -128,15 +128,17 @@ def resolve_group_side(
     anchor_key: str,
     get_group_side: Callable[[], Optional[tuple[str, float]]],
     set_group_side: Callable[[Optional[tuple[str, float]]], None],
+    in_group: Optional[Callable[[], bool]] = None,
 ) -> Optional[tuple[str, float]]:
     """
     Devolve o lado imposto por uma stack ancorada com "Igualar tamanho" (`("w"|"h", px)`), se o widget ainda
     estiver agrupado. Fora de grupo, limpa o registro antigo para devolver autonomia à memória de cada skin.
+    `in_group`: a pergunta "está num grupo?" do próprio widget (padrão: a ancoragem pela chave).
     """
     side = get_group_side()
     if side is None:
         return None
-    if not in_anchor_group(anchor_key):
+    if not (in_group() if in_group is not None else in_anchor_group(anchor_key)):
         set_group_side(None)
         return None
     return side

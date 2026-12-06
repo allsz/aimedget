@@ -593,6 +593,11 @@ class AnchorManager(QObject):
 
     def _step_slide(self, dt: float) -> bool:
         """Um quadro das fileiras fechando/reabrindo. True enquanto há movimento."""
+        if not animations_enabled():
+            # Animações do Windows desligadas no meio do deslize: termina na hora (como o `_step_arrange`). O `_tick`
+            # passava dt = 1 s, e a mola num passo de 0,25 s diverge: os cartões iam a coordenadas astronômicas.
+            self._finish_slide()
+            return False
         sl = self._slide
         kk, cc = sl.get("spring", CLOSE_SPRING)
         sub = dt / ARRANGE_SUBSTEPS

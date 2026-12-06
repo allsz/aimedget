@@ -130,12 +130,24 @@ if _config_manager is not None:
     _anchor_store: dict = {}
     _config_manager.get_anchor = lambda key, default=None: _anchor_store.get(key, default)
     _config_manager.set_anchor = lambda key, value: _anchor_store.__setitem__(key, value)
-    # O formato livre do Music (canto do widget) também: os testes partem sempre do 16:9
+    # O formato livre do Music (canto do widget) também: os testes partem sempre do 16:9 (o lado do grupo, abaixo)
     _music_shape_store: dict = {}
     _config_manager.get_music_card_shape = lambda key="card_shape": _music_shape_store.get(key)
     _config_manager.set_music_card_shape = lambda shape, key="card_shape": _music_shape_store.__setitem__(key, shape)
-    _config_manager.get_music_group_side = lambda: _music_shape_store.get("group_side")
-    _config_manager.set_music_group_side = lambda side: _music_shape_store.__setitem__("group_side", side)
+    # O lado imposto pelo "Igualar tamanho" de um grupo, de TODOS os widgets, no nível genérico (os atalhos do Music
+    # e do Timer passam por aqui): o Music gravava direto no genérico, por fora do substituto do atalho, e a suíte
+    # deixava ("h", 200) no settings.json do usuário (a altura do Music presa a 200 px num grupo).
+    _group_side_store: dict = {}
+
+    def _get_group_side(section):
+        val = _group_side_store.get(section)
+        return (str(val[0]), float(val[1])) if val else None
+
+    def _set_group_side(section, side):
+        _group_side_store[section] = None if side is None else (str(side[0]), round(float(side[1]), 1))
+
+    _config_manager.get_widget_group_side = _get_group_side
+    _config_manager.set_widget_group_side = _set_group_side
 
 # O Battery Widget nunca lê periféricos reais nos testes (HID/XInput da máquina): a leitura devolve lista vazia, e
 # os testes que precisam de dispositivos montam a lista à mão.

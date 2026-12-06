@@ -879,7 +879,7 @@ class BaseMusicSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidg
 
     def set_group_side(self, side: tuple[str, float] | None):
         """Contrato polimórfico da ancoragem: grava/limpa o lado imposto pelo grupo sem alterar a memória da skin."""
-        config_manager.set_widget_group_side("music_widget", side)
+        config_manager.set_music_group_side(side)
 
     def wanted_shape(self) -> tuple[float, float]:
         """
@@ -890,8 +890,9 @@ class BaseMusicSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidg
         w, h = self.remembered_shape()
         side = resolve_group_side(
             self.ANCHOR_KEY,
-            lambda: config_manager.get_widget_group_side("music_widget"),
+            config_manager.get_music_group_side,
             self.set_group_side,
+            in_group=self._in_anchor_group,
         )
         if side is None:
             return w, h

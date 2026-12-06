@@ -172,6 +172,8 @@ class AnchorOverflowGlideTests(unittest.TestCase):
                 return False
 
         mgr = AnchorManager()
+        # O relógio do gerenciador não sobrevive ao teste (o deslize seguia nos laços de eventos dos testes seguintes)
+        self.addCleanup(mgr._clock.stop)
         weather = FakeCard("weather", 300, 260)
         battery = FakeCard("battery", 300, 260)
         weather.move(1596, 100)   # 24px da borda direita (1920)
@@ -187,8 +189,13 @@ class AnchorOverflowGlideTests(unittest.TestCase):
         mgr._groups["battery"] = g
 
         bounds = (0.0, 0.0, 1920.0, 1040.0)
+        # Relógio de passo fixo: `_wake` anda um quadro na hora, do tamanho do tempo real desde o anterior. Com o
+        # relógio de verdade, num PC rápido os passos abaixo caíam a < 0,25 ms um do outro, a mola nem saía do lugar e
+        # o deslize do passo 4 já nascia "assentado" (terminava na hora). Cada leitura do relógio = um quadro de 16 ms.
+        ticks = iter(range(1, 10_000))
         with mock.patch.object(AnchorManager, "_reachable_bounds", return_value=bounds), \
-             mock.patch("app.core.anchor_manager.animations_enabled", return_value=True):
+             mock.patch("app.core.anchor_manager.animations_enabled", return_value=True), \
+             mock.patch("app.core.anchor_manager.time.perf_counter", lambda: next(ticks) * 0.016):
             # 1. Battery cresce para 420px com D-pad = Esquerda -> Clima fica 100% parado, Battery desliza via _slide
             battery.setFixedSize(420, 260)
             mgr.member_auto_resized(battery, 300.0, 260.0, (-1.0, 0.0), allow_overflow=False)
@@ -215,4 +222,16 @@ class AnchorOverflowGlideTests(unittest.TestCase):
             mgr.member_auto_resized(battery, 300.0, 260.0, (-1.0, 0.0), allow_overflow=False)
             self.assertAlmostEqual(mgr._slide["goal"]["weather"][0], 1488.0, places=1)
             self.assertAlmostEqual(mgr._slide["goal"]["battery"][0], 1488.0, places=1)
+
+        # 5. As animações do Windows desligam no meio do deslize: o próximo quadro termina na hora, no destino (antes
+        # o `_tick` dava um passo de 1 s na mola, que divergia e levava os cartões a coordenadas astronômicas)
+        goal = dict(mgr._slide["goal"])
+        with mock.patch("app.core.anchor_manager.animations_enabled", return_value=False):
+            for _ in range(5):
+                mgr._tick()
+        self.assertIsNone(mgr._slide)
+        for key, card in (("weather", weather), ("battery", battery)):
+            r = card_rect(card)
+            self.assertAlmostEqual(r.l, goal[key][0], delta=1.0)
+            self.assertAlmostEqual(r.t, goal[key][1], delta=1.0)
 

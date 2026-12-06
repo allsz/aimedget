@@ -282,7 +282,7 @@ class TimerMarginTests(_Isolated):
         self.assertEqual(skin.square_side(), 200)
         self.assertEqual(skin.width(), 200 + 2 * skin.art_margin)
 
-    def test_resizing_keeps_the_corner_and_saves_the_square(self):
+    def test_resizing_keeps_the_corner_and_commits_the_square(self):
         self.install(timer_theme.loader, "p", PEEK)
         timer_theme.loader.reset()
         skin = self.make()
@@ -297,8 +297,11 @@ class TimerMarginTests(_Isolated):
         self.assertEqual(skin.square_side(), 164 + 40)
         self.assertEqual(skin.square_origin(), origin)
         self.assertEqual(skin.width(), skin.square_side() + 2 * skin.art_margin)
+        committed = []
+        skin.size_committed.connect(committed.append)
         self.click(skin, grip + QPointF(40, 40), QEvent.Type.MouseButtonRelease)
-        self.assertEqual(config_manager.get_timer_saved_size(), (204, 204))
+        # A skin entrega o lado escolhido; quem grava (por skin) é o controlador (test_size_slider)
+        self.assertEqual(committed, [204])
 
     def test_buttons_still_hit_inside_the_card(self):
         self.install(timer_theme.loader, "p", PEEK)
