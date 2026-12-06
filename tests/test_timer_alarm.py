@@ -58,8 +58,7 @@ class AlarmRulesTests(unittest.TestCase):
 
     def test_labels(self):
         self.assertEqual(mode_label(TimerState(mode="alarm", alarm_time=7 * H + 30 * M)), "ALARME")
-        self.assertEqual(mode_label(TimerState(mode="alarm", alarm_time=7 * H + 30 * M, is_running=True)),
-                         "ALARME · 07:30")
+        self.assertEqual(mode_label(TimerState(mode="alarm", alarm_time=7 * H + 30 * M, is_running=True)), "07:30")
         self.assertEqual(mode_label(TimerState(mode="alarm", alarm_finished=True)), "CONCLUÍDO")
         self.assertEqual(mode_label(TimerState(mode="timer", current_seconds=0, target_duration=60)), "CONCLUÍDO")
         self.assertEqual(mode_label(TimerState(mode="stopwatch")), "CRONÔMETRO")
@@ -68,13 +67,12 @@ class AlarmRulesTests(unittest.TestCase):
         i18n._current_lang = "en"
         self.assertEqual(mode_label(TimerState(mode="timer")), "TIMER")
         self.assertEqual(mode_label(TimerState(mode="stopwatch")), "STOPWATCH")
-        self.assertEqual(mode_label(TimerState(mode="alarm", alarm_time=7 * H + 30 * M, is_running=True)),
-                         "ALARM · 07:30")
+        self.assertEqual(mode_label(TimerState(mode="alarm", alarm_time=7 * H + 30 * M, is_running=True)), "07:30")
         self.assertEqual(mode_label(TimerState(mode="alarm", alarm_finished=True)), "DONE")
 
     def test_timer_keys_exist_in_both_languages(self):
         keys = [k for k in TRANSLATIONS["pt"] if k.startswith(("timer_menu_", "timer_mode_", "timer_label_"))]
-        self.assertGreaterEqual(len(keys), 12)
+        self.assertGreaterEqual(len(keys), 11)
         for k in keys:
             self.assertIn(k, TRANSLATIONS["en"], k)
 
@@ -143,7 +141,7 @@ class AlarmControllerTests(unittest.TestCase):
         self.assertAlmostEqual(self.c.current_seconds, 10 * M, delta=1)   # faltam 10 min
         self.tick(5 * M)
         self.assertAlmostEqual(self.c.current_seconds, 5 * M, delta=1)
-        self.assertEqual(mode_label(self._state()), "ALARME · 14:30")
+        self.assertEqual(mode_label(self._state()), "14:30")   # armado: só o destino
         self.tick(5 * M + 1)
         self.assertFalse(self.c.is_running)
         self.assertTrue(self.c.alarm_finished)

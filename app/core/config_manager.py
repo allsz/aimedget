@@ -180,12 +180,24 @@ class ConfigManager:
         music_cfg[key] = None if shape is None else [round(float(shape[0]), 1), round(float(shape[1]), 1)]
         self._save()
 
-    def get_music_group_side(self) -> Optional[Tuple[str, float]]:
+    # --- APIs genéricas de skins / tamanho / grupo por widget (reuso entre Music, Timer e futuros widgets) ---
+
+    def get_widget_active_skin(self, section: str, default: str) -> str:
+        return str(self._data.get(section, {}).get("active_skin", default))
+
+    def set_widget_active_skin(self, section: str, skin_name: str):
+        cfg = self._data.setdefault(section, {})
+        if cfg.get("active_skin") == str(skin_name):
+            return   # evita reescrever o arquivo inteiro se nada mudou
+        cfg["active_skin"] = str(skin_name)
+        self._save()
+
+    def get_widget_group_side(self, section: str) -> Optional[Tuple[str, float]]:
         """
-        O lado que o "Igualar tamanho" da ancoragem deu ao Music: ("w" | "h", px de tela). Vale para qualquer skin
-        enquanto o Music está num grupo, sem mexer no tamanho lembrado de cada uma.
+        Lado imposto por uma stack ancorada com "Igualar tamanho": ("w" | "h", px de tela do cartão).
+        Vale enquanto o widget está num grupo, sem alterar o tamanho lembrado de cada skin.
         """
-        val = self._data.get("music_widget", {}).get("group_side")
+        val = self._data.get(section, {}).get("group_side")
         if isinstance(val, (list, tuple)) and len(val) >= 2 and val[0] in ("w", "h"):
             try:
                 return str(val[0]), float(val[1])
@@ -193,25 +205,60 @@ class ConfigManager:
                 return None
         return None
 
-    def set_music_group_side(self, side: Optional[Tuple[str, float]]):
-        music_cfg = self._data.setdefault("music_widget", {})
-        music_cfg["group_side"] = None if side is None else [str(side[0]), round(float(side[1]), 1)]
+    def set_widget_group_side(self, section: str, side: Optional[Tuple[str, float]]):
+        cfg = self._data.setdefault(section, {})
+        new_val = None if side is None else [str(side[0]), round(float(side[1]), 1)]
+        if cfg.get("group_side") == new_val:
+            return
+        cfg["group_side"] = new_val
         self._save()
+
+    def get_widget_skin_size(self, section: str, skin_id: str, default_skin: str = "windows") -> Optional[Tuple[int, int]]:
+        """Tamanho salvo individualmente para `skin_id` em `section["skin_sizes"]` (com fallback legado único)."""
+        cfg = self._data.get(section, {})
+        skin_sizes = cfg.get("skin_sizes")
+        if isinstance(skin_sizes, dict):
+            val = skin_sizes.get(str(skin_id))
+            if isinstance(val, (list, tuple)) and len(val) >= 2:
+                try:
+                    return (int(val[0]), int(val[1]))
+                except (ValueError, TypeError):
+                    pass
+        if not skin_sizes and str(skin_id) == str(cfg.get("active_skin", default_skin)):
+            legacy = cfg.get("size")
+            if isinstance(legacy, (list, tuple)) and len(legacy) >= 2:
+                try:
+                    return (int(legacy[0]), int(legacy[1]))
+                except (ValueError, TypeError):
+                    pass
+        return None
+
+    def save_widget_skin_size(self, section: str, w: int, h: int, skin_id: Optional[str] = None):
+        cfg = self._data.setdefault(section, {})
+        pair = [int(w), int(h)]
+        cfg["size"] = pair
+        if skin_id is not None:
+            skin_sizes = cfg.setdefault("skin_sizes", {})
+            if not isinstance(skin_sizes, dict):
+                skin_sizes = cfg["skin_sizes"] = {}
+            skin_sizes[str(skin_id)] = list(pair)
+        self._save()
+
+    def get_music_group_side(self) -> Optional[Tuple[str, float]]:
+        return self.get_widget_group_side("music_widget")
+
+    def set_music_group_side(self, side: Optional[Tuple[str, float]]):
+        self.set_widget_group_side("music_widget", side)
 
     def is_music_scale_auto(self) -> bool:
         """Indica se a escala do Music Widget está no modo de detecção automática."""
         return self.get_music_scale() is None
 
     def get_active_skin(self, default: str = "vinyl") -> str:
-        music_cfg = self._data.get("music_widget", {})
-        return str(music_cfg.get("active_skin", default))
+        return self.get_widget_active_skin("music_widget", default)
 
     def set_active_skin(self, skin_name: str):
-        music_cfg = self._data.setdefault("music_widget", {})
-        if music_cfg.get("active_skin") == str(skin_name):
-            return   # a partida re-grava a skin atual: não reescreve o arquivo inteiro à toa
-        music_cfg["active_skin"] = str(skin_name)
-        self._save()
+        self.set_widget_active_skin("music_widget", skin_name)
 
     def get_active_widget_skins(self) -> list[str]:
         """
@@ -397,9 +444,12 @@ class ConfigManager:
         timer_cfg["position"] = [int(x), int(y)]
         self._save()
 
-    def get_timer_saved_size(self, screen=None) -> Tuple[int, int]:
-        timer_cfg = self._data.get("timer_widget", {})
-        size = timer_cfg.get("size")
+    def get_timer_saved_size(self, screen=None, skin_id: Optional[str] = None) -> Tuple[int, int]:
+        if skin_id is not None:
+            saved = self.get_widget_skin_size("timer_widget", skin_id, default_skin="windows")
+            return saved if saved is not None else get_auto_timer_size(screen=screen)
+
+        size = self._data.get("timer_widget", {}).get("size")
         if isinstance(size, (list, tuple)) and len(size) >= 2:
             try:
                 return (int(size[0]), int(size[1]))
@@ -407,10 +457,14 @@ class ConfigManager:
                 pass
         return get_auto_timer_size(screen=screen)
 
-    def save_timer_size(self, w: int, h: int):
-        timer_cfg = self._data.setdefault("timer_widget", {})
-        timer_cfg["size"] = [int(w), int(h)]
-        self._save()
+    def save_timer_size(self, w: int, h: int, skin_id: Optional[str] = None):
+        self.save_widget_skin_size("timer_widget", w, h, skin_id=skin_id)
+
+    def get_timer_group_side(self) -> Optional[Tuple[str, float]]:
+        return self.get_widget_group_side("timer_widget")
+
+    def set_timer_group_side(self, side: Optional[Tuple[str, float]]):
+        self.set_widget_group_side("timer_widget", side)
 
     def is_timer_size_auto(self) -> bool:
         return bool(self._data.get("timer_widget", {}).get("size_auto", False))
@@ -462,15 +516,10 @@ class ConfigManager:
         self._save()
 
     def get_timer_active_skin(self, default: str = "windows") -> str:
-        timer_cfg = self._data.get("timer_widget", {})
-        return str(timer_cfg.get("active_skin", default))
+        return self.get_widget_active_skin("timer_widget", default)
 
     def set_timer_active_skin(self, skin_name: str):
-        timer_cfg = self._data.setdefault("timer_widget", {})
-        if timer_cfg.get("active_skin") == str(skin_name):
-            return
-        timer_cfg["active_skin"] = str(skin_name)
-        self._save()
+        self.set_widget_active_skin("timer_widget", skin_name)
 
     def is_timer_alarm_sound_enabled(self) -> bool:
         timer_cfg = self._data.get("timer_widget", {})

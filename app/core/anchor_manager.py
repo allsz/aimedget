@@ -117,21 +117,38 @@ NO_OVERHANG = (0.0, 0.0, 0.0, 0.0)
 
 def visual_overhang(w) -> tuple:
     """
-    Quanto as figurinhas do tema passam do cartão, em px de tela: (esquerda, cima, direita, baixo), nunca negativo.
-    É o mesmo contorno que o brilho de ancorado segue (`visual_bounds`, os pixels opacos de cada figurinha).
-    Sem figurinhas (ou sem o contrato `anchor_sticker_info`), zeros: o cartão é tudo o que se vê.
+    Quanto a arte/figurinhas de `w` passam do cartão, em px de tela: (esquerda, cima, direita, baixo), nunca negativo.
+    Une figurinhas do tema (`anchor_sticker_info`) e contorno próprio da skin (`anchor_card_path`, como as pontas
+    do losango da skin Shinra) para que o EdgeFit e o `keep_on_screen` nunca deixem nenhuma parte visível fora da tela.
     """
+    card = _local_card(w)
+    ov_l = ov_t = ov_r = ov_b = 0.0
+
     fn = getattr(w, "anchor_sticker_info", None)
     info = fn() if fn is not None else None
-    if not info or not info[0]:
-        return NO_OVERHANG
-    from app.core.theme_art import visual_bounds
+    if info and info[0]:
+        from app.core.theme_art import visual_bounds
 
-    stickers, lw, lh = info
-    card = _local_card(w)
-    box = visual_bounds(stickers, card, lw, lh)
-    return (max(0.0, card.left() - box.left()), max(0.0, card.top() - box.top()),
-            max(0.0, box.right() - card.right()), max(0.0, box.bottom() - card.bottom()))
+        stickers, lw, lh = info
+        box = visual_bounds(stickers, card, lw, lh)
+        ov_l = max(ov_l, card.left() - box.left())
+        ov_t = max(ov_t, card.top() - box.top())
+        ov_r = max(ov_r, box.right() - card.right())
+        ov_b = max(ov_b, box.bottom() - card.bottom())
+
+    path_fn = getattr(w, "anchor_card_path", None)
+    if path_fn is not None:
+        path = path_fn()
+        if path is not None and not path.isEmpty():
+            box = path.boundingRect()
+            ov_l = max(ov_l, card.left() - box.left())
+            ov_t = max(ov_t, card.top() - box.top())
+            ov_r = max(ov_r, box.right() - card.right())
+            ov_b = max(ov_b, box.bottom() - card.bottom())
+
+    if ov_l == 0.0 and ov_t == 0.0 and ov_r == 0.0 and ov_b == 0.0:
+        return NO_OVERHANG
+    return (ov_l, ov_t, ov_r, ov_b)
 
 
 def visual_rect(w) -> Rect:
@@ -339,6 +356,7 @@ class AnchorManager(QObject):
         self._absent: set = set()              # escondidos pelo usuário: no grupo, mas sem ocupar espaço
         self._slide: Optional[dict] = None     # fileiras fechando/reabrindo: {group, st: {key: [x, y, vx, vy]}, goal}
         self._overflow_rest: Dict[int, Dict[str, tuple]] = {}   # posições de repouso antes de auto-overflow (para voltar)
+        self._live_resize: Dict[int, dict] = {}                # sessão de resize ao vivo (slider do Hub): monitor travado + repouso elástico
         self._scale_root: Dict[int, str] = {}                  # âncora fixa durante ajuste conjunto pós-arraste entre DPIs
         self._clock = FrameTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
@@ -435,6 +453,7 @@ class AnchorManager(QObject):
         r = card_rect(w)
         self._sizes[key] = (r.w, r.h)
         g = self.group_of(key)
+        self._live_resize.pop(id(g), None)
         if len(g.keys()) > 1 and not (self._drag and key in self._drag.start):
             others = [k for k in g.keys() if k != key and self._present(k) and self._visible(k)]
             if not others:
@@ -635,6 +654,108 @@ class AnchorManager(QObject):
                 self._size_busy(mw) for mk in g.keys() if (mw := self.window(mk)) is not None
             ):
                 self._scale_root.pop(id(g), None)
+
+        # Parede de borda ao vivo (slider do Hub / animação de escala): impede que o widget ou grupo
+        # atravesse a borda do monitor para o limbo ou para outro monitor durante o redimensionamento.
+        resizing_corner = bool(getattr(w, "is_resizing_now", lambda: False)())
+        carry_live = bool(getattr(w, "_carry_live", False))
+        if (
+            not resizing_corner
+            and not carry_live
+            and self._visible(key)
+            and self._drag is None
+            and not (self._slide is not None and self._slide.get("edge_fit"))
+        ):
+            self._clamp_live_resize(key, g)
+
+    def _clamp_live_resize(self, key: str, g: Group) -> None:
+        """
+        Mantém o widget (ou grupo ancorado inteiro) dentro do monitor original em tempo real enquanto cresce:
+        - Trava `area` no monitor de origem no início da sessão (evita pular para monitor vizinho).
+        - Guarda `rest_ref` (posição antes de encostar na borda) para retorno elástico ao diminuir antes de soltar.
+        - Aplica deslocamento síncrono via `move_cards` (sem mola atrasada; o slider já é o movimento).
+        """
+        members = [k for k in g.keys() if self._present(k) and self._visible(k)]
+        screens = self._screen_areas()
+        if key not in members or not screens:
+            return
+        avail = [a for _s, a in screens]
+        gid = id(g)
+        sess = self._live_resize.get(gid)
+        if sess is None or sess["key"] != key or sess["area"] not in avail:
+            ref_w = self.window(key)
+            if ref_w is None:
+                return
+            area = self.screen_area_of(ref_w)
+            if area is None:
+                return
+            ref_r = card_rect(ref_w)
+            margin = edge_fit.edge_margin(self._inherited_gap(g, g))
+            safe = edge_fit.inset(area, margin)
+            # Se o widget já começou mais perto da borda do que `margin` (mas dentro de `area`), usa a posição
+            # inicial como parede para empurrar suavemente pixel a pixel sem dar um salto súbito no 1º quadro.
+            start_vis = geo.union(visual_rect(self.window(k)) for k in members)
+            wall = Rect(
+                min(safe.l, max(area.l, start_vis.l)) if start_vis.l >= area.l else safe.l,
+                min(safe.t, max(area.t, start_vis.t)) if start_vis.t >= area.t else safe.t,
+                max(safe.r, min(area.r, start_vis.r)) if start_vis.r <= area.r else safe.r,
+                max(safe.b, min(area.b, start_vis.b)) if start_vis.b <= area.b else safe.b,
+            )
+            sess = self._live_resize[gid] = {
+                "key": key,
+                "area": area,
+                "wall": wall,
+                "rest_ref": (ref_r.l, ref_r.t),
+                "shifted": False,
+            }
+
+        wall = sess["wall"]
+        ref_r = card_rect(self.window(key))
+        if len(members) == 1:
+            ideal = {key: Rect.of(sess["rest_ref"][0], sess["rest_ref"][1], ref_r.w, ref_r.h)}
+        else:
+            sizes = self._sizes_of(g)
+            if sizes is None:
+                return
+            pos = geo.layout(g.tree, sizes, key, sess["rest_ref"], self._absent_in(g))
+            ideal = {k: Rect.of(pos[k][0], pos[k][1], *sizes[k]) for k in members if k in pos}
+            if not ideal:
+                return
+
+        vis_box = geo.union(edge_fit.grow(r, visual_overhang(self.window(k))) for k, r in ideal.items())
+        if edge_fit.inside(vis_box, wall):
+            dx, dy = 0.0, 0.0
+        else:
+            dx, dy = edge_fit.clamp_shift(vis_box, wall)
+            sess["shifted"] = True
+
+        # Só move se já deslocou antes (retorno elástico) ou se bateu na parede agora
+        if not sess["shifted"]:
+            return
+        moves = []
+        for k, r in ideal.items():
+            mw = self.window(k)
+            if mw is None:
+                continue
+            cur = card_rect(mw)
+            gx, gy = r.l + dx, r.t + dy
+            if abs(cur.l - gx) >= 0.5 or abs(cur.t - gy) >= 0.5:
+                moves.append((mw, gx, gy))
+        if moves:
+            move_cards(moves)
+
+    def end_live_resize(self, w, persist: bool = True) -> None:
+        """Encerra a sessão de resize ao vivo (ao soltar o slider ou iniciar arraste) e grava a posição final."""
+        key = self._key(w)
+        if key is None:
+            return
+        g = self.group_of(key)
+        sess = self._live_resize.pop(id(g), None)
+        if persist and sess is not None and sess.get("shifted"):
+            for k in g.keys():
+                mw = self.window(k)
+                if mw is not None and self._present(k) and self._visible(k):
+                    _persist(mw)
 
     @staticmethod
     def _reachable_bounds(box: Rect, allow_overflow: bool) -> Optional[tuple[float, float, float, float]]:
@@ -979,53 +1100,15 @@ class AnchorManager(QObject):
     def match_widget_size(w, target_w: Optional[float] = None, target_h: Optional[float] = None,
                           animate: bool = False) -> None:
         """
-        Ajusta a escala/lado de `w` para igualar a largura ou altura alvo, respeitando os limites do widget. Com
-        `animate` o tamanho vai com a mola de escala do widget (sem animações do Windows, na hora).
+        Ajusta o tamanho de `w` de forma polimórfica via contrato `match_card_size(target_w, target_h, animate)`,
+        implementado em `FloatingCard`, `BaseMusicSkin`, `BaseTimerSkin` e qualquer widget futuro.
         """
         if target_w is None and target_h is None:
             return
         animate = animate and animations_enabled() and w.isVisible()
-        if hasattr(w, "match_card_size"):
-            # Cartão de tamanho livre (Bateria): muda só a largura OU a altura, sem escala
-            w.match_card_size(target_w, target_h, animate=animate)
-            return
-        if hasattr(w, "set_square_side") and hasattr(w, "MIN_WIDTH") and hasattr(w, "MAX_WIDTH"):
-            target = target_w if target_w is not None else target_h
-            side = max(int(w.MIN_WIDTH), min(int(w.MAX_WIDTH), int(round(target))))
-            config_manager.save_timer_size(side, side)
-            config_manager.set_timer_size_auto(False)   # tamanho escolhido: o automático não desfaz o alinhamento
-            if animate and abs(w.square_side() - side) >= 1:
-                from app.core.scale_animator import ScaleAnimator
-                anim = getattr(w, "_align_side_anim", None)
-                if anim is None:
-                    anim = w._align_side_anim = ScaleAnimator(w, lambda v, w=w: w.set_square_side(int(round(v))),
-                                                              tolerance=0.5)
-                anim.start(float(w.square_side()), float(side))
-            else:
-                w.set_square_side(side)
-            return
-        if hasattr(w, "_card_w") and hasattr(w, "_card_h") and hasattr(w, "set_scale"):
-            base = float(w._card_w) if target_w is not None else float(w._card_h)
-            target = float(target_w if target_w is not None else target_h)
-            if base > 0:
-                scale = target / base
-                if animate and hasattr(w, "animate_scale_to"):
-                    w.animate_scale_to(scale)
-                else:
-                    w.set_scale(scale)
-                    scale = w._scale
-                sig = getattr(w, "scale_changed", None)
-                if sig is not None:
-                    sig.emit(scale)      # o controller grava o tamanho (e segue animando até ele)
-            return
-        if hasattr(w, "canvas_w") and hasattr(w, "canvas_h") and hasattr(w, "set_scale"):
-            base = float(w.canvas_w) if target_w is not None else float(w.canvas_h)
-            target = float(target_w if target_w is not None else target_h)
-            if base > 0:
-                if animate and hasattr(w, "animate_scale_to"):
-                    w.animate_scale_to(target / base, save_preference=True)
-                else:
-                    w.set_scale(target / base, save_preference=True)
+        fn = getattr(w, "match_card_size", None)
+        if fn is not None:
+            fn(target_w, target_h, animate=animate)
 
     @staticmethod
     def _size_busy(w) -> bool:
@@ -1098,6 +1181,7 @@ class AnchorManager(QObject):
         self._finish_arrange()      # um alinhamento anterior ainda deslizando termina no lugar dele
         self._finish_slide()
         self._overflow_rest.clear()
+        self._live_resize.clear()
         ref_rect = card_rect(ref_widget)
         animate = save and animations_enabled() and ref_widget.isVisible()
 
@@ -1129,6 +1213,11 @@ class AnchorManager(QObject):
             # até o lugar calculado a cada quadro com os tamanhos daquele quadro.
             self._begin_arrange(new_group, ref_key, root_goal, ref_widget, save)
         if match_size:
+            side_tag = "w" if axis == "y" else "h"
+            ref_px = float(ref_rect.w if axis == "y" else ref_rect.h)
+            set_side = getattr(ref_widget, "set_group_side", None)
+            if set_side is not None:
+                set_side((side_tag, ref_px))
             for k in keys[1:]:
                 w = self.window(k)
                 if w is None or not self._present(k):
@@ -1137,6 +1226,12 @@ class AnchorManager(QObject):
                     self.match_widget_size(w, target_w=ref_rect.w, animate=animate)
                 else:
                     self.match_widget_size(w, target_h=ref_rect.h, animate=animate)
+        else:
+            for k in keys:
+                w = self.window(k)
+                set_side = getattr(w, "set_group_side", None) if w is not None else None
+                if set_side is not None:
+                    set_side(None)
         if animate:
             self._wake()
             return
@@ -1495,6 +1590,7 @@ class AnchorManager(QObject):
             return          # monitores trocando: as coordenadas do Qt estão velhas (ver screen_watcher.py)
         d = self._drag
         if d is None or d.key != key:
+            self._live_resize.pop(id(self.group_of(key)), None)
             d = self._begin(key)
         if d.cursor_phys is not None:
             from app.core import desktop_layer

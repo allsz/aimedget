@@ -363,9 +363,12 @@ class FocusRingTimerSkin(BaseTimerSkin):
             self._alarm_clock.stop()
         self.update()
 
-    def get_card_rect(self) -> QRectF:
-        p = self.SHADOW_PAD
-        return QRectF(p, p, self.width() - 2 * p, self.height() - 2 * p)
+    def _wanted_art_margin(self, side: int) -> int:
+        """Focus Ring não usa figurinhas de tema: só a folga padrão do brilho de ancoragem."""
+        return 0
+
+    def anchor_sticker_info(self):
+        return None
 
     def get_close_btn_rect(self) -> QRectF:
         card = self.get_card_rect()
@@ -442,7 +445,7 @@ class FocusRingTimerSkin(BaseTimerSkin):
         progress = (self.current_seconds / self._session_total) if self._session_total > 0 else 0.0
         paint_focus_ring_timer(
             p,
-            QRectF(0.0, 0.0, float(self.width()), float(self.height())),
+            self.square_rect(),
             state,
             self.theme,
             morph=self._morph_blend.value,
@@ -506,7 +509,9 @@ class FocusRingTimerSkin(BaseTimerSkin):
             self._drag_window_to(event.globalPosition().toPoint() - self._drag_start_pos)
             return
 
-        pos = event.position()
+        self._on_hover_point(event.position())
+
+    def _on_hover_point(self, pos: QPointF):
         card = self.get_card_rect()
         m = self._morph_blend.value
         _ring, center_rect, minus_rect, start_rect, plus_rect, reset_rect = _focus_layout(card, m)
@@ -536,6 +541,10 @@ class FocusRingTimerSkin(BaseTimerSkin):
 
         if (self._close_hovered, self._resize_hovered, self._center_hovered, self._hovered_btn) != prev:
             self.update()
+
+    def leaveEvent(self, event):
+        self._center_hovered = False
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:

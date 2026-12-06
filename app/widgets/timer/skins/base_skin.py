@@ -17,9 +17,10 @@ from app.hub.components.tab_pill import Blend
 from app.hub.theme import HubTheme, resolve_theme
 from app.ui_components.fluent_menu import get_fluent_menu_stylesheet
 from app.ui_components.menu_action_bar import ActionBarItem, attach_action_bar
-from app.ui_components.resize_grip import GripInk
+from app.ui_components.resize_grip import GripInk, ResizeCursorMixin
 from app.widgets.timer import theme as timer_theme
-from app.widgets.timer.mode_motion import ModeChange
+from app.widgets.timer.alarm_rules import format_clock
+from app.widgets.timer.mode_motion import ArmFlight, ModeChange
 from app.widgets.timer.time_layout import MORPH_SPRING, morph_target
 from app.core.frame_clock import FrameTimer
 
@@ -95,7 +96,7 @@ class FluentTimerMenu(QMenu):
         p.end()
 
 
-class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
+class BaseTimerSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidget):
     """
     Classe base para skins do Timer Widget:
     - Janela frameless flutuante com fundo translúcido e Always-On-Top
@@ -177,6 +178,9 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._mode_change = ModeChange()
         self._shown = (self.mode, self.current_seconds, self._morph_target)
         self._shown_label: Optional[str] = None
+        self._shown_running = self.is_running
+        # Armar/desarmar o Alarme: o horário voa entre os números e o lugar do nome (mode_motion.ArmFlight)
+        self._arm_flight = ArmFlight()
         self._mode_clock = FrameTimer(self)
         self._mode_clock.setInterval(16)
         self._mode_clock.timeout.connect(self._step_mode_change)
@@ -209,6 +213,11 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         """Lado do quadrado (cartão + folga da sombra), sem a margem de arte. É o que o usuário redimensiona e salva."""
         return self.width() - 2 * self.art_margin
 
+    def square_rect(self) -> QRectF:
+        """Retângulo do quadrado (cartão + folga da sombra) em coordenadas da janela, descontando `art_margin`."""
+        m = float(self.art_margin)
+        return QRectF(m, m, self.width() - 2.0 * m, self.height() - 2.0 * m)
+
     def square_origin(self) -> QPoint:
         """Canto superior esquerdo do quadrado na tela, sem o deslocamento da animação de surgir/sumir: as posições
         salvas falam dele, não da janela."""
@@ -216,6 +225,49 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
 
     def move_square_to(self, x: int, y: int):
         self.move(x - self.art_margin, y - self.art_margin)
+
+    def get_card_rect(self) -> QRectF:
+        """Retângulo da superfície visível do cartão em coordenadas da janela (subclasses podem sobrescrever)."""
+        p = float(getattr(self, "SHADOW_PAD", self.ART_FREE_PAD)) + self.art_margin
+        return QRectF(p, p, self.width() - 2.0 * p, self.height() - 2.0 * p)
+
+    def card_rect(self) -> QRectF:
+        """Contrato polimórfico comum a todas as janelas de widget."""
+        return self.get_card_rect()
+
+    def card_origin(self) -> QPoint:
+        """Canto superior esquerdo do cartão visível na tela (mesmo vocabulário de FloatingCard e BaseMusicSkin)."""
+        tl = self.card_rect().topLeft()
+        return self.rest_pos() + QPoint(int(round(tl.x())), int(round(tl.y())))
+
+    def move_card_to(self, x: int, y: int):
+        """Posiciona o cartão visível em `(x, y)` na tela, independentemente de `art_margin` ou `SHADOW_PAD`."""
+        tl = self.card_rect().topLeft()
+        self.move(x - int(round(tl.x())), y - int(round(tl.y())))
+
+    def set_group_side(self, side: Optional[tuple[str, float]]):
+        """Contrato polimórfico da ancoragem: grava/limpa o lado imposto pelo grupo sem alterar a memória da skin."""
+        config_manager.set_widget_group_side("timer_widget", side)
+
+    def match_card_size(self, target_w: Optional[float] = None, target_h: Optional[float] = None,
+                        animate: bool = False):
+        """Contrato polimórfico da ancoragem: iguala o lado do quadrado à dimensão do grupo sem apagar a skin."""
+        if target_w is None and target_h is None:
+            return
+        target = float(target_w if target_w is not None else target_h)
+        pad = float(getattr(self, "SHADOW_PAD", self.ART_FREE_PAD))
+        side = max(int(self.MIN_WIDTH), min(int(self.MAX_WIDTH), int(round(target + 2.0 * pad))))
+        self.set_group_side(("w" if target_w is not None else "h", target))
+        if animate and abs(self.square_side() - side) >= 1:
+            from app.core.scale_animator import ScaleAnimator
+            anim = getattr(self, "_align_side_anim", None)
+            if anim is None:
+                anim = self._align_side_anim = ScaleAnimator(
+                    self, lambda v, w=self: w.set_square_side(int(round(v))), tolerance=0.5,
+                )
+            anim.start(float(self.square_side()), float(side))
+        else:
+            self.set_square_side(side)
 
     def glide_square_to(self, x: int, y: int):
         """Como move_square_to, mas com o widget na tela o quadrado desliza do lugar atual até (x, y)."""
@@ -341,6 +393,8 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         super().hideEvent(event)
 
     def nativeEvent(self, event_type, message):
+        if self._handle_wm_setcursor(message):
+            return True, 1
         return self.desktop_pin_native_event(event_type, message)
 
     def set_time_state(self, current_seconds: float, is_running: bool, mode: str):
@@ -356,17 +410,36 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             self._morph.set(target, animated=self.isVisible())   # escondido: já fica no formato certo
         old_mode, old_seconds, old_target = self._shown
         old_label = self._shown_label if self._shown_label is not None else self.mode_label_text()
+        old_running = self._shown_running
         self._shown = (mode, current_seconds, target)
+        self._shown_running = is_running
         new_label = self.mode_label_text()
         self._shown_label = new_label
+        animate = self.isVisible() and animations_enabled()
+        now = time.perf_counter()
+        if self._arm_flight.busy(now) and (mode != "alarm" or self._arm_flight.idle_seconds != self.alarm_time):
+            self._arm_flight.clear()   # trocou de modo ou de horário no meio do voo (reiniciar, por exemplo)
         if mode != old_mode:
-            if self.isVisible() and animations_enabled():
+            if animate:
                 self._mode_change.start(old_mode, old_seconds, old_target, old_label,
-                                        mode, current_seconds, target, new_label, time.perf_counter())
+                                        mode, current_seconds, target, new_label, now)
                 self._mode_clock.start()
             else:   # escondido ou sem animações do Windows: troca na hora
                 self._mode_change.clear()
                 self._mode_clock.stop()
+        elif mode == "alarm" and is_running != old_running and not self.alarm_finished:
+            # Armar/desarmar: o horário voa entre os números grandes e o lugar do nome
+            if animate:
+                self._arm_flight.start(1 if is_running else -1, t("timer_label_alarm"), format_clock(self.alarm_time),
+                                       float(self.alarm_time), None if is_running else old_seconds, now)
+                self._mode_clock.start()
+            else:
+                self._arm_flight.clear()
+        elif new_label != old_label and animate:
+            # Mesmo modo, outro rótulo (o Temporizador acabou, outro horário no Alarme armado): só o rótulo troca
+            self._arm_flight.clear()
+            self._mode_change.start_label(old_label, new_label, now)
+            self._mode_clock.start()
         self.update()
 
     def mode_label_text(self) -> str:
@@ -377,7 +450,8 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
                                      alarm_finished=self.alarm_finished))
 
     def _step_mode_change(self):
-        if not self._mode_change.busy(time.perf_counter()):
+        now = time.perf_counter()
+        if not self._mode_change.busy(now) and not self._arm_flight.busy(now):
             self._mode_clock.stop()
         self.update()
 
@@ -388,6 +462,10 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             return None, None
         change = self._mode_change
         return (lambda key, i: change.char_state(key, i, now)), change.label_state(now)
+
+    def arm_change_fx(self):
+        """O quadro do voo do horário (armar/desarmar o Alarme) para o TimerState da pintura, ou None parado."""
+        return self._arm_flight.fx(time.perf_counter())
 
     @property
     def time_morph(self) -> float:
@@ -410,12 +488,17 @@ class BaseTimerSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self._close_target_opacity = 1.0
         if not self._close_anim_timer.isActive():
             self._close_anim_timer.start()
+        self._sync_enter_hover(event)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
         self._close_hovered = False
         self._resize_hovered = False
+        if hasattr(self, "hovered_btn"):
+            self.hovered_btn = None
+        if hasattr(self, "_hovered_btn"):
+            self._hovered_btn = None
         self._mode_wheel_acc = 0.0
         self._last_mode_step = 0.0
         self._close_target_opacity = 0.0

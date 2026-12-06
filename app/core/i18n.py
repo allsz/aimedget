@@ -140,7 +140,6 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "timer_label_timer": "TEMPORIZADOR",
         "timer_label_stopwatch": "CRONÔMETRO",
         "timer_label_alarm": "ALARME",
-        "timer_label_alarm_at": "ALARME · {time}",
         "timer_label_done": "CONCLUÍDO",
         "music_skin_active_badge": "EM USO",
         "music_skin_toggle_tooltip": "Mostrar no menu de troca rápida do widget",
@@ -766,7 +765,6 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "timer_label_timer": "TIMER",
         "timer_label_stopwatch": "STOPWATCH",
         "timer_label_alarm": "ALARM",
-        "timer_label_alarm_at": "ALARM · {time}",
         "timer_label_done": "DONE",
         "music_skin_min_one": "At least 1 skin must remain active.",
 

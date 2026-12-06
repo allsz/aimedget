@@ -78,6 +78,11 @@ def _spring_samples(k: float, c: float) -> tuple[float, ...]:
     return tuple(samples)
 
 
+def spring_duration(kc: tuple[float, float] = MORPH) -> float:
+    """Quanto a mola leva, em segundos, de 0 até assentar (a duração natural dela)."""
+    return (len(_spring_samples(*kc)) - 1) / 1000.0
+
+
 def spring(t: float, kc: tuple[float, float] = MORPH) -> float:
     """Mola normalizada: t=1 é "assentou" (no caminho pode passar de 1)."""
     s = _spring_samples(*kc)

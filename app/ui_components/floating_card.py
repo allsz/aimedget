@@ -29,7 +29,7 @@ from app.core.show_desktop_watcher import show_desktop_watcher
 from app.core.typography import init_app_font
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
 from app.core.frame_clock import FrameTimer
-from app.ui_components.resize_grip import GripInk, paint_resize_grip
+from app.ui_components.resize_grip import GripInk, ResizeCursorMixin, paint_resize_grip
 from app.core.theme_crossfade import (
     DURATION_MS as THEME_FADE_MS,
     SHRINK as THEME_FADE_SHRINK,
@@ -188,7 +188,7 @@ def ambient_interval_ms(widget: QWidget | None, speed_px_s: float) -> int:
     return max(AMBIENT_FRAME_MS, int(round(k * period)))
 
 
-class FloatingCard(AnimatedSkinMixin, QWidget):
+class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
     """Base de janela flutuante sem moldura com sombra, escala, arraste e fixação no desktop."""
 
     close_requested = Signal()
@@ -310,6 +310,25 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self.update()
         self.scale_applied.emit(self._scale)
 
+    def match_card_size(self, target_w: Optional[float] = None, target_h: Optional[float] = None,
+                        animate: bool = False):
+        """Contrato polimórfico da ancoragem: iguala largura ou altura pela escala do cartão."""
+        if target_w is None and target_h is None:
+            return
+        base = float(self._card_w) if target_w is not None else float(self._card_h)
+        target = float(target_w if target_w is not None else target_h)
+        if base <= 0:
+            return
+        scale = target / base
+        if animate and hasattr(self, "animate_scale_to"):
+            self.animate_scale_to(scale)
+        else:
+            self.set_scale(scale)
+            scale = self._scale
+        sig = getattr(self, "scale_changed", None)
+        if sig is not None:
+            sig.emit(scale)
+
     def _set_dpi_factor(self, factor: float):
         origin = self.card_origin() if self.isVisible() else None
         self._dpi_factor = max(0.25, min(4.0, float(factor)))
@@ -367,11 +386,15 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
     def animate_scale_to(self, target: float):
         """Leva o tamanho até `target` com mola; sem animações do Windows ou com o cartão oculto, vale na hora."""
         target = max(MIN_SCALE, min(MAX_SCALE, float(target)))
+        s = target * self._dpi_factor
+        target_card = (self._card_w * s, self._card_h * s)
         if not animations_enabled() or not self.isVisible() or abs(self._scale - target) < 0.004:
             self._scale_animator.stop()
             self.set_scale(target)
+            self.finish_interactive_resize(target_size=target_card)
             return
         self._scale_animator.start(self._scale, target)
+        self.finish_interactive_resize(target_size=target_card)
 
     def is_scale_animating(self) -> bool:
         return self._scale_animator.is_active() or self._dpi_animator.is_active()
@@ -661,7 +684,27 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._sync_pin_guard()
         self._sync_show_desktop()
 
+    def is_resizing_now(self) -> bool:
+        return self._resize_start is not None
+
+    def is_in_resize_grip(self, pos: QPointF) -> bool:
+        return self._on_grip(self._to_card(pos))
+
+    def _on_hover_point(self, pos: QPointF) -> None:
+        card_pos = self._to_card(pos)
+        grip = self._on_grip(card_pos)
+        pointer = self._on_card_hover(card_pos, grip)
+        if grip != self._grip_hovered:
+            self._grip_hovered = grip
+            self.update()
+        if grip:
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        else:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if pointer else Qt.CursorShape.ArrowCursor)
+
     def nativeEvent(self, event_type, message):
+        if self._handle_wm_setcursor(message):
+            return True, 1
         screen_watcher.native_event(self, message)   # troca de monitor (e o diagnóstico, se ligado)
         if desktop_layer.IS_WINDOWS:
             try:
@@ -840,20 +883,13 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         card_pos = self._to_card(event.position())
         if event.buttons() & Qt.MouseButton.LeftButton and self._on_card_move(card_pos):
             return
-        grip = self._on_grip(card_pos)
-        pointer = self._on_card_hover(card_pos, grip)
-        if grip != self._grip_hovered:
-            self._grip_hovered = grip
-            self.update()
-        if grip:
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        else:
-            self.setCursor(Qt.CursorShape.PointingHandCursor if pointer else Qt.CursorShape.ArrowCursor)
+        self._on_hover_point(event.position())
 
     def mouseReleaseEvent(self, event):
         if self._resize_start is not None:
             self._resize_start = None
             self.scale_changed.emit(self._scale)
+            self.finish_interactive_resize()
             self.update()
             return
         if self._on_card_release(self._to_card(event.position())):
@@ -870,6 +906,7 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
 
     def enterEvent(self, event):
         self._hovered = True
+        self._sync_enter_hover(event)
         self.update()
         super().enterEvent(event)
 

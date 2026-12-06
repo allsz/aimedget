@@ -1,6 +1,4 @@
-import ctypes
 import time
-from ctypes import wintypes
 from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, Signal
 from PySide6.QtGui import QImage, QPixmap, QAction, QIcon, QPainter, QPen, QColor, QBrush, QCursor
 from PySide6.QtWidgets import QWidget, QMenu
@@ -24,60 +22,20 @@ from app.core.colorimetry import (
 )
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
+from app.ui_components.resize_grip import (
+    GripInk,
+    ResizeCursorMixin,
+    _HTCLIENT,
+    _WM_SETCURSOR,
+    _apply_win32_cursor,
+    _win32_cursor_handle,
+)
 from app.widgets.music.skins.idle_cache import IdleCache
 from app.widgets.music.skins.orb_magnet import OrbMagnet
 from app.widgets.music.skins.free_layout import SNAP_PX, LayoutMotion, clamp_shape
 
-_WM_SETCURSOR, _HTCLIENT = 0x0020, 1
-_IDC_ARROW, _IDC_SIZENWSE, _IDC_HAND = 32512, 32642, 32649
-_STANDARD_WIN32_CURSORS = {
-    Qt.CursorShape.ArrowCursor: _IDC_ARROW,
-    Qt.CursorShape.SizeFDiagCursor: _IDC_SIZENWSE,
-    Qt.CursorShape.PointingHandCursor: _IDC_HAND,
-}
-_QT_CURSOR_HANDLES: dict[Qt.CursorShape, int] = {}
 
-
-def _win32_cursor_handle(shape: Qt.CursorShape) -> int | None:
-    """Retorna o HCURSOR do Windows para o formato pedido (padrão do SO ou mão aberta/fechada do Qt)."""
-    user32 = ctypes.windll.user32
-    idc = _STANDARD_WIN32_CURSORS.get(shape)
-    if idc is not None:
-        user32.LoadCursorW.restype = wintypes.HANDLE
-        return user32.LoadCursorW(None, ctypes.c_void_p(idc))
-    if shape in (Qt.CursorShape.OpenHandCursor, Qt.CursorShape.ClosedHandCursor):
-        cached = _QT_CURSOR_HANDLES.get(shape)
-        if cached:
-            return cached
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is None:
-            return None
-        user32.GetCursor.restype = wintypes.HANDLE
-        user32.CopyIcon.argtypes = [wintypes.HANDLE]
-        user32.CopyIcon.restype = wintypes.HANDLE
-        app.setOverrideCursor(shape)
-        try:
-            raw = user32.GetCursor()
-            copied = user32.CopyIcon(raw) if raw else None
-        finally:
-            app.restoreOverrideCursor()
-        if copied:
-            _QT_CURSOR_HANDLES[shape] = copied
-            return copied
-    return None
-
-
-def _apply_win32_cursor(shape: Qt.CursorShape) -> bool:
-    handle = _win32_cursor_handle(shape)
-    if not handle:
-        return False
-    ctypes.windll.user32.SetCursor(handle)
-    return True
-from app.ui_components.resize_grip import GripInk
-
-
-class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
+class BaseMusicSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidget):
     """
     Classe base para qualquer Skin do Music Widget.
     Fornece:
@@ -919,26 +877,30 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             saved = config_manager.get_music_card_shape(self.LEGACY_SHAPE_KEY)
         return saved or self.default_shape
 
+    def set_group_side(self, side: tuple[str, float] | None):
+        """Contrato polimórfico da ancoragem: grava/limpa o lado imposto pelo grupo sem alterar a memória da skin."""
+        config_manager.set_widget_group_side("music_widget", side)
+
     def wanted_shape(self) -> tuple[float, float]:
         """
         O formato em que a skin deve ficar: o lembrado, mas, com o Music num grupo que igualou o tamanho, o lado do
         grupo vence (só enquanto agrupado; o lembrado não muda). Fora de grupo o registro do lado é esquecido.
         """
+        from app.core.skin_lifecycle import resolve_group_side
         w, h = self.remembered_shape()
-        side = config_manager.get_music_group_side()
+        side = resolve_group_side(
+            self.ANCHOR_KEY,
+            lambda: config_manager.get_widget_group_side("music_widget"),
+            self.set_group_side,
+        )
         if side is None:
-            return w, h
-        if not self._in_anchor_group():
-            config_manager.set_music_group_side(None)
             return w, h
         s = float(self.scale) or 1.0
         return (side[1] / s, h) if side[0] == "w" else (w, side[1] / s)
 
     def _in_anchor_group(self) -> bool:
-        try:
-            return len(anchor_manager().group_of(self.ANCHOR_KEY).keys()) > 1
-        except Exception:
-            return False
+        from app.core.skin_lifecycle import in_anchor_group
+        return in_anchor_group(self.ANCHOR_KEY)
 
     def has_custom_shape(self) -> bool:
         """O tamanho lembrado difere do de sempre (o menu só oferece "Tamanho padrão" nesse caso)."""
@@ -1029,10 +991,10 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         w, h = self.card_shape()
         if target_w is not None:
             w = float(target_w) / s
-            config_manager.set_music_group_side(("w", float(target_w)))
+            self.set_group_side(("w", float(target_w)))
         if target_h is not None:
             h = float(target_h) / s
-            config_manager.set_music_group_side(("h", float(target_h)))
+            self.set_group_side(("h", float(target_h)))
         if animate:
             self.animate_shape_to(w, h, save=False)
         else:
@@ -1327,46 +1289,16 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             return True, 1
         return self.desktop_pin_native_event(event_type, message)
 
-    def _wanted_cursor_shape(self, local_pos: QPointF) -> Qt.CursorShape:
-        """
-        Retorna o formato de cursor desejado para a posição atual sobre o widget.
-        Cobre todos os cursores usados pelas skins (alça diagonal, botão, mão aberta/fechada e seta).
-        """
-        if self._is_resizing or self.is_in_resize_grip(local_pos):
-            return Qt.CursorShape.SizeFDiagCursor
-        shape = self.cursor().shape()
-        if shape in (
-            Qt.CursorShape.PointingHandCursor,
-            Qt.CursorShape.OpenHandCursor,
-            Qt.CursorShape.ClosedHandCursor,
-        ):
-            return shape
-        return Qt.CursorShape.ArrowCursor
+    def _apply_native_cursor(self, shape: Qt.CursorShape) -> bool:
+        return _apply_win32_cursor(shape)
 
-    def _handle_wm_setcursor(self, message) -> bool:
-        """
-        Sincroniza o cursor do Windows em WM_SETCURSOR (HTCLIENT) para todos os cursores do widget
-        (alça diagonal, mão de botão, mão aberta/fechada e seta). Quando o estado interno de
-        windowUnderMouse do Qt dessincroniza (ex.: após menu de contexto, troca de skin ou
-        redimensionamento), o DefWindowProc não restaura o cursor porque a classe Qt tem hCursor=NULL;
-        responder aqui para todos os estados garante a troca imediata sem cursor preso.
-        """
-        if not desktop_layer.IS_WINDOWS:
-            return False
-        try:
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message != _WM_SETCURSOR or (int(msg.lParam) & 0xFFFF) != _HTCLIENT:
-                return False
-            shape = self._wanted_cursor_shape(QPointF(self.mapFromGlobal(QCursor.pos())))
-            return _apply_win32_cursor(shape)
-        except (TypeError, ValueError, OSError, AttributeError):
-            return False
+    def _on_hover_point(self, pos: QPointF) -> None:
+        self.handle_resize_hover(pos)
 
     def enterEvent(self, event):
         super().enterEvent(event)
         self._hovered = True
-        pos = event.position() if hasattr(event, "position") else QPointF(self.mapFromGlobal(QCursor.pos()))
-        self.handle_resize_hover(pos)
+        self._sync_enter_hover(event)
         self.update()
 
     def leaveEvent(self, event):

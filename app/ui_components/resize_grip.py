@@ -22,13 +22,16 @@ vista; se a tinta mudar de lado, a troca é uma dissolvência de DURATION_MS (a 
 
 from __future__ import annotations
 
+import ctypes
 import time
+from ctypes import wintypes
 from typing import Optional
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QPainter
+from PySide6.QtGui import QBrush, QColor, QCursor, QPainter
 from PySide6.QtWidgets import QWidget
 
+from app.core import desktop_layer
 from app.core.clock_animation import ClockAnimation
 from app.core.contrast import image_luminance, luminance_of, pick_ink
 from app.core.theme_crossfade import DURATION_MS
@@ -232,3 +235,123 @@ def paint_resize_grip(
         return
     paint_resize_dots(painter, grip_x, grip_y, color, alpha=alpha, scale=scale, radius=radius, spacing=spacing,
                       shade=ink.shade())
+
+
+# --- Sincronização compartilhada de cursor & hover da alça (Windows WM_SETCURSOR + enterEvent) ---
+
+_WM_SETCURSOR, _HTCLIENT = 0x0020, 1
+_IDC_ARROW, _IDC_SIZENWSE, _IDC_SIZENS, _IDC_NO, _IDC_HAND = 32512, 32642, 32645, 32648, 32649
+_STANDARD_WIN32_CURSORS = {
+    Qt.CursorShape.ArrowCursor: _IDC_ARROW,
+    Qt.CursorShape.SizeFDiagCursor: _IDC_SIZENWSE,
+    Qt.CursorShape.SizeVerCursor: _IDC_SIZENS,
+    Qt.CursorShape.ForbiddenCursor: _IDC_NO,
+    Qt.CursorShape.PointingHandCursor: _IDC_HAND,
+}
+_ACTIVE_NON_RESIZE_CURSORS = (
+    Qt.CursorShape.PointingHandCursor,
+    Qt.CursorShape.OpenHandCursor,
+    Qt.CursorShape.ClosedHandCursor,
+    Qt.CursorShape.SizeVerCursor,
+    Qt.CursorShape.ForbiddenCursor,
+)
+_QT_CURSOR_HANDLES: dict[Qt.CursorShape, int] = {}
+
+
+def _win32_cursor_handle(shape: Qt.CursorShape) -> int | None:
+    """Retorna o HCURSOR do Windows para o formato pedido (padrão do SO ou mão aberta/fechada do Qt)."""
+    user32 = ctypes.windll.user32
+    idc = _STANDARD_WIN32_CURSORS.get(shape)
+    if idc is not None:
+        user32.LoadCursorW.restype = wintypes.HANDLE
+        return user32.LoadCursorW(None, ctypes.c_void_p(idc))
+    if shape in (Qt.CursorShape.OpenHandCursor, Qt.CursorShape.ClosedHandCursor):
+        cached = _QT_CURSOR_HANDLES.get(shape)
+        if cached:
+            return cached
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is None:
+            return None
+        user32.GetCursor.restype = wintypes.HANDLE
+        user32.CopyIcon.argtypes = [wintypes.HANDLE]
+        user32.CopyIcon.restype = wintypes.HANDLE
+        app.setOverrideCursor(shape)
+        try:
+            raw = user32.GetCursor()
+            copied = user32.CopyIcon(raw) if raw else None
+        finally:
+            app.restoreOverrideCursor()
+        if copied:
+            _QT_CURSOR_HANDLES[shape] = copied
+            return copied
+    return None
+
+
+def _apply_win32_cursor(shape: Qt.CursorShape) -> bool:
+    handle = _win32_cursor_handle(shape)
+    if not handle:
+        return False
+    ctypes.windll.user32.SetCursor(handle)
+    return True
+
+
+class ResizeCursorMixin:
+    """
+    Mixin polimórfico herdado por TODAS as bases de janela flutuante (`FloatingCard`, `BaseMusicSkin`,
+    `BaseTimerSkin` e qualquer widget futuro):
+    - Sincroniza o cursor do Windows em `WM_SETCURSOR (HTCLIENT)` (corrige janelas translúcidas sem `hCursor`
+      quando o mouse entra de fora para dentro diretamente na alça, após menu de contexto ou troca de skin).
+    - Garante avaliação imediata de hover/cursor em `enterEvent` via gancho `_on_hover_point(pos)`.
+    """
+
+    def is_resizing_now(self) -> bool:
+        return bool(getattr(self, "_is_resizing", False))
+
+    def is_in_resize_grip(self, pos: QPointF) -> bool:
+        fn = getattr(self, "get_resize_grip_rect", None)
+        return bool(fn is not None and fn().contains(pos))
+
+    def _on_hover_point(self, pos: QPointF) -> None:
+        """Hook sobrescrito por cada família de janela para atualizar hover/cursor ao entrar ou mover o mouse."""
+
+    def _sync_enter_hover(self, event) -> None:
+        """Avalia hover/cursor no ponto exato em que o mouse entra no widget (evita cursor atrasado vindo de fora)."""
+        pos = event.position() if hasattr(event, "position") else QPointF(self.mapFromGlobal(QCursor.pos()))
+        self._on_hover_point(QPointF(pos))
+
+    def _wanted_cursor_shape(self, local_pos: QPointF) -> Qt.CursorShape:
+        if self.is_resizing_now() or self.is_in_resize_grip(local_pos):
+            return Qt.CursorShape.SizeFDiagCursor
+        shape = self.cursor().shape()
+        if shape in _ACTIVE_NON_RESIZE_CURSORS:
+            return shape
+        return Qt.CursorShape.ArrowCursor
+
+    def _apply_native_cursor(self, shape: Qt.CursorShape) -> bool:
+        return _apply_win32_cursor(shape)
+
+    def finish_interactive_resize(self, target_size: Optional[tuple[float, float]] = None) -> None:
+        """
+        Pós-redimensionamento compartilhado por todas as janelas de widget (alça do canto ou controle do Hub):
+        encerra a sessão de resize ao vivo (gravando eventual ajuste de borda) e garante que o cartão
+        (com pontas/figurinhas) fique inteiro dentro do monitor.
+        """
+        if not self.isVisible():
+            return
+        from app.core.anchor_manager import anchor_manager
+        mgr = anchor_manager()
+        mgr.end_live_resize(self, persist=True)
+        mgr.keep_on_screen(self, target_size=target_size)
+
+    def _handle_wm_setcursor(self, message) -> bool:
+        if not desktop_layer.IS_WINDOWS:
+            return False
+        try:
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message != _WM_SETCURSOR or (int(msg.lParam) & 0xFFFF) != _HTCLIENT:
+                return False
+            shape = self._wanted_cursor_shape(QPointF(self.mapFromGlobal(QCursor.pos())))
+            return self._apply_native_cursor(shape)
+        except (TypeError, ValueError, OSError, AttributeError):
+            return False

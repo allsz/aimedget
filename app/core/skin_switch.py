@@ -330,9 +330,12 @@ class SkinSwitchOverlay(QWidget):
     def __init__(self, effect: str, old: Layer, new: Layer, card_top_left: QPoint, on_done: Callable[[], None],
                  pinned: bool = False, scene=None, owner: Optional[QWidget] = None):
         super().__init__(None)
-        # Troca de TEMA: o widget é o mesmo, então o efeito anda junto se ele mudar de lugar e acaba se ele sumir
+        # Acompanha o widget dono se ele deslizar durante o efeito (troca de tema ou keep_on_screen em paralelo)
         self._owner = owner
-        self._owner_tl = QPoint(card_top_left)
+        self._owner_tl = (
+            owner.mapToGlobal(window_card_rect(owner).topLeft().toPoint())
+            if owner is not None else QPoint(card_top_left)
+        )
         # Fixado na área de trabalho: a janela do efeito fica no nível do desktop, como o widget (nunca sobre os apps).
         # Ela nasce ABAIXO da skin antiga (send_to_desktop_layer); o efeito aparece quando a antiga fecha.
         self.pinned = bool(pinned)

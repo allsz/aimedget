@@ -364,7 +364,8 @@ SKIN_SWAP_MS = 150
 
 
 def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], None] | None = None,
-                      carry: Callable[[], object] | None = None) -> bool:
+                      carry: Callable[[], object] | None = None,
+                      on_start: Callable[[], None] | None = None) -> bool:
     """
     Troca com o efeito escolhido no Hub (app/core/skin_switch.py): fotografa as duas skins, mostra a nova invisível,
     fecha a antiga e deixa uma janela por cima animar as fotos; no fim a nova aparece de verdade. False = usar o
@@ -417,8 +418,16 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], 
             old_skin.deleteLater()
         except RuntimeError:
             pass
+        if on_start is not None and scene is None:
+            try:
+                on_start()
+            except RuntimeError:
+                pass
 
-    overlay = skin_switch.SkinSwitchOverlay(effect, old_layer, new_layer, card_tl, _done, pinned=pinned, scene=scene)
+    overlay = skin_switch.SkinSwitchOverlay(
+        effect, old_layer, new_layer, card_tl, _done,
+        pinned=pinned, scene=scene, owner=new_skin if scene is None else None,
+    )
     new_skin._skin_switch_overlay = overlay
     # A antiga só fecha com o efeito JÁ NA TELA. Fechando antes, o primeiro quadro da janela do efeito chegava um
     # quadro do DWM depois e o que estava atrás do widget aparecia por 1-2 quadros (a piscada; medida com
@@ -428,7 +437,8 @@ def _swap_with_effect(old_skin: QWidget, new_skin: QWidget, after: Callable[[], 
 
 
 def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: bool, duration_ms: int = SKIN_SWAP_MS,
-                      after: Callable[[], None] | None = None, carry: Callable[[], object] | None = None):
+                      after: Callable[[], None] | None = None, carry: Callable[[], object] | None = None,
+                      on_start: Callable[[], None] | None = None):
     """
     Troca uma janela de skin antiga por uma nova sem piscar e sem ativar o Hub no fundo.
 
@@ -460,7 +470,7 @@ def swap_skin_windows(old_skin: QWidget | None, new_skin: QWidget, was_visible: 
             after()
         return
 
-    if _swap_with_effect(old_skin, new_skin, after, carry):
+    if _swap_with_effect(old_skin, new_skin, after, carry, on_start=on_start):
         return
 
     old_skin.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)

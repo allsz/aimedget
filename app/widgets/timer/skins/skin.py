@@ -23,6 +23,7 @@ from app.core.theme_art import paint_background, paint_stickers
 from app.core.typography import get_ui_font
 from app.hub.theme import HubTheme, THEME_DARK
 from app.widgets.timer.alarm_rules import format_clock
+from app.widgets.timer.skins.arm_flight_paint import paint_arm_flight
 from app.widgets.timer.time_layout import (
     COLON_KEYS, SLOT_KEYS, cell_advance, layout_slots, morph_target, slot_texts, slot_visibility,
 )
@@ -52,6 +53,7 @@ class TimerState:
     # de cada número que está entrando, e (texto, y, opacidade) do rótulo trocando. None: nada animando.
     digit_fx: object = None
     label_fx: tuple | None = None
+    arm_fx: object = None   # armar/desarmar o Alarme em curso (mode_motion.ArmFx): o horário voando; None parado
 
 
 SHADOW_PAD = 8.0
@@ -60,12 +62,13 @@ DEFAULT_SIZE = 164.0
 
 
 def mode_label(state: TimerState) -> str:
-    """Rótulo do topo do cartão, no idioma do app. No Alarme armado, mostra o horário que vai tocar ("ALARME · 07:30")."""
+    """Rótulo do topo do cartão, no idioma do app. No Alarme armado, só o horário que vai tocar ("07:30"): os números
+    passam a contar o que falta, e o destino sobe para o lugar do nome (o voo de `mode_motion.ArmFlight`)."""
     if state.mode == "alarm":
         if state.alarm_finished:
             return t("timer_label_done")
         if state.is_running:
-            return t("timer_label_alarm_at", time=format_clock(state.alarm_time))
+            return format_clock(state.alarm_time)
         return t("timer_label_alarm")
     if state.mode == "stopwatch":
         return t("timer_label_stopwatch")
@@ -119,6 +122,113 @@ def _paint_select_sweep(p: QPainter, rect: QRectF, radius: float, scale: float, 
     p.restore()
 
 
+def _label_font(scale: float) -> QFont:
+    return get_ui_font(max(8, int(9.5 * scale)), QFont.Weight.DemiBold)
+
+
+def _label_rect(card: QRectF, scale: float, dy: float = 0.0) -> QRectF:
+    return QRectF(card.left(), card.top() + (14 + dy) * scale, card.width(), 16 * scale)
+
+
+def _paint_mode_label(p: QPainter, card: QRectF, scale: float, state: TimerState, theme: HubTheme, text: str,
+                      dy: float = 0.0, op: float = 1.0):
+    """Rótulo do modo no topo; `dy` (px do tamanho padrão) e `op` vêm das trocas animadas."""
+    p.save()
+    p.setFont(_label_font(scale))
+    p.setPen(QColor(theme.accent if state.is_alarm_pulsing else theme.mute))
+    p.setOpacity(p.opacity() * op)
+    p.drawText(_label_rect(card, scale, dy), Qt.AlignmentFlag.AlignCenter, text)
+    p.restore()
+
+
+def _label_box(card: QRectF, scale: float, text: str) -> QRectF:
+    """Caixa da maiúscula do rótulo (para o voo do horário)."""
+    fm = QFontMetricsF(_label_font(scale))
+    r = _label_rect(card, scale)
+    w = fm.horizontalAdvance(text)
+    baseline = r.center().y() + (fm.ascent() - fm.descent()) / 2.0
+    return QRectF(r.center().x() - w / 2.0, baseline - fm.capHeight(), w, fm.capHeight())
+
+
+def _digits_box(card: QRectF, scale: float, state: TimerState) -> QRectF:
+    """Caixa da maiúscula de HH:MM nos números grandes (de onde o horário voa)."""
+    rects, _texts, font, _vis, _cell = digits_geometry(card, scale, state.current_seconds, state.mode, 1.0)
+    fm = QFontMetricsF(font)
+    h, m = rects["hours"], rects["minutes"]
+    baseline = h.center().y() + (fm.ascent() - fm.descent()) / 2.0
+    return QRectF(h.left(), baseline - fm.capHeight(), m.right() - h.left(), fm.capHeight())
+
+
+def _paint_digits(p: QPainter, card: QRectF, scale: float, state: TimerState, theme: HubTheme, slot_fx=None):
+    """Os campos do tempo. `slot_fx(campo) -> (dy, opacidade)` move/apaga um campo inteiro (o voo do Alarme)."""
+    morph = state.time_morph if state.time_morph is not None else morph_target(state.mode, state.current_seconds)
+    rects, texts, digits_font, vis, cell = digits_geometry(card, scale, state.current_seconds, state.mode, morph)
+    p.save()
+    p.setFont(digits_font)
+
+    for seg_key in SLOT_KEYS:
+        r = rects[seg_key]
+        txt = texts[seg_key]
+        seg_vis = vis[seg_key]
+        if seg_vis <= 0.004:
+            continue   # campo recolhido (horas ou milissegundos que não estão no formato de agora)
+        slot_dy, slot_op = slot_fx(seg_key) if slot_fx is not None else (0.0, 1.0)
+        if slot_op <= 0.003:
+            continue
+        is_seg_hovered = (
+            state.is_smart_hover_enabled
+            and not state.is_running
+            and state.mode != "stopwatch"
+            and state.hovered_time_segment == seg_key
+        )
+        p.save()
+        if slot_dy or slot_op < 0.999:
+            p.translate(0.0, slot_dy * scale)
+            p.setOpacity(p.opacity() * slot_op)
+        if seg_vis < 0.999:   # entrando/saindo: aparece junto com a largura, sem vazar para o vizinho
+            p.setClipRect(r.adjusted(-2.0 * scale, -r.height(), 2.0 * scale, r.height()))
+            p.setOpacity(p.opacity() * seg_vis)
+        if is_seg_hovered:
+            p.setPen(Qt.PenStyle.NoPen)
+            pill_bg = QColor(theme.accent)
+            pill_bg.setAlpha(42 if theme.is_dark else 35)
+            p.setBrush(QBrush(pill_bg))
+            pad_x = 3.0 * scale
+            pad_y = 2.0 * scale
+            p.drawRoundedRect(r.adjusted(-pad_x, pad_y, pad_x, -pad_y), 4.0 * scale, 4.0 * scale)
+            p.setPen(QColor(theme.accent))
+        elif state.is_alarm_pulsing:
+            p.setPen(QColor(theme.accent))
+        elif seg_key.startswith("colon"):
+            p.setPen(QColor(theme.mute))
+        else:
+            p.setPen(QColor(theme.text))
+
+        if seg_key in COLON_KEYS or (cell is None and state.digit_fx is None):
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
+        else:   # dígito a dígito: células fixas (Cronômetro) ou o pop-in da troca de modo, um número por vez
+            if cell is not None:
+                widths = [cell] * len(txt)
+            else:
+                fm = QFontMetricsF(digits_font)
+                widths = [fm.horizontalAdvance(ch) for ch in txt]
+            x = r.left() + (r.width() - sum(widths)) / 2.0
+            for i, ch in enumerate(txt):
+                dy, op = state.digit_fx(seg_key, i) if state.digit_fx is not None else (0.0, 1.0)
+                if op < 0.999:
+                    p.save()
+                    p.setOpacity(p.opacity() * op)
+                p.drawText(QRectF(x, r.top() + dy * scale, widths[i], r.height()), Qt.AlignmentFlag.AlignCenter, ch)
+                if op < 0.999:
+                    p.restore()
+                x += widths[i]
+        if state.select_segment == seg_key and 0.0 < state.select_progress < 1.0:
+            _paint_select_sweep(p, r.adjusted(-3.0 * scale, 2.0 * scale, 3.0 * scale, -2.0 * scale), 4.0 * scale,
+                                scale, state, theme)
+        p.restore()
+    p.restore()
+
+
 def paint_windows_timer(
     p: QPainter,
     rect: QRectF,
@@ -169,84 +279,19 @@ def paint_windows_timer(
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawRoundedRect(card, CORNER_RADIUS, CORNER_RADIUS)
 
-    # 3. Rótulo de Modo / Status no topo
-    mode_text = mode_label(state)
-
-    lbl_font = get_ui_font(max(8, int(9.5 * scale)), QFont.Weight.DemiBold)
-    p.setFont(lbl_font)
-    p.setPen(QColor(theme.accent if state.is_alarm_pulsing else theme.mute))
-    label_dy = 0.0
-    if state.label_fx is not None:   # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
-        mode_text, label_dy, label_op = state.label_fx
-        p.save()
-        p.setOpacity(p.opacity() * label_op)
-    p.drawText(
-        QRectF(card.left(), card.top() + (14 + label_dy) * scale, card.width(), 16 * scale),
-        Qt.AlignmentFlag.AlignCenter,
-        mode_text,
-    )
-    if state.label_fx is not None:
-        p.restore()
-
-    # 4. Display Digital do Tempo (HH:MM:SS, ou MM:SS:cc no Cronômetro abaixo de 1 h)
-    morph = state.time_morph if state.time_morph is not None else morph_target(state.mode, state.current_seconds)
-    rects, texts, digits_font, vis, cell = digits_geometry(card, scale, state.current_seconds, state.mode, morph)
-    p.setFont(digits_font)
-
-    for seg_key in SLOT_KEYS:
-        r = rects[seg_key]
-        txt = texts[seg_key]
-        seg_vis = vis[seg_key]
-        if seg_vis <= 0.004:
-            continue   # campo recolhido (horas ou milissegundos que não estão no formato de agora)
-        is_seg_hovered = (
-            state.is_smart_hover_enabled
-            and not state.is_running
-            and state.mode != "stopwatch"
-            and state.hovered_time_segment == seg_key
+    # 3 e 4. Rótulo do modo no topo e o tempo (HH:MM:SS, ou MM:SS:cc no Cronômetro abaixo de 1 h)
+    if state.arm_fx is not None:   # armando/desarmando o Alarme: o horário voa entre os números e o rótulo
+        paint_arm_flight(
+            p, state, state.arm_fx,
+            paint_label=lambda q, text, dy, op: _paint_mode_label(q, card, scale, state, theme, text, dy, op),
+            paint_digits=lambda q, st, slot_fx: _paint_digits(q, card, scale, st, theme, slot_fx),
+            label_box=lambda text: _label_box(card, scale, text),
+            digits_box=lambda st: _digits_box(card, scale, st),
         )
-        p.save()
-        if seg_vis < 0.999:   # entrando/saindo: aparece junto com a largura, sem vazar para o vizinho
-            p.setClipRect(r.adjusted(-2.0 * scale, -r.height(), 2.0 * scale, r.height()))
-            p.setOpacity(p.opacity() * seg_vis)
-        if is_seg_hovered:
-            p.setPen(Qt.PenStyle.NoPen)
-            pill_bg = QColor(theme.accent)
-            pill_bg.setAlpha(42 if theme.is_dark else 35)
-            p.setBrush(QBrush(pill_bg))
-            pad_x = 3.0 * scale
-            pad_y = 2.0 * scale
-            p.drawRoundedRect(r.adjusted(-pad_x, pad_y, pad_x, -pad_y), 4.0 * scale, 4.0 * scale)
-            p.setPen(QColor(theme.accent))
-        elif state.is_alarm_pulsing:
-            p.setPen(QColor(theme.accent))
-        elif seg_key.startswith("colon"):
-            p.setPen(QColor(theme.mute))
-        else:
-            p.setPen(QColor(theme.text))
-
-        if seg_key in COLON_KEYS or (cell is None and state.digit_fx is None):
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
-        else:   # dígito a dígito: células fixas (Cronômetro) ou o pop-in da troca de modo, um número por vez
-            if cell is not None:
-                widths = [cell] * len(txt)
-            else:
-                fm = QFontMetricsF(digits_font)
-                widths = [fm.horizontalAdvance(ch) for ch in txt]
-            x = r.left() + (r.width() - sum(widths)) / 2.0
-            for i, ch in enumerate(txt):
-                dy, op = state.digit_fx(seg_key, i) if state.digit_fx is not None else (0.0, 1.0)
-                if op < 0.999:
-                    p.save()
-                    p.setOpacity(p.opacity() * op)
-                p.drawText(QRectF(x, r.top() + dy * scale, widths[i], r.height()), Qt.AlignmentFlag.AlignCenter, ch)
-                if op < 0.999:
-                    p.restore()
-                x += widths[i]
-        if state.select_segment == seg_key and 0.0 < state.select_progress < 1.0:
-            _paint_select_sweep(p, r.adjusted(-3.0 * scale, 2.0 * scale, 3.0 * scale, -2.0 * scale), 4.0 * scale,
-                                scale, state, theme)
-        p.restore()
+    else:
+        mode_text, label_dy, label_op = state.label_fx if state.label_fx is not None else (mode_label(state), 0.0, 1.0)
+        _paint_mode_label(p, card, scale, state, theme, mode_text, label_dy, label_op)
+        _paint_digits(p, card, scale, state, theme)
 
     # 5. Botões de Ação
     play_diam = 40.0 * scale
