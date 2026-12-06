@@ -172,6 +172,9 @@ class ShinraArmFlightPaintTests(unittest.TestCase):
         from app.widgets.timer.skins.skin import TimerState
 
         folder = os.path.abspath("assets/skins/shinra")
+        if not os.path.isfile(os.path.join(folder, "skin.json")):
+            # A arte da Shinra é licenciada e distribuída à parte (fora do repositório, ver .gitignore)
+            self.skipTest("arte da skin Shinra não instalada")
         with open(os.path.join(folder, "skin.json"), encoding="utf-8") as fh:
             pack = SkinPack(id="shinra", folder=folder, widget="timer", name="Shinra", subtitle={}, data=json.load(fh))
         look = art_skin.look_for(pack)
