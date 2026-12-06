@@ -10,7 +10,7 @@ Design refinado com integração nativa ao Windows 11 DWM:
 import sys
 import time
 from PySide6.QtCore import QEasingCurve, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QColor, QPalette
+from PySide6.QtGui import QCloseEvent, QColor, QPainter, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -30,7 +30,7 @@ from app.hub.components.message_dialog import confirm
 from app.hub.dwm_helper import apply_windows_dwm_titlebar, mix_hex, set_dark_frame, set_titlebar_colors
 from app.hub.hub_icon import create_aimedget_icon, create_aimedget_clean_icon, set_icon_accent
 from app.hub.service_bridge import get_service_bridge
-from app.hub.theme import HubTheme, get_hub_stylesheet, icon_accent, resolve_theme
+from app.hub.theme import HUB_BASE_STYLESHEET, HubTheme, get_hub_stylesheet, icon_accent, resolve_theme
 from app.hub.tray_manager import AimedgetTrayIcon
 
 
@@ -43,6 +43,32 @@ LIVE_APPLY_WHILE_DRAGGING = False
 # as páginas são montadas na 1ª vez que o Hub abre OU, antes disso, quando a CPU do sistema se acalma (app/core/idle_gate.py). Assim
 # o app fica pronto antes e a abertura do Hub pela bandeja continua instantânea.
 PREBUILD_STEP_GAP_MS = 150   # respiro entre importar as páginas e montá-las
+
+# Páginas escondidas recebem o tema depois da dissolvência da troca (300 ms) e uma de cada vez, com respiro: cada uma
+# custa ~15-30 ms de estilo; todas juntas travavam o Hub e os widgets na tela por ~150 ms.
+STYLE_CATCHUP_DELAY_MS = 700
+STYLE_CATCHUP_STEP_MS = 60
+
+
+class _HubShell(QWidget):
+    """
+    O miolo do Hub, que pinta o próprio fundo (a cor `bg` do tema). Antes ele vinha da folha da janela; ela agora é fixa
+    (trocá-la refazia o estilo de todas as páginas), e as fotos do miolo (dissolvência, troca de destaque) precisam dele.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("HubShell")
+        self._bg = QColor()
+
+    def set_background(self, color: QColor):
+        if color != self._bg:
+            self._bg = QColor(color)
+            self.update()
+
+    def paintEvent(self, event):
+        if self._bg.isValid():
+            QPainter(self).fillRect(event.rect(), self._bg)
 
 
 class AimedgetHubWindow(QMainWindow):
@@ -412,8 +438,7 @@ class AimedgetHubWindow(QMainWindow):
         from app.hub.battery_page import BatteryPage
         from app.hub.weather_page import WeatherPage
 
-        self.shell = QWidget(self)
-        self.shell.setObjectName("HubShell")
+        self.shell = _HubShell(self)
         self.setCentralWidget(self.shell)
 
         main_layout = QHBoxLayout(self.shell)
@@ -509,6 +534,7 @@ class AimedgetHubWindow(QMainWindow):
         self._stop_wipe()   # a foto é da página antiga
         if page_key not in self._page_map:
             return
+        self._style_page(self.stack.widget(self._page_map[page_key]))   # antes de aparecer (e da foto da transição)
         self.stack.setCurrentIndex(self._page_map[page_key])
         self.dot_field.rescan()
 
@@ -740,23 +766,26 @@ class AimedgetHubWindow(QMainWindow):
         self._apply_asymmetric_windows_icons()
 
     def _apply_theme(self, theme: HubTheme, titlebar: bool = True):
-        """`titlebar=False`: a barra nativa fica com quem chamou (a troca de modo a anima junto com a dissolvência)."""
+        """
+        `titlebar=False`: a barra nativa fica com quem chamou (a troca de modo a anima junto com a dissolvência).
+
+        O tema vai na hora só para o sidebar e a página visível. Trocar a folha da JANELA refazia o estilo dos ~800
+        widgets das dez páginas, escondidas inclusive (150 ms de uma troca de ~220 ms); agora a janela tem uma folha
+        fixa e cada página recebe a sua: as outras ao serem abertas ou, depois da dissolvência, uma por vez.
+        """
         self._current_theme = theme
         pal = self.palette()
         pal.setColor(QPalette.ColorRole.Window, QColor(theme.bg))
         self.setPalette(pal)
-        self.setStyleSheet(get_hub_stylesheet(theme))
+        self.shell.set_background(QColor(theme.bg))
+        if self.styleSheet() != HUB_BASE_STYLESHEET:
+            self.setStyleSheet(HUB_BASE_STYLESHEET)
+        self._theme_qss = get_hub_stylesheet(theme)
+        self._theme_gen = getattr(self, "_theme_gen", 0) + 1
+        self.sidebar.setStyleSheet(self._theme_qss)
         self.sidebar.update_theme(theme)
-        self.page_overview.set_theme(theme)
-        self.page_music.set_theme(theme)
-        self.page_keys.set_theme(theme)
-        self.page_vol.set_theme(theme)
-        self.page_timer.set_theme(theme)
-        self.page_weather.set_theme(theme)
-        self.page_performance.set_theme(theme)
-        self.page_storage.set_theme(theme)
-        self.page_battery.set_theme(theme)
-        self.page_gen.set_theme(theme)
+        self._style_page(self.stack.currentWidget())
+        QTimer.singleShot(STYLE_CATCHUP_DELAY_MS, lambda gen=self._theme_gen: self._style_next_page(gen))
         self.dot_field.set_theme(theme)
 
         # Atualiza a paleta do menu do Tray em tempo real
@@ -773,6 +802,33 @@ class AimedgetHubWindow(QMainWindow):
             text_hex=theme.titlebar,   # texto do título = cor da barra: invisível na janela, mas o nome aparece no preview da taskbar
             is_dark=theme.is_dark,
         )
+
+
+    # --- Tema por página ---
+
+    def _style_page(self, page):
+        """Dá à página a folha e o tema atuais, se ainda não os tem."""
+        if page is None or getattr(page, "_hub_qss", None) is self._theme_qss:
+            return
+        page._hub_qss = self._theme_qss
+        page.setStyleSheet(self._theme_qss)
+        page.set_theme(self._current_theme)
+
+    def pending_theme_pages(self) -> list:
+        """Páginas que ainda esperam o tema atual (testes/diagnóstico)."""
+        pages = (self.stack.widget(i) for i in range(self.stack.count()))
+        return [p for p in pages if getattr(p, "_hub_qss", None) is not self._theme_qss]
+
+    def _style_next_page(self, gen: int):
+        """Uma página escondida por volta do laço, com respiro entre elas: o tema chega a todas sem uma travada só."""
+        if gen != self._theme_gen or self._quitting:
+            return   # outra troca começou: ela agenda a própria
+        pending = self.pending_theme_pages()
+        if not pending:
+            return
+        self._style_page(pending[0])
+        if len(pending) > 1:
+            QTimer.singleShot(STYLE_CATCHUP_STEP_MS, lambda: self._style_next_page(gen))
 
 
 if __name__ == "__main__":

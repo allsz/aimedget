@@ -72,6 +72,12 @@ que estiverem secas.
   4 px 160 ms depois; desligando, o título sai e os anéis só sobem depois de 160 ms, via `layout_header`); Nomes =
   "Letra a letra" (onda pelas letras, anéis nas molas de sempre); Dispositivo ↔ Tipo = "Morph de largura" (a caixa do
   texto vai da largura antiga à nova pela curva da MORPH e os textos se cruzam dentro dela).
+- **Armar/desarmar o Alarme ("Voo do horário")** (`mode_motion.ArmFlight`, pintura em
+  `app/widgets/timer/skins/arm_flight_paint.py`, protótipo `mockups/shinra-alarm-arm-label.html`, estilo 04): armado, o
+  nome do modo é só o horário. Ao armar, HH:MM sai dos números grandes e voa encolhendo até o lugar do nome na mola
+  SLIDE (465 ms), "Alarme" some e a contagem entra por baixo; desarmar é o caminho de volta. Vale nas skins que mostram
+  o nome (Padrão, Nothing Dot, pacotes de arte): cada uma entrega `paint_label`/`paint_digits` (com `slot_fx`) e as
+  caixas da maiúscula. Outro rótulo no mesmo modo (outro horário, Concluído) usa `ModeChange.start_label`.
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
 - **Relógio no vblank:** animação quadro a quadro usa `FrameTimer` (`app/core/frame_clock.py`) ou `ClockAnimation`

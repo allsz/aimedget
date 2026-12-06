@@ -482,16 +482,22 @@ def resolve_theme(preference: str, accent=_UNSET) -> HubTheme:
     return with_accent(base, accent)
 
 
+# A parte da folha que não muda com o tema. Fica na janela do Hub (e só ela): trocar a folha de um widget refaz o
+# estilo de toda a descendência, então a janela nunca troca a dela; quem recebe o tema é o sidebar e cada página.
+HUB_BASE_STYLESHEET = """
+    * {
+        font-family: 'Inter', 'Segoe UI Variable', -apple-system, sans-serif;
+    }
+"""
+
+
 def get_hub_stylesheet(t: HubTheme) -> str:
     """
     Gera a folha de estilo (QSS) com rigor tipográfico e espacial:
     - Tipografia única: Inter, Segoe UI Variable, sans-serif.
     - Hierarquia limpa sem ruído visual.
     """
-    return f"""
-    * {{
-        font-family: 'Inter', 'Segoe UI Variable', -apple-system, sans-serif;
-    }}
+    return HUB_BASE_STYLESHEET + f"""
 
     /* Tooltips: pequenos, no painel do tema (o padrão do Qt herda a fonte grande e a cor do sistema) */
     QToolTip {{

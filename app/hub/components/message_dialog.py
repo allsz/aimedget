@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
 
 from app.core.i18n import t
 from app.hub.dwm_helper import apply_windows_dwm_titlebar
-from app.hub.theme import HubTheme
+from app.hub.theme import HubTheme, get_hub_stylesheet
 from app.hub.components.chips import chip
 from app.hub.ui_tokens import CHIP_GAP
 
@@ -91,7 +91,8 @@ class MessageDialog(QDialog):
         self.setWindowTitle(title)
         self.setModal(True)
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
-        self.setStyleSheet(f"QDialog {{ background: {theme.bg}; }}")
+        # A folha do Hub inteira (chips, fonte): o diálogo pode ser filho da janela, que só tem a parte fixa dela
+        self.setStyleSheet(get_hub_stylesheet(theme) + f"QDialog {{ background: {theme.bg}; }}")
         self.setFixedWidth(CONTENT_WIDTH)
 
         dark, light = _TONES.get(kind, _TONES["info"])
