@@ -44,6 +44,8 @@ CITY_STEP_COOLDOWN_S = 0.25  # pausa mínima entre duas trocas de cidade ou de p
 
 class WeatherCard(FloatingCard):
     ANCHOR_KEY = "weather"
+    GROUP_SECTION = "weather_widget"
+    SHAPE_KEY = "card_shape_minimal"   # o tamanho que a skin Mínima lembra (formato livre)
     refresh_requested = Signal()
     units_changed = Signal(str)            # 'c' / 'f'
     forecast_mode_changed = Signal(str)    # 'daily' / 'hourly'
@@ -65,8 +67,38 @@ class WeatherCard(FloatingCard):
 
     def _on_before_show(self):
         self.state.animated = animations_enabled()
+        self.state.hover.set(False, self.now(), False)   # reaberto: o hover começa recolhido (o enterEvent reabre)
+
+    def _is_minimal(self) -> bool:
+        from app.widgets.weather import font_skins
+        return self.state.skin_id == font_skins.MINIMAL_SKIN
+
+    # --- Formato livre (skin Mínima) ---
+
+    def free_shape_active(self) -> bool:
+        return self._is_minimal()
+
+    def remembered_free_shape(self):
+        saved = config_manager.get_weather(self.SHAPE_KEY, None)
+        if isinstance(saved, (list, tuple)) and len(saved) >= 2:
+            try:
+                return float(saved[0]), float(saved[1])
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def save_free_shape(self, w: float, h: float):
+        config_manager.set_weather(self.SHAPE_KEY, [round(float(w), 1), round(float(h), 1)])
+
+    def _on_hover_changed(self, hovered: bool):
+        if self._is_minimal():
+            self.state.hover.set(hovered, self.now(), self.state.animated and self.isVisible())
+            self.kick()
 
     def _card_needs_frames(self, now: float) -> bool:
+        if self._is_minimal():
+            # Parado sem hover: nada anda (zero quadros); com o ícone à vista, ele tem a vida dele
+            return self.state.animated and self.state.hover.shown(now)
         return self.state.animated
 
     def _card_is_busy(self, now: float) -> bool:
@@ -76,6 +108,11 @@ class WeatherCard(FloatingCard):
         """Céu limpo ou nublado anda poucos px por segundo: menos quadros, mesmo movimento (ver ambient_interval_ms).
         Nothing Dot e Midnight têm desenho próprio e seguem nos 33 ms."""
         from app.widgets.weather import font_skins
+        if self._is_minimal():
+            from app.widgets.weather.minimal_icons import icon_speed, kind_for
+            from app.widgets.weather.minimal_painter import ICON_SIZE
+            px = self._render_scale() * ICON_SIZE / 24.0 * (self.devicePixelRatioF() or 1.0)
+            return ambient_interval_ms(self, icon_speed(kind_for(self.state.icon.current)) * px)
         if font_skins.is_nothing_skin(self.state.skin_id) or self.state.skin_id == font_skins.MIDNIGHT_SKIN:
             return AMBIENT_FRAME_MS
         px = self.card_rect().width() / CARD_W * (self.devicePixelRatioF() or 1.0)
@@ -87,14 +124,16 @@ class WeatherCard(FloatingCard):
         from app.widgets.weather import font_skins
         from app.widgets.weather.theme import load_user_theme
         theme = self._nothing_theme(font_skins.is_nothing_skin(self.state.skin_id), load_user_theme)
-        paint_card(p, rect, self.state, now, cache=self._paint_cache, nothing_theme=theme)
+        paint_card(p, rect, self.state, now, cache=self._paint_cache, nothing_theme=theme, shape=self.card_shape())
 
     # --- Mouse e teclado ---
 
     def _grip_blocked(self, card_pos: QPointF) -> bool:
-        return tab_rect(4).contains(card_pos)
+        return not self._is_minimal() and tab_rect(4).contains(card_pos)
 
     def _on_card_press(self, card_pos: QPointF) -> bool:
+        if self._is_minimal():
+            return False   # sem abas: o cartão inteiro arrasta
         tab = tab_at(card_pos)
         if tab >= 0 and self.state.days and not self.state.message:
             self.state.pressed_tab = tab
@@ -104,7 +143,7 @@ class WeatherCard(FloatingCard):
         return False
 
     def _on_card_hover(self, card_pos: QPointF, grip: bool) -> bool:
-        tab = tab_at(card_pos) if not self.state.message and not grip else -1
+        tab = tab_at(card_pos) if not self.state.message and not grip and not self._is_minimal() else -1
         if tab != self.state.hovered_tab:
             self.state.hovered_tab = tab
             self.update()
@@ -236,6 +275,10 @@ class WeatherCard(FloatingCard):
         menu.addMenu(units_menu)
 
         menu.addSeparator()
+        if self.has_custom_shape():   # skin Mínima com tamanho próprio: só aparece quando há o que desfazer
+            act_reset = QAction(t("menu_reset_size"), self)
+            act_reset.triggered.connect(self.reset_card_shape)
+            menu.addAction(act_reset)
         act_configure = QAction(t("menu_configure_widget"), self)
         act_configure.triggered.connect(self.configure_requested.emit)
         menu.addAction(act_configure)

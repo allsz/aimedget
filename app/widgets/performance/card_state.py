@@ -5,7 +5,7 @@ transição suave entre abas (respeitando as animações do Windows) e texto de 
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from app.core.i18n import t
 from app.services.fps_service import FpsReading
@@ -16,7 +16,8 @@ ALL_METRICS = ("fps", "cpu", "gpu", "vram", "ram")
 METRICS = BASE_METRICS
 SKIN_FLUENT = "fluent"
 SKIN_NOTHING_DOT = "nothing_dot"
-PERFORMANCE_SKINS = (SKIN_FLUENT, SKIN_NOTHING_DOT)
+SKIN_MINIMAL = "minimal"   # nome + valor e um gráfico de linha; formato livre (minimal_skin.py)
+PERFORMANCE_SKINS = (SKIN_FLUENT, SKIN_NOTHING_DOT, SKIN_MINIMAL)
 HISTORY_LEN = 60
 PAST = -1e9
 SELECT_DUR = 0.240   # s: deslize da pílula e morph ponto <-> barra
@@ -93,6 +94,13 @@ class PerformanceState:
     history: dict[str, deque[float]] = field(
         default_factory=lambda: {m: deque(maxlen=HISTORY_LEN) for m in ALL_METRICS}
     )
+    sample_counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(ALL_METRICS, 0))
+    # Skin Mínima: página "Todos", cor do gráfico (blue | metric | accent), arranjo de "Todos" (auto | grid | row |
+    # col) e o movimento dela (MinimalPerfView, criado na primeira pintura)
+    minimal_all: bool = False
+    minimal_color: str = "blue"
+    minimal_layout: str = "auto"
+    minimal: Any = None
 
     def __post_init__(self):
         self.metric_order = normalize_metric_order(self.metric_order)
@@ -140,6 +148,7 @@ class PerformanceState:
         for key, val in values.items():
             if val is not None:
                 self.history[key].append(min(100.0, max(0.0, float(val))))
+                self.sample_counts[key] += 1
 
     def push_fps(self, reading: FpsReading, now: Optional[float] = None):
         self.fps_reading = reading
@@ -147,6 +156,7 @@ class PerformanceState:
             self.fps_clear_t0 = PAST
             self.fps_clear_samples.clear()
             self.history["fps"].append(max(0.0, float(reading.fps)))
+            self.sample_counts["fps"] += 1
         elif self.history["fps"]:
             if self.animated and now is not None:
                 self.fps_clear_samples = list(self.history["fps"])

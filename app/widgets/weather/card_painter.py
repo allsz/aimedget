@@ -81,9 +81,10 @@ def paint_card(
     nothing_theme=None,
     hub_theme=None,
     midnight_theme: str | None = None,
+    shape: tuple[float, float] | None = None,
 ):
     """
-    Desenha o cartão em `rect` (proporção 300:262).
+    Desenha o cartão em `rect` (proporção 300:262; a skin Mínima, no formato livre `shape`).
 
     `hub_theme`: aparência do app para o tema "Aimedget" da Nothing Dot (a miniatura do Hub passa a do Hub; sem ela,
     o widget vivo usa a guardada em `live_hub_theme`).
@@ -92,6 +93,12 @@ def paint_card(
     textos + abas ficam num pixmap enquanto nenhuma troca está em curso. Sem `cache` (miniatura do Hub), tudo é
     desenhado direto, em resolução cheia.
     """
+    if state.skin_id == font_skins.MINIMAL_SKIN:
+        from app.core.nothing_theme import live_hub_theme
+        from app.widgets.weather.minimal_painter import DEFAULT_SHAPE, paint_minimal_card
+        paint_minimal_card(p, rect, shape or DEFAULT_SHAPE, state, now,
+                           hub_theme if hub_theme is not None else live_hub_theme())
+        return
     s = rect.width() / CARD_W
     dpr = p.device().devicePixelRatioF() if p.device() is not None else 1.0
     # Canto do cartão num pixel inteiro da tela: o pixmap de textos é colado sem reamostrar (nítido e sem deslocar)

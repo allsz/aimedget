@@ -9,12 +9,13 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
 from app.core.config_manager import config_manager
 from app.core.i18n import t
 from app.core.preview_card import PreviewCard
-from app.hub.components.collapsible_section import skin_and_theme_block
+from app.hub.components.collapsible_section import CollapsibleSection, skin_and_theme_block
 from app.hub.components.help_badge import HelpBadge
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.position_picker import PositionPicker
 from app.hub.components.responsive_grid import ResponsiveCardGrid
 from app.hub.components.shortcut_picker import ShortcutPicker
+from app.hub.components.tab_pill import ChipGroup
 from app.hub.components.scale_card import ScaleCard
 from app.hub.components.theme_gallery import ThemeGalleryCard
 from app.core.screen_metrics import SCALE_PCT_MAX, SCALE_PCT_MIN
@@ -23,7 +24,7 @@ from app.hub.service_bridge import get_service_bridge
 from app.hub.theme import HubTheme, THEME_LIGHT
 from app.services.fps_service import fps_capability_status, perf_log_users_group_name, request_fps_permission
 from app.widgets.performance import init_performance_skin_specs
-from app.widgets.performance.card_state import SKIN_NOTHING_DOT
+from app.widgets.performance.card_state import SKIN_MINIMAL, SKIN_NOTHING_DOT
 from app.widgets.performance.theme import loader as perf_theme_loader
 from app.widgets.performance.theme_specs import make_theme_spec as make_perf_theme_spec
 from app.hub.ui_tokens import INLINE_GAP, ROWS_GAP
@@ -84,6 +85,11 @@ class PerformancePage(BaseHubPage):
             self.content_layout.spacing(),
             self.controller.active_skin_name == SKIN_NOTHING_DOT,
         )
+        # Opções da skin Mínima: abrem logo abaixo das skins, só com ela escolhida
+        self.minimal_section = CollapsibleSection(self._build_minimal_card(), gap=self.content_layout.spacing(),
+                                                  opened=self.controller.active_skin_name == SKIN_MINIMAL)
+        self.minimal_section.keep_steady(card)
+        skin_block.layout().insertWidget(1, self.minimal_section)
         self.content_layout.addWidget(skin_block)
 
         # 2b. Tamanho (depois de escolher a skin)
@@ -201,6 +207,59 @@ class PerformancePage(BaseHubPage):
 
         self.content_layout.addStretch()
 
+    def _build_minimal_card(self):
+        card, col = self._card(vertical=True)
+        col.setSpacing(ROWS_GAP)
+        header = QLabel(t("perf_min_title"))
+        header.setStyleSheet("font-size: 14px; font-weight: 600;")
+        self._texts.append((header, "perf_min_title"))
+        col.addWidget(header)
+
+        row = QHBoxLayout()
+        row.setSpacing(INLINE_GAP)
+        info = self._info("perf_min_color_title", "")
+        row.addLayout(info, stretch=1)
+        row.setAlignment(info, Qt.AlignmentFlag.AlignVCenter)
+        self._min_color = ChipGroup(
+            [(k, t(f"perf_min_color_{k}")) for k in ("blue", "metric", "accent")],
+            self._on_minimal_color, self._theme, selected=self.controller.minimal_color(), parent=card,
+            segmented=True,
+        )
+        row.addWidget(self._min_color, alignment=Qt.AlignmentFlag.AlignVCenter)
+        col.addLayout(row)
+        col.addWidget(self._divider())
+
+        row = QHBoxLayout()
+        row.setSpacing(INLINE_GAP)
+        info = self._info("perf_min_layout_title", "", help_key="perf_min_layout_help")
+        row.addLayout(info, stretch=1)
+        row.setAlignment(info, Qt.AlignmentFlag.AlignVCenter)
+        self._min_layout = ChipGroup(
+            [(k, t(f"perf_min_layout_{k}")) for k in ("auto", "grid", "row", "col")],
+            self._on_minimal_layout, self._theme, selected=self.controller.minimal_layout(), parent=card,
+            segmented=True,
+        )
+        row.addWidget(self._min_layout, alignment=Qt.AlignmentFlag.AlignVCenter)
+        col.addLayout(row)
+        return card
+
+    def _on_minimal_color(self, mode: str):
+        self.controller.set_minimal_color(mode)
+        self._min_color.set_selected(self.controller.minimal_color())
+        pc = self._skin_cards.get(SKIN_MINIMAL)
+        state = getattr(pc, "_state", None)
+        if pc is not None and state is not None and state.minimal_color != self.controller.minimal_color():
+            from app.core.theme_crossfade import MODE_DURATION_MS, theme_crossfade
+            # A miniatura passa à cor nova no mesmo tempo do widget, sem encolher (o cartão por baixo é o mesmo)
+            with theme_crossfade(pc, MODE_DURATION_MS, 0.0):
+                state.minimal_color = self.controller.minimal_color()
+                pc._invalidate_cache()
+                pc.update()
+
+    def _on_minimal_layout(self, layout: str):
+        self.controller.set_minimal_layout(layout)
+        self._min_layout.set_selected(self.controller.minimal_layout())
+
     def _sync_size(self):
         """Chip Automático e polegar seguem o cartão (inclusive enquanto ele anima até o tamanho novo)."""
         pct = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(round(self.controller.skin.scale() * 100))))
@@ -254,6 +313,8 @@ class PerformancePage(BaseHubPage):
             card.set_selected(key == skin_id)
         if hasattr(self, "theme_section"):
             self.theme_section.set_open(skin_id == SKIN_NOTHING_DOT)
+        if hasattr(self, "minimal_section"):
+            self.minimal_section.set_open(skin_id == SKIN_MINIMAL)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -271,11 +332,16 @@ class PerformancePage(BaseHubPage):
             label.setText(txt)
             if label in self._subs:
                 label.setVisible(bool(txt))
-        if hasattr(self, "_skin_cards") and "fluent" in self._skin_cards:
-            card = self._skin_cards["fluent"]
-            card._spec.title = t("perf_skin_label")
-            card._invalidate_cache()
-            card.update()
+        for sid, key in (("fluent", "perf_skin_label"), (SKIN_MINIMAL, "skin_minimal")):
+            card = getattr(self, "_skin_cards", {}).get(sid)
+            if card is not None:
+                card._spec.title = t(key)
+                card._invalidate_cache()
+                card.update()
+        for group, prefix, keys in ((self._min_color, "perf_min_color_", ("blue", "metric", "accent")),
+                                    (self._min_layout, "perf_min_layout_", ("auto", "grid", "row", "col"))):
+            for k in keys:
+                group.button(k).setText(t(prefix + k))
         self.scale_card.retranslate()
         if hasattr(self, "theme_picker"):
             self.theme_picker.retranslate_ui()
@@ -291,6 +357,6 @@ class PerformancePage(BaseHubPage):
             sub.setStyleSheet(f"color: {theme.mute}; font-size: {px};")
         for card in getattr(self, "_skin_cards", {}).values():
             card.set_theme(theme)
-        for w in (self.scale_card, self.theme_picker, self.pos_picker, self.hk_picker, self.fps_help, self.sw_fps, self.sw_remember, self.sw_desktop, self.sw_startup):
+        for w in (self.scale_card, self.theme_picker, self.pos_picker, self.hk_picker, self.fps_help, self.sw_fps, self.sw_remember, self.sw_desktop, self.sw_startup, self._min_color, self._min_layout):
             if hasattr(w, "set_theme"):
                 w.set_theme(theme)

@@ -16,6 +16,7 @@ from app.core.paths import ASSETS_DIR
 DEFAULT_SKIN = "glass"
 NOTHING_DOT_SKIN = "nothing_dot"
 MIDNIGHT_SKIN = "midnight"
+MINIMAL_SKIN = "minimal"   # só a temperatura; o hover revela ícone, C/F e cidade (minimal_painter.py)
 WEATHER_FONTS_DIR = os.path.join(ASSETS_DIR, "fonts", "weather")
 _FONT_EXTS = (".ttf", ".otf")
 
@@ -36,11 +37,12 @@ _loaded: dict[str, FontSkin] = {}   # caminho -> skin (cada arquivo é registrad
 
 
 def discover() -> list:
-    """Skins disponíveis agora (Glass, Nothing Dot, Midnight e fontes .ttf/.otf da pasta)."""
+    """Skins disponíveis agora (Glass, Nothing Dot, Midnight, Mínima e fontes .ttf/.otf da pasta)."""
     skins = [
         FontSkin(DEFAULT_SKIN, "", "Glass"),
         FontSkin(NOTHING_DOT_SKIN, "", "Nothing Dot"),
         FontSkin(MIDNIGHT_SKIN, "", "Midnight"),
+        FontSkin(MINIMAL_SKIN, "", "Minimal"),
     ]
     if not os.path.isdir(WEATHER_FONTS_DIR):
         return skins

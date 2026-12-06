@@ -25,6 +25,7 @@ from app.widgets.performance.card_state import (
     HISTORY_LEN,
     METRIC_COLORS,
     METRIC_LABELS,
+    SKIN_MINIMAL,
     SKIN_NOTHING_DOT,
     PerformanceState,
 )
@@ -155,11 +156,18 @@ def paint_performance_card(
     now: float = 0.0,
     nothing_theme=None,
     hub_theme=None,
+    shape: tuple[float, float] | None = None,
 ):
-    """Desenha o cartão de desempenho inteiro escalado para `rect` (proporção 300:262).
+    """Desenha o cartão de desempenho inteiro escalado para `rect` (proporção 300:262; a skin Mínima, no formato
+    livre `shape`).
 
     `hub_theme`: aparência do app para o tema "Aimedget" da Nothing Dot (miniaturas do Hub passam a do Hub;
     sem ela, o widget vivo usa a do app guardada em `live_hub_theme`)."""
+    if state.skin_id == SKIN_MINIMAL:
+        from app.core.nothing_theme import live_hub_theme
+        from app.widgets.performance.minimal_skin import paint_minimal
+        paint_minimal(p, rect, state, now, hub_theme if hub_theme is not None else live_hub_theme(), shape)
+        return
     s = rect.width() / CARD_W
     dpr = p.device().devicePixelRatioF() if p.device() is not None else 1.0
     origin = p.transform().map(rect.topLeft())

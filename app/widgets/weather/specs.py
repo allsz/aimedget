@@ -13,6 +13,7 @@ from app.widgets.weather import conditions as cond
 from app.widgets.weather import font_skins
 from app.widgets.weather.card_painter import paint_card
 from app.widgets.weather.card_state import PAST, CardState, DayView
+from app.widgets.weather.minimal_painter import DEFAULT_SHAPE as MINIMAL_SHAPE
 from app.widgets.weather.sky_painter import CARD_H, CARD_W
 
 PREVIEW_NOW = 3.2   # instante fixo da miniatura (a deriva e as gotas param num ponto bonito)
@@ -45,16 +46,20 @@ def mock_state(font_family: str = "", skin_id: str = font_skins.DEFAULT_SKIN) ->
             state.midnight_preview_minute = 18 * 60 + 12
     names = {key: t(f"weather_cond_{key}") for key in cond.ALL_CONDITIONS}
     state.set_days("San Francisco", days, names, PAST, animate=False)
+    if skin_id == font_skins.MINIMAL_SKIN:
+        state.preview_hover = True   # a miniatura mostra o que o hover revela
     return state
 
 
 def paint_weather(p: QPainter, rect: QRectF, state, theme=None):
-    """Encaixa o cartão (300:262) no retângulo, centralizado."""
+    """Encaixa o cartão (300:262; a skin Mínima, 280:252) no retângulo, centralizado."""
     state = state or mock_state()
-    scale = min(rect.width() / CARD_W, rect.height() / CARD_H)
-    w, h = CARD_W * scale, CARD_H * scale
+    minimal = state.skin_id == font_skins.MINIMAL_SKIN
+    cw, ch = MINIMAL_SHAPE if minimal else (CARD_W, CARD_H)
+    scale = min(rect.width() / cw, rect.height() / ch)
+    w, h = cw * scale, ch * scale
     target = QRectF(rect.x() + (rect.width() - w) / 2, rect.y() + (rect.height() - h) / 2, w, h)
-    paint_card(p, target, state, PREVIEW_NOW)
+    paint_card(p, target, state, PREVIEW_NOW, hub_theme=theme if minimal else None, shape=(cw, ch))
 
 
 def init_weather_spec() -> WidgetSpec:
@@ -85,6 +90,8 @@ def init_weather_skin_specs() -> list:
             title = t("weather_skin_glass")
         elif skin.id == font_skins.MIDNIGHT_SKIN:
             title = t("weather_skin_midnight")
+        elif skin.id == font_skins.MINIMAL_SKIN:
+            title = t("skin_minimal")
         else:
             title = skin.title
         specs.append(SkinSpec(
@@ -92,7 +99,7 @@ def init_weather_skin_specs() -> list:
             widget_id="weather",
             title=title,
             subtitle="",
-            natural_size=QSizeF(CARD_W, CARD_H),
+            natural_size=QSizeF(*MINIMAL_SHAPE) if sid == font_skins.MINIMAL_SKIN else QSizeF(CARD_W, CARD_H),
             paint=paint_weather,
             mock_state=lambda f=family, s=sid: mock_state(f, s),
         ))

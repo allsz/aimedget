@@ -62,7 +62,7 @@ class TestNothingDotSkins(unittest.TestCase):
 
     def test_performance_nothing_dot_scroll_and_dropdown(self):
         ids = [s.id for s in init_performance_skin_specs()]
-        self.assertEqual(ids, [SKIN_FLUENT, SKIN_NOTHING_DOT])
+        self.assertEqual(ids, [SKIN_FLUENT, SKIN_NOTHING_DOT, "minimal"])
 
         card = PerformanceCard(fps_enabled=True, skin_id=SKIN_NOTHING_DOT)
         picked = []

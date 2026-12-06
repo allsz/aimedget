@@ -6,6 +6,7 @@ fixação na área de trabalho com onda de pontos e suporte ao Win+D.
 """
 
 import math
+import time
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QAction, QPainter
@@ -16,7 +17,7 @@ from app.core.config_manager import config_manager
 from app.core.i18n import t
 from app.core.widget_animator import animations_enabled
 from app.hub.theme import resolve_theme
-from app.ui_components.floating_card import CARD_H, CARD_W, SCALES, FloatingCard
+from app.ui_components.floating_card import CARD_H, CARD_W, SCALES, FloatingCard, ambient_interval_ms
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
 from app.widgets.performance.card_painter import (
@@ -34,14 +35,21 @@ from app.widgets.performance.card_state import (
     ALL_METRICS,
     PERFORMANCE_SKINS,
     SKIN_FLUENT,
+    SKIN_MINIMAL,
     SKIN_NOTHING_DOT,
     PerformanceState,
     normalize_metric_order,
 )
 
 
+WHEEL_THRESHOLD = 0.75      # fração de entalhe que conta como um passo (touchpads de alta resolução)
+PAGE_STEP_COOLDOWN_S = 0.16  # skin Mínima: pausa mínima entre duas páginas pela roda
+
+
 class PerformanceCard(FloatingCard):
     ANCHOR_KEY = "performance"
+    GROUP_SECTION = "performance_widget"
+    SHAPE_KEY = "card_shape_minimal"   # o tamanho que a skin Mínima lembra (formato livre)
     metric_selected = Signal(str)
     metric_order_changed = Signal(list)
     skin_switch_requested = Signal(str)
@@ -69,7 +77,75 @@ class PerformanceCard(FloatingCard):
         self._drag_grab_dy: float = 0.0
         self._last_reorder_tick: float = 0.0
         self._reorder_filter_installed: bool = False
+        self._wheel_acc = 0.0
+        self._last_page_step = 0.0
         super().__init__(scale=scale, desktop_mode=desktop_mode, card_w=CARD_W, card_h=CARD_H)
+
+    # --- Skin Mínima: formato livre, páginas e hover ---
+
+    def _is_minimal(self) -> bool:
+        return self.state.skin_id == SKIN_MINIMAL
+
+    def _minimal_view(self):
+        from app.widgets.performance.minimal_skin import MinimalPerfView
+        if self.state.minimal is None:
+            self.state.minimal = MinimalPerfView()
+        return self.state.minimal
+
+    def free_shape_active(self) -> bool:
+        return self._is_minimal()
+
+    def remembered_free_shape(self):
+        saved = config_manager.get_performance(self.SHAPE_KEY, None)
+        if isinstance(saved, (list, tuple)) and len(saved) >= 2:
+            try:
+                return float(saved[0]), float(saved[1])
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def save_free_shape(self, w: float, h: float):
+        config_manager.set_performance(self.SHAPE_KEY, [round(float(w), 1), round(float(h), 1)])
+
+    def _on_shape_changed(self):
+        """Cartão pequeno demais para "Todos": volta à última métrica vista (o ponto de "Todos" some)."""
+        if not (self._is_minimal() and self.state.minimal_all):
+            return
+        from app.widgets.performance.minimal_skin import all_fits
+        w, h = self.card_shape()
+        if not all_fits(w, h, self.state.minimal_layout):
+            self.set_minimal_all(False)
+
+    def set_minimal_all(self, on: bool):
+        on = bool(on)
+        if on == self.state.minimal_all:
+            return
+        self.state.minimal_all = on
+        config_manager.set_performance("minimal_all", on)
+        self.kick()
+
+    def _on_hover_changed(self, hovered: bool):
+        if self._is_minimal():
+            self._minimal_view().hovered = hovered
+            self.kick()
+
+    def step_minimal_page(self, direction: int):
+        """Roda/teclas na skin Mínima: CPU, GPU, RAM, VRAM, FPS e "Todos" (quando cabe), dando a volta."""
+        from app.widgets.performance.minimal_skin import ALL, pages
+        w, h = self.card_shape()
+        order = pages(self.state.fps_enabled, w, h, self.state.minimal_layout)
+        view = self._minimal_view()
+        cur = view.wanted_page(self.state, w, h)
+        i = order.index(cur) if cur in order else 0
+        nxt = order[(i + direction) % len(order)]
+        view.scroll_dir = 1 if direction > 0 else -1
+        view.last_scroll = self.now()
+        if nxt == ALL:
+            self.set_minimal_all(True)
+            return
+        self.set_minimal_all(False)
+        self.metric_selected.emit(nxt)
+        self.kick()
 
     # --- Ciclo de vida e relógio ---
 
@@ -109,9 +185,22 @@ class PerformanceCard(FloatingCard):
             self.state.dropdown_progress = target
 
     def _card_is_busy(self, now: float) -> bool:
+        if self._is_minimal():
+            return self.state.animated and self._minimal_view().busy(now)
         self._step_dropdown(now)
         self._decay_pill_offsets(now)
         return self.state.transitions_busy(now)
+
+    def _card_needs_frames(self, now: float) -> bool:
+        # Mínima: a linha desliza sem parar enquanto há medição (modo ambiente, ver _ambient_interval_ms)
+        return self._is_minimal() and self.state.animated and self._minimal_view().gliding()
+
+    def _ambient_interval_ms(self) -> int:
+        if self._is_minimal():
+            from app.widgets.performance.minimal_skin import N, SAMPLE_S
+            px = self._render_scale() * (self.devicePixelRatioF() or 1.0)
+            return ambient_interval_ms(self, self.card_shape()[0] / (N - 3) / SAMPLE_S * px)
+        return super()._ambient_interval_ms()
 
     def set_skin(self, skin_id: str):
         sid = skin_id if skin_id in PERFORMANCE_SKINS else SKIN_FLUENT
@@ -124,6 +213,7 @@ class PerformanceCard(FloatingCard):
         self.state.dropdown_hovered = -1
         self.state.trigger_hovered = False
         self.state.skin_id = sid
+        self.apply_skin_shape()   # a Mínima tem formato livre (o lembrado dela); as outras, o 300 x 262
         self.update()
 
     def set_dropdown_open(self, open_: bool):
@@ -204,7 +294,8 @@ class PerformanceCard(FloatingCard):
     def paint_card_content(self, p: QPainter, rect: QRectF, now: float):
         from app.widgets.performance.theme import load_user_theme
         theme = self._nothing_theme(self.state.skin_id == SKIN_NOTHING_DOT, load_user_theme)
-        paint_performance_card(p, rect, self.state, pinned=self._desktop_mode, now=now, nothing_theme=theme)
+        paint_performance_card(p, rect, self.state, pinned=self._desktop_mode, now=now, nothing_theme=theme,
+                               shape=self.card_shape())
 
     # --- Interação (pílulas de métrica, reordenação, arraste, teclado) ---
 
@@ -212,6 +303,8 @@ class PerformanceCard(FloatingCard):
         return len(self.state.visible_metrics())
 
     def _on_card_press(self, card_pos: QPointF) -> bool:
+        if self._is_minimal():
+            return False   # sem botões: o cartão inteiro arrasta
         if self.state.skin_id == SKIN_NOTHING_DOT:
             visible = self.state.visible_metrics()
             count = len(visible)
@@ -285,6 +378,8 @@ class PerformanceCard(FloatingCard):
         return True
 
     def _on_card_hover(self, card_pos: QPointF, grip: bool) -> bool:
+        if self._is_minimal():
+            return False
         if self.state.skin_id == SKIN_NOTHING_DOT:
             count = self._pill_count()
             if self.state.dropdown_open:
@@ -352,6 +447,19 @@ class PerformanceCard(FloatingCard):
         self.state.dropdown_hovered = -1
 
     def wheelEvent(self, event):
+        if self._is_minimal() and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            dy = event.angleDelta().y()
+            if dy:
+                self._wheel_acc += dy / 120.0
+                if abs(self._wheel_acc) >= WHEEL_THRESHOLD:
+                    direction = 1 if self._wheel_acc < 0 else -1
+                    self._wheel_acc = 0.0
+                    now = time.monotonic()
+                    if now - self._last_page_step >= PAGE_STEP_COOLDOWN_S:
+                        self._last_page_step = now
+                        self.step_minimal_page(direction)
+            event.accept()
+            return
         if self.state.skin_id == SKIN_NOTHING_DOT and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
             delta = event.angleDelta().y()
             if delta != 0:
@@ -376,6 +484,9 @@ class PerformanceCard(FloatingCard):
         if self.state.reorder_mode and event.key() == Qt.Key.Key_Escape:
             self.set_reorder_mode(False)
             event.accept()
+            return
+        if self._is_minimal() and event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            self.step_minimal_page(1 if event.key() == Qt.Key.Key_Down else -1)
             return
         visible = self.state.visible_metrics()
         if event.key() == Qt.Key.Key_Down:
@@ -425,11 +536,17 @@ class PerformanceCard(FloatingCard):
         menu.add_action_bar(bar_items)
 
         skins_menu = FluentMusicMenu(t("menu_skins"), menu, theme=theme)
-        for sid, label in ((SKIN_FLUENT, t("perf_skin_label")), (SKIN_NOTHING_DOT, "Nothing Dot")):
+        for sid, label in ((SKIN_FLUENT, t("perf_skin_label")), (SKIN_NOTHING_DOT, "Nothing Dot"),
+                           (SKIN_MINIMAL, t("skin_minimal"))):
             act = QAction(label, self)
             skins_menu.set_trailing_check(act, self.state.skin_id == sid)
             act.triggered.connect(lambda checked=False, k=sid: self.skin_switch_requested.emit(k))
             skins_menu.addAction(act)
+        if self.has_custom_shape():   # só aparece quando há o que desfazer
+            skins_menu.addSeparator()
+            act_reset = QAction(t("menu_reset_size"), self)
+            act_reset.triggered.connect(self.reset_card_shape)
+            skins_menu.addAction(act_reset)
         menu.addMenu(skins_menu)
 
         menu.addSeparator()

@@ -82,6 +82,21 @@ def _drive(card, *sections) -> list[int]:
     return seen
 
 
+def _paint_minimal_weather(p, theme):
+    from app.widgets.weather import font_skins
+    from app.widgets.weather.card_painter import paint_card
+    from app.widgets.weather.specs import mock_state
+    state = mock_state("", font_skins.MINIMAL_SKIN)
+    state.preview_hover = False
+    paint_card(p, QRectF(0, 0, 140, 126), state, 0.0, hub_theme=theme, shape=(280.0, 252.0))
+
+
+def _paint_minimal_perf(p, theme):
+    from app.widgets.performance.card_painter import paint_performance_card
+    from app.widgets.performance.specs import mock_state
+    paint_performance_card(p, QRectF(0, 0, 140, 126), mock_state("minimal"), hub_theme=theme, shape=(280.0, 252.0))
+
+
 class PaletteTests(unittest.TestCase):
     def test_every_mode_and_backdrop_has_a_ramp(self):
         for mode in AUTUMN_THEMES:
@@ -120,11 +135,19 @@ class PaletteTests(unittest.TestCase):
                 p.end()
                 key = keys.get(theme.mode, theme.mode)
                 dot = _resolve_nothing_colors(theme, timer_theme.app_timer_theme())
+                minimal = {}
+                for name, paint in (("minimal weather", _paint_minimal_weather), ("minimal perf", _paint_minimal_perf)):
+                    m_img = QPixmap(140, 126).toImage()
+                    m_img.fill(0)
+                    mp = QPainter(m_img)
+                    paint(mp, theme)
+                    mp.end()
+                    minimal[name] = m_img.pixelColor(70, 14)
                 found = {
                     "mixer": mixer_theme_from_hub(theme).card_bg, "keylock": keylock_theme_from_hub(theme).card_bg,
                     "dots": resolve_nothing_theme(APP_NOTHING_THEME, theme).card_bg, "dot timer": dot["card_bg"],
                     "timer": img.pixelColor(30, 140), "music": idle_backdrop_palette(theme).base,
-                    "battery": battery[key].surface, "storage": storage[theme.mode].surface,
+                    "battery": battery[key].surface, "storage": storage[theme.mode].surface, **minimal,
                 }
                 self.assertEqual({k: c.name() for k, c in found.items()}, dict.fromkeys(found, want))
                 self.assertNotEqual(dot["screen_top"].name(), want)   # a tela aparece dentro do cartão
