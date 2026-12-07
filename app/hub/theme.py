@@ -553,14 +553,14 @@ def get_hub_stylesheet(t: HubTheme) -> str:
         font-weight: 600;
     }}
 
-    /* Áreas de Rolagem e Conteúdo Principal */
+    /* Áreas de Rolagem e Conteúdo Principal: o fundo sólido vai via QPalette + autoFillBackground em BaseHubPage,
+       preservando o blit nativo do backing store (background-color em QSS desligava o blit e repintava 100% da
+       viewport a cada quadro da rolagem suave). No tema Outono, _backdrop_stylesheet aplica transparent. */
     QScrollArea {{
-        background-color: {t.bg};
         border: none;
     }}
 
     QScrollArea > QWidget > QWidget {{
-        background-color: {t.bg};
         color: {t.body};
     }}
 

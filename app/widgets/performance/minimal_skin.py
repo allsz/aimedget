@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
 from app.core.motion_curves import ease_in_out
 from app.core.minimal_motion import (
@@ -483,6 +483,8 @@ def y_full(r: QRectF) -> float:
 
 
 _strips: dict = {}
+_grad_cache: dict = {}      # (vals, rgb, fade_len, w, h, sx, sy) -> (QPixmap, pad_top_dev)
+_grad_seen: set = set()     # só gera o pixmap na 2ª repetição (transições de 300 ms ficam no desenho direto)
 
 
 def _strip(color: QColor, fade_len: float, sy: float) -> QImage:
@@ -528,6 +530,45 @@ def _box_blur(ys: list, r: int) -> list:
     return ys
 
 
+def _render_gradient_field(vals: list, color: QColor, fade_len: float, step: float, span_y: float,
+                           sx: float, sy: float) -> tuple[QPixmap, float]:
+    """Pré-renderiza o campo inteiro do degradê suavizado para todos os N pontos (reaproveitado nos ~30 quadros
+    entre duas amostras de 1 Hz enquanto o gráfico desliza apenas na horizontal)."""
+    n_pts = len(vals)
+    step_dev = max(1e-3, step * sx)
+    pm_w = max(2, int(math.ceil((n_pts - 1) * step_dev)) + 4)
+    y_over = max(0.0, max(vals, default=1.0) - 1.0) * span_y
+    y_under = max(0.0, -min(vals, default=0.0)) * span_y
+    pad_top_dev = (y_over + STRIP_PAD) * sy
+    img = _strip(color, fade_len, sy)
+    h_img = img.height()
+    pm_h = max(h_img + 2, int(math.ceil(pad_top_dev + (span_y + y_under) * sy + h_img)) + 2)
+
+    col_w = 2
+    xs = list(range(0, pm_w, col_w))
+    ys = []
+    for x in xs:
+        f = (x + col_w * 0.5) / step_dev
+        idx = int(f)
+        if idx < 0:
+            v = vals[0]
+        elif idx >= n_pts - 1:
+            v = vals[-1]
+        else:
+            v = lerp(vals[idx], vals[idx + 1], f - idx)
+        ys.append(pad_top_dev + (1.0 - v) * span_y * sy)
+    ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
+
+    pm = QPixmap(pm_w, pm_h)
+    pm.fill(Qt.GlobalColor.transparent)
+    q = QPainter(pm)
+    pad_dev = STRIP_PAD * sy
+    for x, y in zip(xs, ys):
+        q.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
+    q.end()
+    return pm, pad_top_dev
+
+
 def draw_graph(p: QPainter, vals: list, frac: float, color: QColor, alpha: float, dy: float, r: QRectF):
     if alpha <= 0.005:
         return
@@ -549,27 +590,49 @@ def draw_graph(p: QPainter, vals: list, frac: float, color: QColor, alpha: float
     p.setClipPath(area, Qt.ClipOperation.IntersectClip)
     tf = p.worldTransform()
     sx, sy = tf.m11(), tf.m22()
-    img = _strip(color, fade_len, sy)
-    p.resetTransform()
-    x0 = int(math.floor(tf.map(QPointF(r.x(), 0)).x()))
-    x1 = int(math.ceil(tf.map(QPointF(r.x() + r.width(), 0)).x()))
-    col_w = 2
-    xs = list(range(x0, x1 + 1, col_w))
-    ys = []
-    j = 0
-    dev = [tf.map(pt) for pt in pts]
-    for x in xs:
-        cx = x + col_w / 2.0
-        while j < len(dev) - 2 and dev[j + 1].x() < cx:
-            j += 1
-        a, b = dev[j], dev[j + 1]
-        span = (b.x() - a.x()) or 1.0
-        ys.append(lerp(a.y(), b.y(), clamp((cx - a.x()) / span, 0.0, 1.0)))
-    ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
-    pad_dev = STRIP_PAD * sy
-    h_img = img.height()
-    for x, y in zip(xs, ys):
-        p.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
+    axis_aligned = abs(tf.m12()) < 1e-6 and abs(tf.m21()) < 1e-6 and sx > 0.0 and sy > 0.0 and len(vals) >= 2
+    used_cache = False
+    if axis_aligned:
+        span_y = t1 - t0
+        key = (tuple(round(v, 4) for v in vals), color.rgb(), fade_len,
+               round(r.width(), 1), round(span_y, 1), round(sx, 3), round(sy, 3))
+        cached = _grad_cache.get(key)
+        if cached is None and key in _grad_seen:
+            if len(_grad_cache) >= 12:
+                _grad_cache.clear()
+            cached = _grad_cache[key] = _render_gradient_field(vals, color, fade_len, step, span_y, sx, sy)
+        if cached is not None:
+            pm, pad_top_dev = cached
+            origin = tf.map(QPointF(pts[0].x(), t0))
+            p.resetTransform()
+            p.drawPixmap(QPointF(origin.x(), origin.y() - pad_top_dev), pm)
+            used_cache = True
+        else:
+            if len(_grad_seen) >= 24:
+                _grad_seen.clear()
+            _grad_seen.add(key)
+    if not used_cache:
+        img = _strip(color, fade_len, sy)
+        p.resetTransform()
+        x0 = int(math.floor(tf.map(QPointF(r.x(), 0)).x()))
+        x1 = int(math.ceil(tf.map(QPointF(r.x() + r.width(), 0)).x()))
+        col_w = 2
+        xs = list(range(x0, x1 + 1, col_w))
+        ys = []
+        j = 0
+        dev = [tf.map(pt) for pt in pts]
+        for x in xs:
+            cx = x + col_w / 2.0
+            while j < len(dev) - 2 and dev[j + 1].x() < cx:
+                j += 1
+            a, b = dev[j], dev[j + 1]
+            span = (b.x() - a.x()) or 1.0
+            ys.append(lerp(a.y(), b.y(), clamp((cx - a.x()) / span, 0.0, 1.0)))
+        ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
+        pad_dev = STRIP_PAD * sy
+        h_img = img.height()
+        for x, y in zip(xs, ys):
+            p.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
     p.restore()
     # Linha em cor cheia
     pen = QPen(color, LINE_W)

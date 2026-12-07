@@ -15,10 +15,10 @@ import math
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
-from app.core.i18n import t
+from app.core.i18n import i18n, t
 from app.core.typography import card_font
 from app.hub.theme import (
     FAMILY_THEMES,
@@ -201,13 +201,20 @@ def ring_colors(theme: str = THEME_DARK, accent: QColor | None = None) -> tuple[
     return pal.ok.name(), pal.low.name()
 
 
-def paint_battery_card(p: QPainter, rect: QRectF, state: BatteryState, theme: str = THEME_DARK, now: float = 0.0,
-                       accent: QColor | None = None):
-    """`accent`: "Seguir cor de destaque" ligado: o anel e a bolinha de carga usam a cor do app em vez do verde
-    (bateria fraca vira vermelho: o âmbar de alerta se confundiria com destaques quentes, como o laranja padrão)."""
-    pal = PALETTES.get(theme, PALETTES[THEME_DARK])
-    if accent is not None:
-        pal = replace(pal, ok=QColor(accent), low=QColor(LOW_RED.get(theme, LOW_RED[THEME_DARK])))
+def _paint_pulse_dot(p: QPainter, dot_x: float, dot_y: float, dot: float, alpha_names: float, charge: float,
+                     color: QColor, pulse: float):
+    k = (1.0 - 0.3 * pulse) * (0.35 + 0.65 * charge)
+    rr = dot / 2.0 * k
+    p.setOpacity(alpha_names)
+    p.setPen(Qt.PenStyle.NoPen)
+    c = QColor(color)
+    c.setAlphaF((1.0 - 0.6 * pulse) * charge)
+    p.setBrush(c)
+    p.drawEllipse(QPointF(dot_x, dot_y), rr, rr)
+
+
+def _paint_battery_body(p: QPainter, rect: QRectF, state: BatteryState, pal: Palette, pulse: float,
+                        collect_dots: list | None = None):
     W, H = max(1.0, state.W.x), max(1.0, state.H.x)
     s = rect.width() / W
 
@@ -234,7 +241,6 @@ def paint_battery_card(p: QPainter, rect: QRectF, state: BatteryState, theme: st
         d = max(8.0, state.D.x)
         ty = lay.typo(d, True)      # os nomes ficam no lugar deles enquanto aparecem e somem
         lw = d + min((state.layout.gap_x if state.layout else 20.0) * 0.8, 56.0)
-        pulse = 0.5 - 0.5 * math.cos(2.0 * math.pi * ((now % PULSE_S) / PULSE_S)) if state.animated else 0.0
         wave_active = state.accent_t < 1.0 and state.accent_from is not None
         from_ok = QColor(state.accent_from[0]) if wave_active else None
         from_low = QColor(state.accent_from[1]) if wave_active else None
@@ -251,8 +257,67 @@ def paint_battery_card(p: QPainter, rect: QRectF, state: BatteryState, theme: st
                 else:
                     e = 1.0 - (1.0 - max(0.0, min(1.0, state.accent_t))) ** 3
                 cell_pal = replace(pal, ok=mix_oklab(from_ok, pal.ok, e), low=mix_oklab(from_low, pal.low, e))
-            _paint_cell(p, cell_pal, state, cell, d, ty, lw, pulse, breath=breath)
+            _paint_cell(p, cell_pal, state, cell, d, ty, lw, pulse, breath=breath, collect_dots=collect_dots)
     p.restore()
+
+
+def paint_battery_card(p: QPainter, rect: QRectF, state: BatteryState, theme: str = THEME_DARK, now: float = 0.0,
+                       accent: QColor | None = None, cache: dict | None = None):
+    """`accent`: "Seguir cor de destaque" ligado: o anel e a bolinha de carga usam a cor do app em vez do verde
+    (bateria fraca vira vermelho: o âmbar de alerta se confundiria com destaques quentes, como o laranja padrão).
+    `cache`: quando o cartão está assentado (só a bolinha de carga pulsa a 30 FPS), reutiliza a foto do cartão estático
+    e desenha apenas a bolinha por cima."""
+    pal = PALETTES.get(theme, PALETTES[THEME_DARK])
+    if accent is not None:
+        pal = replace(pal, ok=QColor(accent), low=QColor(LOW_RED.get(theme, LOW_RED[THEME_DARK])))
+    pulse = 0.5 - 0.5 * math.cos(2.0 * math.pi * ((now % PULSE_S) / PULSE_S)) if state.animated else 0.0
+
+    if cache is not None and not state.busy() and rect.width() > 1.0 and rect.height() > 1.0:
+        dpr = float(p.device().devicePixelRatioF() or 1.0) if p.device() is not None else 1.0
+        pw = max(1, int(math.ceil(rect.width() * dpr)))
+        ph = max(1, int(math.ceil(rect.height() * dpr)))
+        visible = state.visible_cells()
+        key = (
+            pw, ph, round(dpr, 3), theme, accent.name() if accent is not None else "",
+            i18n.current_language, state.scanned, state.hovered, state.options,
+            round(state.W.x, 2), round(state.H.x, 2), round(state.D.x, 2),
+            tuple(
+                (c.device.id, c.device.name, c.device.kind, c.device.percent, c.device.charging,
+                 round(c.x.x, 2), round(c.y.x, 2), round(c.fill.x, 2), round(c.charge.x, 3))
+                for c in visible
+            ),
+        )
+        if cache.get("key") != key:
+            pm = QPixmap(pw, ph)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.GlobalColor.transparent)
+            dots: list = []
+            q = QPainter(pm)
+            try:
+                _paint_battery_body(q, QRectF(0.0, 0.0, rect.width(), rect.height()), state, pal, 0.0,
+                                    collect_dots=dots)
+            finally:
+                q.end()
+            cache["key"] = key
+            cache["pm"] = pm
+            cache["dots"] = dots
+        p.drawPixmap(rect.topLeft(), cache["pm"])
+        dots = cache.get("dots")
+        if dots:
+            W = max(1.0, state.W.x)
+            s = rect.width() / W
+            p.save()
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.translate(rect.topLeft())
+            p.scale(s, s)
+            for dot_x, dot_y, dot_sz, alpha_names, charge, color in dots:
+                _paint_pulse_dot(p, dot_x, dot_y, dot_sz, alpha_names, charge, color, pulse)
+            p.restore()
+        return
+
+    if cache is not None:
+        cache.clear()
+    _paint_battery_body(p, rect, state, pal, pulse)
 
 
 def count_fit(slack: float) -> float:
@@ -304,7 +369,7 @@ def _paint_empty(p: QPainter, pal: Palette, W: float, H: float, header: bool, sc
 
 
 def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, ty: lay.Typo, lw: float, pulse: float,
-                breath: float = 1.0):
+                breath: float = 1.0, collect_dots: list | None = None):
     dev = cell.device
     alpha = max(0.0, min(1.0, cell.alpha.x))
     if alpha <= 0.003:
@@ -389,13 +454,12 @@ def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, 
         if charge > 0.003:
             # Bolinha à esquerda do nome, apoiada na linha de base, menor que a altura da maiúscula; entra crescendo
             # e acendendo a partir do centro do próprio espaço
-            k = (1.0 - 0.3 * pulse) * (0.35 + 0.65 * charge)
-            rr = dot / 2.0 * k
-            p.setPen(Qt.PenStyle.NoPen)
-            c = QColor(pal.ok)
-            c.setAlphaF((1.0 - 0.6 * pulse) * charge)
-            p.setBrush(c)
-            p.drawEllipse(QPointF(x0 + dot / 2.0 * charge, base - dot / 2.0), rr, rr)
+            dot_x = x0 + dot / 2.0 * charge
+            dot_y = base - dot / 2.0
+            if collect_dots is not None:
+                collect_dots.append((dot_x, dot_y, dot, alpha * names_v, charge, QColor(pal.ok)))
+            else:
+                _paint_pulse_dot(p, dot_x, dot_y, dot, alpha * names_v, charge, pal.ok, pulse)
         p.setFont(f)
         p.setPen(pal.label if dev.percent is not None else pal.muted)
         p.setOpacity(alpha)

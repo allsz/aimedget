@@ -10,6 +10,7 @@ from app.core.config_manager import config_manager
 from app.core.i18n import i18n, t
 from app.core.position_glide import glide_widget_to
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
+from app.core.window_occlusion import window_occlusion_watcher
 from app.core.desktop_pin import DesktopPinMixin
 from app.core.widget_theme import art_margin_px, reserved_art_margin
 from app.core.typography import get_ui_font, init_app_font
@@ -199,6 +200,7 @@ class BaseTimerSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidg
         self._last_mode_step = 0.0
 
         # Animação de revelação do botão fechar (Fade-in no hover)
+        self._occluded = False
         self._close_opacity = 0.0
         self._close_target_opacity = 0.0
         self._close_anim_timer = FrameTimer(self)
@@ -297,6 +299,7 @@ class BaseTimerSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidg
 
     ANCHOR_GLOW_ROOM = 16      # px de janela em volta do cartão enquanto o brilho de "ancorado" está aceso
     _anchor_room = False
+    _occluded: bool = False
 
     def _effective_art_margin(self, side: int) -> int:
         """Margem extra da janela: a do tema e, com o brilho de ancorado aceso, o que falta da folga para ele."""
@@ -382,13 +385,37 @@ class BaseTimerSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidg
         self.set_square_side(self.square_side())   # figurinhas novas podem pedir (ou dispensar) a margem
         self.update()
 
+    def is_occluded(self) -> bool:
+        return self._occluded
+
+    def set_occluded(self, occluded: bool):
+        """Pausa repinturas e animações visuais enquanto o Timer está 100% coberto (o relógio lógico continua)."""
+        occluded = bool(occluded)
+        if occluded == self._occluded:
+            return
+        self._occluded = occluded
+        if occluded:
+            self._mode_clock.stop()
+            self._close_anim_timer.stop()
+        elif self.isVisible():
+            self.update()
+
+    def update(self, *args):
+        if self._occluded:
+            return
+        super().update(*args)
+
     def showEvent(self, event):
+        self._occluded = False
         self.reload_skin_theme()
         super().showEvent(event)
         self._desktop_pin_shown()          # camada: logo acima do desktop (fixado) ou sempre no topo
         anchor_manager().register(self)   # num grupo, volta ao lugar dele em relação aos outros widgets
+        window_occlusion_watcher().register(self)
 
     def hideEvent(self, event):
+        window_occlusion_watcher().unregister(self)
+        self._occluded = False
         self._desktop_pin_hidden()
         super().hideEvent(event)
 
@@ -484,6 +511,7 @@ class BaseTimerSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidg
     # --- Animação do Botão Fechar no Topo Esquerdo ---
 
     def enterEvent(self, event):
+        window_occlusion_watcher().mark_visible(self)
         self._hovered = True
         self._close_target_opacity = 1.0
         if not self._close_anim_timer.isActive():

@@ -99,6 +99,9 @@ class DotGrid:
         self._cols = 0
         self._rows = 0
         self._bg: list[QColor] = []
+        self._card_bg: list[QColor] = []
+        self._bg_stops: list[tuple[float, QColor]] = []
+        self._card_stops: list[tuple[float, QColor]] = []
         self._dots: list[tuple] = []
         self._radii: list[float] = []
         self._hot: tuple = (255, 255, 255)
@@ -121,12 +124,23 @@ class DotGrid:
             return
         self._ramp = ramp
         self._plain = self._full = None
+        self._bg_stops = []
+        self._card_stops = []
         self._brushes.clear()
         if ramp is None:
             self.active.clear()
             return
         ks = [self._y0 + (1.0 - self._y0) * i / (STEPS - 1) for i in range(STEPS)]
         self._bg = [QColor(*(round(v) for v in sample_color(ramp.bg, k))) for k in ks]
+        cr, cg, cb, ca = ramp.card
+        self._card_bg = [
+            QColor(
+                round(c.red() + (cr - c.red()) * ca),
+                round(c.green() + (cg - c.green()) * ca),
+                round(c.blue() + (cb - c.blue()) * ca),
+            )
+            for c in self._bg
+        ]
         self._dots = [sample_color(ramp.dots, k) for k in ks]
         self._radii = [sample_size(ramp.sizes, k) * self.cell for k in ks]
         self._hot = rgb(ramp.hot)
@@ -150,6 +164,8 @@ class DotGrid:
         self._built_h = size.height()
         self._stale = False
         self._plain = self._full = None
+        self._bg_stops = []
+        self._card_stops = []
         self._cells = []
         self.active.clear()   # o índice dos pontos muda com o número de colunas
 
@@ -163,6 +179,8 @@ class DotGrid:
         self._stale = False
         self._built_h = self._size.height()
         self._plain = self._full = None
+        self._bg_stops = []
+        self._card_stops = []
         self._cells = []   # mesmas colunas: os pontos animados seguem válidos
         return True
 
@@ -341,6 +359,35 @@ class DotGrid:
     def plain_pixmap(self, dpr: float) -> QPixmap | None:
         self._ensure(dpr)
         return self._plain
+
+    def card_gradient(self, origin_y: float) -> QLinearGradient | None:
+        """Degradê vertical opaco com fundo + película do cartão pré-misturados: 1 passada rápida em vez de
+        QBrush(pixmap) + alpha-blending em CPU a cada quadro de rolagem."""
+        if self._ramp is None or self._built_h <= 0 or not self._card_bg:
+            return None
+        if not self._card_stops:
+            h = self._built_h
+            self._card_stops = [
+                (i / 32.0, self._card_bg[round(self.position(i / 32.0 * h) * (STEPS - 1))])
+                for i in range(33)
+            ]
+        grad = QLinearGradient(0.0, -origin_y, 0.0, self._built_h - origin_y)
+        grad.setStops(self._card_stops)
+        return grad
+
+    def plain_gradient(self, origin_y: float) -> QLinearGradient | None:
+        """Degradê vertical opaco do fundo sem pontos (rótulos diretos sobre o campo)."""
+        if self._ramp is None or self._built_h <= 0 or not self._bg:
+            return None
+        if not self._bg_stops:
+            h = self._built_h
+            self._bg_stops = [
+                (i / 32.0, self._bg[round(self.position(i / 32.0 * h) * (STEPS - 1))])
+                for i in range(33)
+            ]
+        grad = QLinearGradient(0.0, -origin_y, 0.0, self._built_h - origin_y)
+        grad.setStops(self._bg_stops)
+        return grad
 
     def paint(self, p: QPainter, clip: QRectF, dpr: float, holes: list[QRectF] | None = None):
         """Degradê + pontos da área `clip` (coordenadas da grade). `holes`: o que está coberto (não vale desenhar)."""
@@ -549,30 +596,26 @@ class DotField(QWidget):
             p.setClipPath(path, Qt.ClipOperation.IntersectClip)
             p.translate(-origin)
             self._grid.paint(p, QRectF(region.boundingRect().translated(origin)), dpr)
-        else:
-            plain = self._grid.plain_pixmap(dpr)
-            if plain is None:
+        elif role == "card":
+            grad = self._grid.card_gradient(float(origin.y()))
+            if grad is None:
                 return
-            brush = QBrush(plain)
-            brush.setTransform(QTransform(1.0 / dpr, 0, 0, 1.0 / dpr, -origin.x(), -origin.y())
-                               if plain.devicePixelRatio() == 1.0 and dpr != 1.0
-                               else QTransform.fromTranslate(-origin.x(), -origin.y()))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(brush)
-            if role == "card":
-                rect = QRectF(w.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-                p.drawRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
-                r, g, b, a = ramp.card
-                film = QColor(r, g, b)
-                film.setAlphaF(a)
-                p.setBrush(film)
-                p.drawRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
-            else:   # rótulo direto no fundo: o degradê sem pontos, em células inteiras para não cortar losangos
-                c = self._grid.cell
-                text = _text_rect(w).translated(origin)
-                x0, y0 = math.floor(text.left() / c) * c, math.floor(text.top() / c) * c
-                x1, y1 = math.ceil((text.right() + 1) / c) * c, math.ceil((text.bottom() + 1) / c) * c
-                p.drawRect(QRectF(x0 - origin.x(), y0 - origin.y(), x1 - x0, y1 - y0))
+            p.setBrush(grad)
+            rect = QRectF(w.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            p.drawRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
+        else:   # rótulo direto no fundo: o degradê sem pontos, em células inteiras para não cortar losangos
+            grad = self._grid.plain_gradient(float(origin.y()))
+            if grad is None:
+                return
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(grad)
+            c = self._grid.cell
+            text = _text_rect(w).translated(origin)
+            x0, y0 = math.floor(text.left() / c) * c, math.floor(text.top() / c) * c
+            x1, y1 = math.ceil((text.right() + 1) / c) * c, math.ceil((text.bottom() + 1) / c) * c
+            p.drawRect(QRectF(x0 - origin.x(), y0 - origin.y(), x1 - x0, y1 - y0))
         p.end()
 
     # --- Mouse ---

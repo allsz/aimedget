@@ -99,6 +99,7 @@ class BatteryCard(FloatingCard):
         self._rest_origin: Optional[tuple[float, float]] = None   # canto do cartão sem overflow (px de tela)
         self._glide_x: Optional[Spring] = None
         self._glide_y: Optional[Spring] = None
+        self._paint_cache: dict = {}
         cw, ch = self.state.card_size()
         super().__init__(scale=scale, desktop_mode=desktop_mode, card_w=cw, card_h=ch)
 
@@ -316,7 +317,8 @@ class BatteryCard(FloatingCard):
     # --- Pintura ---
 
     def paint_card_content(self, p: QPainter, rect: QRectF, now: float):
-        paint_battery_card(p, rect, self.state, theme=card_theme(), now=now, accent=card_accent())
+        paint_battery_card(p, rect, self.state, theme=card_theme(), now=now, accent=card_accent(),
+                           cache=self._paint_cache)
 
     # --- Canto: tamanho livre ---
 

@@ -16,7 +16,7 @@ from app.ui_components.soundwave_visualizer import SoundWaveVisualizer
 from app.ui_components.tactile_button import draw_tactile_physical_button
 from app.widgets.music.skins.base_skin import BaseMusicSkin
 from app.widgets.music.skins.free_layout import Layout, Placed, vinyl_fit_shape, vinyl_layout
-from app.widgets.music.skins.spin_cache import SpinCache
+from app.widgets.music.skins.spin_cache import SpinCache, render_disc_combo, render_rotated_arm, render_svg_pixmap
 from app.widgets.music.skins.idle_backdrop import (
     current_idle_hub,
     draw_idle_vinyl_label,
@@ -68,9 +68,15 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         self.svg_glare = QSvgRenderer(get_vinyl_asset("vinyl-glare.svg"))
         self.svg_arm_base = QSvgRenderer(get_vinyl_asset("tonearm-base.svg"))
         self.svg_arm = QSvgRenderer(get_vinyl_asset("tonearm.svg"))
-        # SVGs PARADOS rasterizados uma vez no tamanho real em pixels (ver _svg_pixmap): redesenhar o brilho vetorial
-        # a 60 FPS custava ~3 ms por quadro. O que gira (disco, agulha, capa) continua vetorial: raster girado borra.
+        # SVGs rasterizados uma vez no tamanho real em pixels (ver _svg_pixmap); disco e braço usam supersample 2x
+        # para manter sulcos e haste nítidos girando sem redesenhar o vetor a cada quadro.
         self._svg_cache: dict[tuple, QPixmap] = {}
+        self._disc_combo_key: tuple | None = None
+        self._disc_combo_pm: QPixmap | None = None
+        self._arm_rot_key: tuple | None = None
+        self._arm_rot_entry: tuple[QPixmap, QPointF] | None = None
+        self._cached_layout_key: tuple | None = None
+        self._cached_layout: Layout | None = None
 
         # Visualizador de Onda Sonora Animada (Fallback reativo da imagem do usuário)
         self.soundwave = SoundWaveVisualizer()
@@ -154,11 +160,18 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
 
     # --- Formato livre ---
 
+    def _has_active_physics(self) -> bool:
+        return self.arm_state not in ("parked", "on") or abs(self.scrub_velocity) > 0.05
+
     def _fit_shape(self, w: float, h: float) -> tuple[float, float]:
         return vinyl_fit_shape(w, h)
 
     def _layout(self) -> Layout:
-        return vinyl_layout(float(self.canvas_w), float(self.canvas_h))
+        key = (float(self.canvas_w), float(self.canvas_h))
+        if key != self._cached_layout_key or self._cached_layout is None:
+            self._cached_layout_key = key
+            self._cached_layout = vinyl_layout(*key)
+        return self._cached_layout
 
     def _pl(self, key: str) -> Placed:
         return self._layout_motion.place(key)
@@ -312,38 +325,66 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
             draw_idle_vinyl_label(painter, cover_rect)
         painter.restore()
 
+    def _disc_combo_pixmap(self, pm: QPixmap | None) -> QPixmap:
+        """
+        Disco + selo central (capa recortada em círculo ou selo ocioso) combinados num único raster 2× supersampled:
+        como ambos giram juntos em `vinyl_angle`, o giro normal a 60 FPS vira um único `drawPixmap` sem `setClipPath`.
+        """
+        dpr = self.devicePixelRatioF() or 1.0
+        k = self.scale * getattr(self, "_svg_extra", 1.0)
+        pw = max(1, int(round(DISC_SIZE * DISC_SUPERSAMPLE * k * dpr)))
+        ph = max(1, int(round(DISC_SIZE * DISC_SUPERSAMPLE * k * dpr)))
+        cover_key = pm.cacheKey() if (pm is not None and not pm.isNull()) else ("idle", current_idle_hub())
+        key = (cover_key, pw, ph)
+        if key == self._disc_combo_key and self._disc_combo_pm is not None:
+            return self._disc_combo_pm
+        combo = render_disc_combo(self.svg_vinyl, pm, DISC_SIZE, LABEL_SIZE, pw, ph)
+        self._disc_combo_key = key
+        self._disc_combo_pm = combo
+        return combo
+
     def _draw_disc(self, painter: QPainter, label, sc: float = 1.0, alpha: float = 1.0, dx: float = 0.0,
-                   dy: float = 0.0, lift: float = 0.0):
+                   dy: float = 0.0, lift: float = 0.0, with_shadow: bool = True, combo_pm: QPixmap | None = None):
         """Sombra, selo (`label(painter)`, no centro do disco), disco e brilho. `lift` afasta a sombra (disco no ar)."""
         cx, cy = DISC_CENTER.x() + dx, DISC_CENTER.y() + dy
         painter.save()
         painter.setOpacity(painter.opacity() * alpha)
-        painter.setBrush(QColor(0, 10, 30, int(130 * (1.0 - 0.45 * lift))))
-        painter.setPen(Qt.PenStyle.NoPen)
-        shadow_r = (DISC_SIZE - 16.0) / 2.0 * sc
-        painter.drawEllipse(QPointF(cx + lift * 12.0, cy + 8.0 + lift * 24.0), shadow_r, shadow_r)
+        if with_shadow:
+            painter.setBrush(QColor(0, 10, 30, int(130 * (1.0 - 0.45 * lift))))
+            painter.setPen(Qt.PenStyle.NoPen)
+            shadow_r = (DISC_SIZE - 16.0) / 2.0 * sc
+            painter.drawEllipse(QPointF(cx + lift * 12.0, cy + 8.0 + lift * 24.0), shadow_r, shadow_r)
         painter.translate(cx, cy)
         if sc != 1.0:
             painter.scale(sc, sc)
-        label(painter)
         disc_rect = QRectF(-DISC_SIZE / 2.0, -DISC_SIZE / 2.0, DISC_SIZE, DISC_SIZE)
-        painter.save()
-        painter.rotate(self.vinyl_angle)
-        # O disco gira a partir de um raster em cache com o DOBRO da resolução da tela: os sulcos são concêntricos,
-        # então girar a imagem fica igual ao vetor (diferença média < 1/255), e cada quadro custa ~0,25 ms em vez dos
-        # ~4,5 ms de redesenhar o SVG (que levava o Vinil a ~90% de um núcleo a 144 Hz). O tamanho do cache não
-        # acompanha `sc` (salto/queda do disco): a imagem 2x só é reduzida, nunca redesenhada no meio do efeito.
-        self._draw_svg(painter, self.svg_vinyl, disc_rect, supersample=DISC_SUPERSAMPLE)
-        painter.restore()
+        if combo_pm is not None:
+            painter.save()
+            painter.rotate(self.vinyl_angle)
+            painter.drawPixmap(disc_rect, combo_pm, QRectF(0, 0, combo_pm.width(), combo_pm.height()))
+            painter.restore()
+        else:
+            label(painter)
+            painter.save()
+            painter.rotate(self.vinyl_angle)
+            # O disco gira a partir de um raster em cache com o DOBRO da resolução da tela: os sulcos são concêntricos,
+            # então girar a imagem fica igual ao vetor (diferença média < 1/255), e cada quadro custa ~0,25 ms em vez dos
+            # ~4,5 ms de redesenhar o SVG (que levava o Vinil a ~90% de um núcleo a 144 Hz). O tamanho do cache não
+            # acompanha `sc` (salto/queda do disco): a imagem 2x só é reduzida, nunca redesenhada no meio do efeito.
+            self._draw_svg(painter, self.svg_vinyl, disc_rect, supersample=DISC_SUPERSAMPLE)
+            painter.restore()
         self._draw_svg(painter, self.svg_glare, disc_rect)
         painter.restore()
 
-    def _paint_discs(self, painter: QPainter):
+    def _paint_discs(self, painter: QPainter, with_shadow: bool = True):
         m = self._motion
         new = self.album_pixmap
         if not m.busy:
             flying = self._carry_part is not None and self._carry_cover
-            self._draw_disc(painter, (lambda pa: None) if flying else (lambda pa: self._draw_label(pa, new)))
+            if flying:
+                self._draw_disc(painter, lambda pa: None, with_shadow=with_shadow)
+            else:
+                self._draw_disc(painter, None, with_shadow=with_shadow, combo_pm=self._disc_combo_pixmap(new))
             return
         p, d, effect = m.p, m.direction, m.effect
         old = m.frm.covers.get("album")
@@ -451,8 +492,9 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
             needs_update = True
 
         drifted = self._idle_drift_tick(now)
-        if self._orb_magnet_tick(dt) or drifted:
-            self._update_orbs()
+        magnet_moved = self._orb_magnet_tick(dt)
+        if magnet_moved or drifted:
+            self._update_orbs(wake=magnet_moved)
 
         if self._idle_blend_tick(dt):
             needs_update = True
@@ -557,13 +599,7 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         if pm is None:
             if len(self._svg_cache) > 24:   # trocas de escala/monitor deixam tamanhos velhos para trás
                 self._svg_cache.clear()
-            pm = QPixmap(pw, ph)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            renderer.render(p, QRectF(0, 0, pw, ph))
-            p.end()
+            pm = render_svg_pixmap(renderer, pw, ph)
             self._svg_cache[key] = pm
         return pm
 
@@ -721,9 +757,8 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         painter.restore()
 
         # --- 5-7. Disco, base e braço: um grupo desenhado no lugar de sempre (centro 690,270) e levado ao lugar e ao
-        # tamanho da faixa atual. A física do braço e as trocas de faixa continuam no desenho de sempre.
-        if not live:
-            return
+        # tamanho da faixa atual. A base do braço e a sombra fixa do disco entram na foto do giro (`still`) quando não
+        # há troca de faixa, poupando um blit e uma elipse grande em todo quadro a 60 FPS.
         disc = self._pl("disc")
         k = disc.w
         painter.save()
@@ -732,22 +767,61 @@ class VinylMusicSkin(TrackMotionMixin, BaseMusicSkin):
         painter.translate(-DISC_CENTER.x(), -DISC_CENTER.y())
         self._svg_extra = k
         try:
+            static_disc_baked = (self._spin_layer == "live" and not self._motion.busy)
             if self._draws("back"):
-                self._draw_svg(painter, self.svg_arm_base, QRectF(821.5, 74.9, 99.5, 148.8))
-                self._paint_discs(painter)
+                if still:
+                    self._draw_svg(painter, self.svg_arm_base, QRectF(821.5, 74.9, 99.5, 148.8))
+                    if self._spin_layer == "still" and not self._motion.busy:
+                        painter.setBrush(QColor(0, 10, 30, 130))
+                        painter.setPen(Qt.PenStyle.NoPen)
+                        shadow_r = (DISC_SIZE - 16.0) / 2.0
+                        painter.drawEllipse(QPointF(DISC_CENTER.x(), DISC_CENTER.y() + 8.0), shadow_r, shadow_r)
+                if live:
+                    self._paint_discs(painter, with_shadow=not static_disc_baked)
             arm_left, arm_top, arm_w, arm_h = 800.2, 70.0, 158.6, 399.3
             origin_x, origin_y = 67.34, 57.04
-            if self._draws("front"):
-                painter.save()
-                painter.translate(arm_left + origin_x, arm_top + origin_y)
-                painter.rotate(self.arm_current_angle)
-                self.svg_arm.render(painter, QRectF(-origin_x, -origin_y, arm_w, arm_h))   # gira: vetorial (é barato)
-                painter.restore()
+            if self._draws("front") and live:
+                self._paint_arm(painter, disc, k, arm_left, arm_top, arm_w, arm_h, origin_x, origin_y)
         finally:
             self._svg_extra = 1.0
         painter.restore()
 
-        self.paint_resize_grip(painter)
+        if live:
+            self.paint_resize_grip(painter)
+
+    def _paint_arm(self, painter: QPainter, disc, k: float, arm_left: float, arm_top: float,
+                   arm_w: float, arm_h: float, origin_x: float, origin_y: float):
+        """
+        Braço do toca-discos:
+        - Em repouso ou tocando (`parked`/`on`, deriva ~0,02°/s): vetor pré-rotacionado em cache 1:1 (quantizado em 0,05°),
+          evitando filtro bilinear de rotação em 60 FPS sem perder nitidez vetorial.
+        - Animando/arrastando (`in`/`out`/`landing`/`dragging`): raster 1.5x em cache girado suavemente.
+        """
+        rect = QRectF(-origin_x, -origin_y, arm_w, arm_h)
+        if self.arm_state in ("on", "parked") and not self._motion.busy:
+            dpr = painter.device().devicePixelRatioF() or 1.0
+            total_scale = self.scale * k
+            tr = painter.deviceTransform()
+            # Só usa o blit 1:1 em tela quando o painter não está escalado externamente (ex.: miniatura do Hub)
+            if abs(tr.m11() - total_scale * dpr) <= 1e-4 and abs(tr.m12()) <= 1e-6:
+                ang = round(self.arm_current_angle * 20.0) / 20.0   # passo 0,05° (<0,15 px na ponta da agulha)
+                key = (ang, round(total_scale, 5), dpr)
+                if key != self._arm_rot_key or self._arm_rot_entry is None:
+                    self._arm_rot_entry = render_rotated_arm(self.svg_arm, ang, rect, total_scale, dpr)
+                    self._arm_rot_key = key
+                pm, off = self._arm_rot_entry
+                piv_x = self.art_margin + (disc.x + (arm_left + origin_x - DISC_CENTER.x()) * k) * self.scale
+                piv_y = self.art_margin + (disc.y + (arm_top + origin_y - DISC_CENTER.y()) * k) * self.scale
+                painter.save()
+                painter.resetTransform()
+                painter.drawPixmap(QPointF(piv_x + off.x(), piv_y + off.y()), pm)
+                painter.restore()
+                return
+        painter.save()
+        painter.translate(arm_left + origin_x, arm_top + origin_y)
+        painter.rotate(self.arm_current_angle)
+        self._draw_svg(painter, self.svg_arm, rect, supersample=1.5)
+        painter.restore()
 
     def _draw_text_line(self, painter: QPainter, key: str, text: str, alpha: float, dy: float, weight,
                         box_h: float, color: QColor, spacing: float | None = None):

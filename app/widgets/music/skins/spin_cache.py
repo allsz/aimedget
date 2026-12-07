@@ -11,19 +11,97 @@ seguem no desenho direto, sem tirar foto à toa.
 botões). Eles nunca se cobrem em nenhuma faixa do formato livre (`tests/test_music_spin_cache.py` compara os pixels).
 """
 
-from PySide6.QtCore import QRectF
-from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QPainter, QPainterPath, QPixmap
 
 from app.core.i18n import i18n
 from app.core.widget_animator import animations_enabled
 from app.widgets.music.skins import idle_backdrop
 from app.widgets.music.skins.idle_cache import blit, matches_screen, shoot_card
 
+
+def render_disc_combo(svg_vinyl, pm: QPixmap | None, disc_size: float, label_size: float, pw: int, ph: int) -> QPixmap:
+    """Rasteriza selo central (capa recortada em círculo ou selo ocioso) + disco de vinil num único QPixmap."""
+    combo = QPixmap(pw, ph)
+    combo.fill(Qt.GlobalColor.transparent)
+    p = QPainter(combo)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.scale(pw / disc_size, ph / disc_size)
+    p.translate(disc_size / 2.0, disc_size / 2.0)
+    r = label_size / 2.0
+    p.save()
+    clip = QPainterPath()
+    clip.addEllipse(QPointF(0.0, 0.0), r, r)
+    p.setClipPath(clip, Qt.ClipOperation.IntersectClip)
+    cover_rect = QRectF(-r, -r, label_size, label_size)
+    if pm is not None and not pm.isNull():
+        cpw, cph = pm.width(), pm.height()
+        side = min(cpw, cph)
+        p.drawPixmap(cover_rect, pm, QRectF((cpw - side) / 2.0, (cph - side) / 2.0, side, side))
+    else:
+        idle_backdrop.draw_idle_vinyl_label(p, cover_rect)
+    p.restore()
+    svg_vinyl.render(p, QRectF(-disc_size / 2.0, -disc_size / 2.0, disc_size, disc_size))
+    p.end()
+    return combo
+
+
+def render_svg_pixmap(renderer, pw: int, ph: int) -> QPixmap:
+    """Rasteriza um QSvgRenderer em um QPixmap transparente no tamanho exato em pixels."""
+    pm = QPixmap(pw, ph)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    renderer.render(p, QRectF(0, 0, pw, ph))
+    p.end()
+    return pm
+
+
+def render_rotated_arm(renderer, angle_deg: float, rect: QRectF, total_scale: float, dpr: float) -> tuple[QPixmap, QPointF]:
+    """
+    Pré-renderiza o tonearm vetorial já rotacionado em coordenadas de tela (1:1 com DPR): durante a reprodução normal
+    o ângulo deriva ~0,02°/s, então 99%+ dos quadros viram um único blit 1:1 sem rotação nem filtro bilinear.
+    Retorna `(pixmap, offset_logical_from_pivot)`.
+    """
+    import math
+    rad = math.radians(angle_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    corners = (
+        (rect.left(), rect.top()),
+        (rect.right(), rect.top()),
+        (rect.right(), rect.bottom()),
+        (rect.left(), rect.bottom()),
+    )
+    xs = [(x * c - y * s) * total_scale for x, y in corners]
+    ys = [(x * s + y * c) * total_scale for x, y in corners]
+    pad = 2.0
+    min_x = math.floor(min(xs) - pad)
+    min_y = math.floor(min(ys) - pad)
+    max_x = math.ceil(max(xs) + pad)
+    max_y = math.ceil(max(ys) + pad)
+    lw = max(1, max_x - min_x)
+    lh = max(1, max_y - min_y)
+    pm = QPixmap(max(1, int(round(lw * dpr))), max(1, int(round(lh * dpr))))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.translate(-min_x, -min_y)
+    p.scale(total_scale, total_scale)
+    p.rotate(angle_deg)
+    renderer.render(p, rect)
+    p.end()
+    return pm, QPointF(float(min_x), float(min_y))
+
 _SCALARS = (str, int, float, bool, type(None))
 # Mudam a cada quadro do giro e só aparecem no que se desenha ao vivo
 _IGNORED = {"last_tick", "vinyl_angle", "current_time", "arm_current_angle", "scrub_velocity", "_spin_dirty",
-            "_idle_dirty", "_frame_req_at", "_dozing", "_doze_hooked", "_svg_extra", "_playhead_key", "_spin_layer",
-            "_grip_held", "_idle_only", "_last_idle_drift_at", "_idle_phase_sec", "_orb_wait"}
+            "_idle_dirty", "_frame_req_at", "_non_orb_req_at", "_dozing", "_idle_paced", "_doze_hooked", "_svg_extra",
+            "_playhead_key", "_spin_layer", "_grip_held", "_idle_only", "_last_idle_drift_at", "_idle_phase_sec",
+            "_orb_wait", "_occluded", "_occluded_at"}
 
 
 class SpinCache:

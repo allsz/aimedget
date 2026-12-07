@@ -392,14 +392,25 @@ class LayoutMotion:
         self._tier: str | None = None
         self._last = 0.0
         self._busy = False
+        self._last_layout: Layout | None = None
 
     def frame(self, layout: Layout, animate: bool, now: float | None = None):
         now = time.perf_counter() if now is None else now
+        if (
+            not self._busy
+            and self._tier is not None
+            and layout.tier == self._tier
+            and (layout is self._last_layout
+                 or (self._last_layout is not None and layout.boxes == self._last_layout.boxes))
+        ):
+            self._last = now
+            return
         dt = clamp(now - self._last, 0.0, 0.05) if self._last else 0.0
         self._last = now
         kick = animate and self._tier is not None and layout.tier != self._tier
         self._tier = layout.tier
         busy = False
+        fade_k = None
         for key, box in layout.boxes.items():
             pc = self._pieces.get(key)
             if pc is None:
@@ -413,23 +424,28 @@ class LayoutMotion:
                     s.x, s.v = d - t, 0.0
             pc.target = tgt
             for s in pc.off:
-                if animate:
-                    s.step(dt, *SLIDE)
-                    if s.settled():
+                if s.x != 0.0 or s.v != 0.0:
+                    if animate:
+                        s.step(dt, *SLIDE)
+                        if s.settled():
+                            s.x = s.v = 0.0
+                    else:
                         s.x = s.v = 0.0
-                else:
-                    s.x = s.v = 0.0
             want = 1.0 if box.show else 0.0
-            if animate:
-                pc.alpha += (want - pc.alpha) * (1.0 - math.exp(-dt * FADE_RATE))
-                if abs(pc.alpha - want) < 0.01:
+            if pc.alpha != want:
+                if animate:
+                    if fade_k is None:
+                        fade_k = 1.0 - math.exp(-dt * FADE_RATE)
+                    pc.alpha += (want - pc.alpha) * fade_k
+                    if abs(pc.alpha - want) < 0.01:
+                        pc.alpha = want
+                else:
                     pc.alpha = want
-            else:
-                pc.alpha = want
             pc.shown = box.show
             pc.drawn = tuple(t + s.x for t, s in zip(tgt, pc.off))
             busy = busy or pc.alpha != want or any(s.x != 0.0 for s in pc.off)
         self._busy = busy
+        self._last_layout = layout if not busy else None
 
     def place(self, key: str) -> Placed:
         pc = self._pieces[key]

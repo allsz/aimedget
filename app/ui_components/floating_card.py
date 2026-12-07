@@ -28,6 +28,7 @@ from app.core.screen_metrics import get_screen_scale_ratio
 from app.core.show_desktop_watcher import show_desktop_watcher
 from app.core.typography import init_app_font
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
+from app.core.window_occlusion import window_occlusion_watcher
 from app.core.frame_clock import FrameTimer
 from app.ui_components.resize_grip import GripInk, ResizeCursorMixin, paint_resize_grip
 from app.core.theme_crossfade import (
@@ -204,6 +205,7 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
     remember_position_changed = Signal(bool)
 
     ANCHOR_KEY: Optional[str] = None   # chave do widget na ancoragem ("weather", "performance"); ver anchor_manager
+    _occluded: bool = False
 
     def __init__(
         self,
@@ -265,6 +267,7 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
         self._pin_guard = DesktopPinGuard(self)
         self._sd_suspended = False
         self._sd_subscribed = False
+        self._occluded = False
         self._clock = FrameTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
         self._clock.timeout.connect(self._on_frame)
@@ -646,8 +649,29 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
     def now(self) -> float:
         return time.perf_counter()
 
+    def is_occluded(self) -> bool:
+        return self._occluded
+
+    def set_occluded(self, occluded: bool):
+        """Pausa o relógio e as repinturas enquanto o cartão está 100% coberto por outras janelas opacas."""
+        occluded = bool(occluded)
+        if occluded == self._occluded:
+            return
+        self._occluded = occluded
+        if occluded:
+            self._clock.stop()
+        elif self.isVisible():
+            self.kick()
+
+    def update(self, *args):
+        if self._occluded:
+            return
+        super().update(*args)
+
     def kick(self):
         """Algo mudou: redesenha e garante o relógio rodando enquanto houver movimento."""
+        if self._occluded:
+            return
         self.update()
         if self.isVisible() and self._needs_frames():
             self._set_frame_interval()
@@ -771,6 +795,9 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
             self._clock.setInterval(interval)
 
     def _on_frame(self):
+        if self._occluded:
+            self._clock.stop()
+            return
         self._step_wave(self.now())
         if ((self._skin_swap_room is not None or self._skin_swap_after is not None)
                 and self._skin_swap_progress(self.now()) is None):
@@ -785,15 +812,19 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
         pass
 
     def showEvent(self, event):
+        self._occluded = False
         self._on_before_show()
         super().showEvent(event)
         desktop_layer.apply_layer(int(self.winId()), self._desktop_mode)
         self._sync_pin_guard()
         self._sync_show_desktop()
         anchor_manager().register(self)
+        window_occlusion_watcher().register(self)
         self.kick()
 
     def hideEvent(self, event):
+        window_occlusion_watcher().unregister(self)
+        self._occluded = False
         self._clock.stop()
         self._skin_swap_prev = None
         self._end_skin_swap()   # oculto não anima: a troca acaba aqui (a Mínima assenta no tamanho dela)
@@ -1088,6 +1119,7 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
         pass
 
     def mousePressEvent(self, event):
+        window_occlusion_watcher().mark_visible(self)
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
         card_pos = self._to_card(event.position())
@@ -1154,6 +1186,7 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
         """O ponteiro entrou (True) ou saiu (False) do cartão."""
 
     def enterEvent(self, event):
+        window_occlusion_watcher().mark_visible(self)
         self._hovered = True
         self._sync_enter_hover(event)
         self._on_hover_changed(True)

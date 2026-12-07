@@ -52,8 +52,9 @@ class _PinWaveLayer(QWidget):
         self.hide()
 
     def eventFilter(self, obj, event):
-        if obj is self._host and event.type() == QEvent.Type.Resize:
-            self.setGeometry(0, 0, self._host.width(), self._host.height())
+        host = getattr(self, "_host", None)
+        if host is not None and obj is host and event.type() == QEvent.Type.Resize:
+            self.setGeometry(0, 0, host.width(), host.height())
         return False
 
     def paintEvent(self, event):

@@ -17,7 +17,7 @@ from app.widgets.music.skins import idle_backdrop
 _SCALARS = (str, int, float, bool, type(None))
 # Mudam a cada quadro dos orbes e não aparecem no que é fotografado
 _IGNORED = {"last_tick", "_last_idle_drift_at", "_idle_phase_sec", "_orb_wait", "_idle_dirty", "_grip_held", "_idle_only",
-            "_frame_req_at", "_dozing", "_doze_hooked"}   # o cochilo do relógio (base_skin) não muda o desenho
+            "_frame_req_at", "_non_orb_req_at", "_dozing", "_idle_paced", "_doze_hooked", "_occluded", "_occluded_at"}   # o cochilo/oclusão não mudam o desenho
 
 
 class IdleCache:

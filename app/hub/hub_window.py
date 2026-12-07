@@ -147,6 +147,9 @@ class AimedgetHubWindow(QMainWindow):
         from app.core import startup_trace
         from app.hub.components.accent_wipe import AccentWipe
         t0 = time.perf_counter()
+        # Aplicar a folha fixa da janela ANTES de criar os filhos evita um repolish de ~300 ms em cascata
+        if self.styleSheet() != HUB_BASE_STYLESHEET:
+            self.setStyleSheet(HUB_BASE_STYLESHEET)
         self._build_ui()
         self._accent_wipe = AccentWipe(self.shell)
         self._apply_theme(self._current_theme)
@@ -164,9 +167,9 @@ class AimedgetHubWindow(QMainWindow):
 
     @staticmethod
     def _import_pages():
-        """Só carrega os módulos das páginas (a parte mais cara do 1º Hub); `_build_ui` os reencontra em cache."""
-        from app.hub.components import page_transition, sidebar   # noqa: F401
-        from app.hub import battery_page, pages, performance_page, storage_page, weather_page   # noqa: F401
+        """Carrega os módulos da casca do Hub e da página inicial; as demais páginas sobem sob demanda na 1ª visita."""
+        from app.hub.components import dot_field, page_transition, sidebar   # noqa: F401
+        from app.hub import overview_page   # noqa: F401
 
     def _apply_asymmetric_windows_icons(self):
         """
@@ -427,16 +430,11 @@ class AimedgetHubWindow(QMainWindow):
         super().hideEvent(event)
 
     def _build_ui(self):
-        # Importados aqui (e não no topo): na partida minimizada o Hub só é montado depois, e estes módulos pesam
-        # cerca de 0,4 s de import
+        # Importados aqui (e não no topo): na partida minimizada o Hub só é montado depois, e só a página inicial
+        # (`OverviewPage`) sobe na abertura; as outras 9 são construídas sob demanda na 1ª visita ou acesso.
         from app.hub.components.dot_field import DotField
         from app.hub.components.page_transition import PageTransition
         from app.hub.components.sidebar import HubSidebar
-        from app.hub.pages import GeneralPage, LockKeysPage, MusicPage, OverviewPage, TimerPage, VolumePage
-        from app.hub.performance_page import PerformancePage
-        from app.hub.storage_page import StoragePage
-        from app.hub.battery_page import BatteryPage
-        from app.hub.weather_page import WeatherPage
 
         self.shell = _HubShell(self)
         self.setCentralWidget(self.shell)
@@ -450,50 +448,13 @@ class AimedgetHubWindow(QMainWindow):
         self.sidebar.page_changed.connect(self._on_navigation)
         main_layout.addWidget(self.sidebar)
 
-        # Stack de páginas
+        # Stack de páginas (populado sob demanda; `ov` é a única montada na abertura)
         self.stack = QStackedWidget(self.shell)
         main_layout.addWidget(self.stack, stretch=1)
         self._page_transition = PageTransition(self.stack)
 
         # Fundo vivo do tema Outono, atrás de tudo (oculto nos outros temas)
         self.dot_field = DotField(self.shell, self.sidebar, self.stack)
-
-        # Instanciar as páginas
-        self.page_overview = OverviewPage(theme=self._current_theme, parent=self.stack)
-        self.page_overview.customize_requested.connect(self._on_customize_requested)
-
-        self.page_music = MusicPage(theme=self._current_theme, parent=self.stack)
-        self.page_keys = LockKeysPage(theme=self._current_theme, parent=self.stack)
-        self.page_vol = VolumePage(theme=self._current_theme, parent=self.stack)
-        self.page_timer = TimerPage(theme=self._current_theme, parent=self.stack)
-        self.page_weather = WeatherPage(theme=self._current_theme, parent=self.stack)
-        self.page_performance = PerformancePage(theme=self._current_theme, parent=self.stack)
-        self.page_storage = StoragePage(theme=self._current_theme, parent=self.stack)
-        self.page_battery = BatteryPage(theme=self._current_theme, parent=self.stack)
-        self.page_gen = GeneralPage(
-            on_theme_change=self._change_theme_mode,
-            on_language_change=self._change_language,
-            on_accent_change=self._change_accent,
-            on_autumn_mode=self._change_autumn_mode,
-            on_autumn_backdrop=self._change_autumn_backdrop,
-            on_sage_mode=self._change_sage_mode,
-            on_lavender_mode=self._change_lavender_mode,
-            current_pref=self._theme_preference,
-            current_lang=config_manager.get_language("pt"),
-            theme=self._current_theme,
-            parent=self.stack,
-        )
-
-        self.stack.addWidget(self.page_overview)     # index 0: ov
-        self.stack.addWidget(self.page_music)        # index 1: music
-        self.stack.addWidget(self.page_keys)         # index 2: keys
-        self.stack.addWidget(self.page_vol)          # index 3: vol
-        self.stack.addWidget(self.page_timer)        # index 4: timer
-        self.stack.addWidget(self.page_weather)      # index 5: weather
-        self.stack.addWidget(self.page_performance)  # index 6: performance
-        self.stack.addWidget(self.page_storage)      # index 7: storage
-        self.stack.addWidget(self.page_battery)      # index 8: battery
-        self.stack.addWidget(self.page_gen)          # index 9: gen
 
         self._page_map = {
             "ov": 0,
@@ -507,6 +468,22 @@ class AimedgetHubWindow(QMainWindow):
             "battery": 8,
             "gen": 9,
         }
+        self._pages_by_key: dict[str, QWidget] = {}
+        self._page_factories = {
+            "ov": self._make_overview_page,
+            "music": self._make_music_page,
+            "keys": self._make_keys_page,
+            "vol": self._make_vol_page,
+            "timer": self._make_timer_page,
+            "weather": self._make_weather_page,
+            "performance": self._make_performance_page,
+            "storage": self._make_storage_page,
+            "battery": self._make_battery_page,
+            "gen": self._make_gen_page,
+        }
+
+        # Monta apenas a página inicial visível na abertura
+        self._ensure_page("ov")
 
         # Inicializar contadores na sidebar
         # Aba Widget: exibe dinamicamente o total de skins marcadas como ativas
@@ -526,16 +503,129 @@ class AimedgetHubWindow(QMainWindow):
         bridge = get_service_bridge()
         bridge.active_skins_changed.connect(self._on_active_skins_changed)
 
+    def _make_overview_page(self):
+        from app.hub.overview_page import OverviewPage
+        page = OverviewPage(theme=self._current_theme, parent=self.stack)
+        page.customize_requested.connect(self._on_customize_requested)
+        return page
+
+    def _make_music_page(self):
+        from app.hub.music_page import MusicPage
+        return MusicPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_keys_page(self):
+        from app.hub.keylock_page import LockKeysPage
+        return LockKeysPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_vol_page(self):
+        from app.hub.volume_page import VolumePage
+        return VolumePage(theme=self._current_theme, parent=self.stack)
+
+    def _make_timer_page(self):
+        from app.hub.timer_page import TimerPage
+        return TimerPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_weather_page(self):
+        from app.hub.weather_page import WeatherPage
+        return WeatherPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_performance_page(self):
+        from app.hub.performance_page import PerformancePage
+        return PerformancePage(theme=self._current_theme, parent=self.stack)
+
+    def _make_storage_page(self):
+        from app.hub.storage_page import StoragePage
+        return StoragePage(theme=self._current_theme, parent=self.stack)
+
+    def _make_battery_page(self):
+        from app.hub.battery_page import BatteryPage
+        return BatteryPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_gen_page(self):
+        from app.core.i18n import i18n
+        from app.hub.general_page import GeneralPage
+        return GeneralPage(
+            on_theme_change=self._change_theme_mode,
+            on_language_change=self._change_language,
+            on_accent_change=self._change_accent,
+            on_autumn_mode=self._change_autumn_mode,
+            on_autumn_backdrop=self._change_autumn_backdrop,
+            on_sage_mode=self._change_sage_mode,
+            on_lavender_mode=self._change_lavender_mode,
+            current_pref=self._theme_preference,
+            current_lang=i18n.current_language or config_manager.get_language("pt"),
+            theme=self._current_theme,
+            parent=self.stack,
+        )
+
+    def _ensure_page(self, key: str):
+        """Materializa a página na 1ª visita ou acesso, já com o tema atual aplicado."""
+        page = self._pages_by_key.get(key)
+        if page is not None:
+            return page
+        page = self._page_factories[key]()
+        self._pages_by_key[key] = page
+        self.stack.addWidget(page)
+        if hasattr(self, "_theme_qss"):
+            self._style_page(page)
+        return page
+
+    def _get_page(self, key: str):
+        if not getattr(self, "_ui_built", False):
+            raise AttributeError(f"page '{key}' ainda não montada (defer_ui=True)")
+        return self._ensure_page(key)
+
+    @property
+    def page_overview(self):
+        return self._get_page("ov")
+
+    @property
+    def page_music(self):
+        return self._get_page("music")
+
+    @property
+    def page_keys(self):
+        return self._get_page("keys")
+
+    @property
+    def page_vol(self):
+        return self._get_page("vol")
+
+    @property
+    def page_timer(self):
+        return self._get_page("timer")
+
+    @property
+    def page_weather(self):
+        return self._get_page("weather")
+
+    @property
+    def page_performance(self):
+        return self._get_page("performance")
+
+    @property
+    def page_storage(self):
+        return self._get_page("storage")
+
+    @property
+    def page_battery(self):
+        return self._get_page("battery")
+
+    @property
+    def page_gen(self):
+        return self._get_page("gen")
+
     def _on_active_skins_changed(self, active_skins: list):
         """Atualiza imediatamente o badge numérico da aba Widget quando skins são marcadas/desmarcadas."""
         self.sidebar.set_badge_count("music", len(active_skins))
 
     def _on_navigation(self, page_key: str):
         self._stop_wipe()   # a foto é da página antiga
-        if page_key not in self._page_map:
+        if page_key not in self._page_factories:
             return
-        self._style_page(self.stack.widget(self._page_map[page_key]))   # antes de aparecer (e da foto da transição)
-        self.stack.setCurrentIndex(self._page_map[page_key])
+        page = self._ensure_page(page_key)
+        self._style_page(page)   # antes de aparecer (e da foto da transição)
+        self.stack.setCurrentWidget(page)
         self.dot_field.rescan()
 
     def _on_customize_requested(self, widget_id: str):
@@ -564,16 +654,8 @@ class AimedgetHubWindow(QMainWindow):
             return
         self._stop_wipe()
         self.sidebar.retranslate_ui()
-        self.page_overview.retranslate_ui()
-        self.page_music.retranslate_ui()
-        self.page_keys.retranslate_ui()
-        self.page_vol.retranslate_ui()
-        self.page_timer.retranslate_ui()
-        self.page_weather.retranslate_ui()
-        self.page_performance.retranslate_ui()
-        self.page_storage.retranslate_ui()
-        self.page_battery.retranslate_ui()
-        self.page_gen.retranslate_ui()
+        for page in self._pages_by_key.values():
+            page.retranslate_ui()
         if hasattr(self, "tray_icon") and self.tray_icon:
             self.tray_icon.retranslate_ui()
 
@@ -582,10 +664,11 @@ class AimedgetHubWindow(QMainWindow):
         self._theme_preference = mode
         config_manager.set_hub_theme(mode)
         self._use_theme_accent()
-        page = self.page_gen   # as opções do tema abrem ou fecham por baixo da dissolvência
-        fold = SplitFold(self.shell, page.content_widget, page.theme_options) if page.isVisible() else None
+        page = self._pages_by_key.get("gen")   # as opções do tema abrem ou fecham por baixo da dissolvência
+        fold = SplitFold(self.shell, page.content_widget, page.theme_options) if (page is not None and page.isVisible()) else None
         self._switch_mode_animated(resolve_theme(mode), fold)
-        self.page_gen.accent_entry.set_reset_shown(self._pending_accent is not None)
+        if page is not None:
+            page.accent_entry.set_reset_shown(self._pending_accent is not None)
 
     def _use_theme_accent(self):
         """Outono e Sálvia guardam a própria cor de destaque (a 1ª vez é a do tema); os outros temas dividem a mesma."""
@@ -594,7 +677,9 @@ class AimedgetHubWindow(QMainWindow):
             return
         self._accent_timer.stop()
         self._pending_accent = accent
-        self.page_gen.use_accent(accent)   # o ícone acompanha em _switch_mode_animated
+        page_gen = self._pages_by_key.get("gen")
+        if page_gen is not None:
+            page_gen.use_accent(accent)   # o ícone acompanha em _switch_mode_animated
 
     def _change_autumn_mode(self, mode: str):
         if mode == config_manager.get_autumn_mode():
@@ -651,11 +736,14 @@ class AimedgetHubWindow(QMainWindow):
     def _refresh_windows_looks(self):
         """Miniaturas (galerias e Visão geral) e flyouts com o visual "Windows" releem o modo do Windows. Barato quando
         nada mudou: as galerias só recriam os cartões se o objeto do tema mudou."""
-        for page in (getattr(self, "page_keys", None), getattr(self, "page_vol", None)):
+        pages = getattr(self, "_pages_by_key", {})
+        for key in ("keys", "vol"):
+            page = pages.get(key)
             if page is not None:
                 page.theme_picker.refresh()
-        if getattr(self, "page_overview", None) is not None:
-            self.page_overview.refresh_flyout_cards()
+        ov = pages.get("ov")
+        if ov is not None:
+            ov.refresh_flyout_cards()
         get_service_bridge().on_windows_mode_changed()
 
     def _switch_mode_animated(self, resolved: HubTheme, fold: SplitFold | None = None):
@@ -693,7 +781,8 @@ class AimedgetHubWindow(QMainWindow):
             self._flush_accent(refresh_icons=True)
             self._gesture_dragged = False
         elif LIVE_APPLY_WHILE_DRAGGING:
-            if self.page_gen.hue_slider.is_wave_dragging():
+            page_gen = self._pages_by_key.get("gen")
+            if page_gen is not None and page_gen.hue_slider.is_wave_dragging():
                 self._gesture_dragged = True   # ao vivo: a cor segue o dedo, sem a animação de pintura
             if not self._accent_timer.isActive():
                 self._accent_timer.start()   # agrupa os eventos do arrasto (~33 por segundo)
@@ -710,8 +799,11 @@ class AimedgetHubWindow(QMainWindow):
 
     def _wipe_excluded_rects(self) -> list[QRect]:
         """Controles que ficam AO VIVO durante a pintura (respondem na hora ao clique): o seletor e o campo de cor."""
+        page_gen = self._pages_by_key.get("gen")
+        if page_gen is None:
+            return []
         rects = []
-        for w in (self.page_gen.hue_slider, self.page_gen.accent_entry):
+        for w in (page_gen.hue_slider, page_gen.accent_entry):
             if w.isVisible():
                 rects.append(QRect(w.mapTo(self.shell, QPoint(0, 0)), w.size()).adjusted(-6, -6, 6, 6))
         return rects
@@ -719,8 +811,11 @@ class AimedgetHubWindow(QMainWindow):
     def _wipe_carved_rects(self) -> list[QRect]:
         """Os círculos de tema (claro/escuro/preto/sistema) ficam acima do seletor, e a margem do seletor invade o
         pé deles: sem isto só o arco de baixo do anel mudava de cor na hora e o resto esperava a onda."""
+        page_gen = self._pages_by_key.get("gen")
+        if page_gen is None:
+            return []
         rects = []
-        for w in (getattr(self.page_gen, "_theme_group", None), getattr(self.page_gen, "theme_options", None)):
+        for w in (getattr(page_gen, "_theme_group", None), getattr(page_gen, "theme_options", None)):
             if w is not None and w.isVisible():
                 rects.append(QRect(w.mapTo(self.shell, QPoint(0, 0)), w.size()))
         return rects
@@ -740,11 +835,12 @@ class AimedgetHubWindow(QMainWindow):
     def _flush_accent(self, refresh_icons: bool = False):
         self._icons_pending = self._icons_pending or refresh_icons
         animate = self._can_wipe()
-        entry = self.page_gen.accent_entry
+        page_gen = self._pages_by_key.get("gen")
+        entry = page_gen.accent_entry if page_gen is not None else None
         # Reaplicar o estilo do Hub inteiro (~70 ms, mais a foto) trava a thread da interface: no meio da animação do
         # campo de cor congelaria alguns quadros (um clique no seletor liga o "Redefinir" e solta o botão em seguida).
         # Então espera o movimento terminar (o pedido mais recente vence); a pintura começa logo depois.
-        if entry.is_animating():
+        if entry is not None and entry.is_animating():
             entry.when_idle(self._flush_accent)
             return
         refresh_icons, self._icons_pending = self._icons_pending, False

@@ -2,6 +2,7 @@
 
 from typing import Optional
 from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -81,6 +82,7 @@ class BaseHubPage(QWidget):
         self.content_layout.addWidget(self.lbl_sub)
 
         self.scroll.setWidget(self.content_widget)
+        self._apply_scroll_surface(self._theme)
         main_layout.addWidget(self.scroll)
 
     def showEvent(self, event):
@@ -116,7 +118,7 @@ class BaseHubPage(QWidget):
             title_row.setContentsMargins(0, 0, 0, 0)
             title_row.setSpacing(BADGE_GAP)
             title_row.addWidget(title)
-            badge = HelpBadge(t(help_key), theme=self._theme)
+            badge = HelpBadge(t(help_key), theme=self._theme, key=help_key)
             title_row.addWidget(badge, alignment=Qt.AlignmentFlag.AlignVCenter)
             title_row.addStretch()
             box.addLayout(title_row)
@@ -163,9 +165,25 @@ class BaseHubPage(QWidget):
     def retranslate_ui(self):
         pass
 
+    def _apply_scroll_surface(self, theme: HubTheme):
+        """Pinta o fundo sólido da área de rolagem por QPalette + autoFillBackground (mantém o blit nativo do Qt).
+        Em temas com fundo vivo (Outono / DotField), desliga o autoFill para o campo aparecer atrás."""
+        opaque = not bool(theme.backdrop)
+        bg = QColor(theme.bg)
+        for w in (self.scroll, self.scroll.viewport(), self.content_widget):
+            if opaque:
+                pal = w.palette()
+                pal.setColor(QPalette.ColorRole.Window, bg)
+                w.setPalette(pal)
+            w.setAutoFillBackground(opaque)
+
     def set_theme(self, theme: HubTheme):
         self._theme = theme
+        self._apply_scroll_surface(theme)
         self._set_osd_position_theme(theme)
+        # todo "?" da página (das peças padrão ou criado à mão) segue o tema, e o balão aberto junto
+        for badge in self.findChildren(HelpBadge):
+            badge.set_theme(theme)
 
     def _add_osd_position_card(self, flyout: str, sub_key: str, show_preview) -> None:
         """

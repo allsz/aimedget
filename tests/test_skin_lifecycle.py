@@ -384,7 +384,7 @@ class SkinLifecycleTests(unittest.TestCase):
         from app.ui_components.floating_card import FloatingCard
         from app.widgets.music.skins.base_skin import BaseMusicSkin
         for cls in (FloatingCard, BaseMusicSkin, BaseTimerSkin):
-            for method in ("card_rect", "card_origin", "move_card_to", "match_card_size"):
+            for method in ("card_rect", "card_origin", "move_card_to", "match_card_size", "is_occluded", "set_occluded"):
                 self.assertTrue(callable(getattr(cls, method, None)), f"{cls.__name__} precisa implementar {method}()")
         for cls in (BaseMusicSkin, BaseTimerSkin):
             self.assertTrue(callable(getattr(cls, "set_group_side", None)), f"{cls.__name__} precisa implementar set_group_side()")
