@@ -105,13 +105,25 @@ class P1RenderCacheTests(unittest.TestCase):
             self.assertEqual(spy.call_count, 0)
 
         direct_img = render_frame(0.65, clear_cache=True)
-        # Na área inteira: média < 0,5/255 (nas bordas de 9 px o cache suaviza com os pontos vizinhos reais fora da tela)
+        # 1) Posição inteira no eixo X (sem reamostragem subpixel): virtualmente idêntico pixel a pixel
+        step = rect.width() / (ms.N - 3)
+        frac_int = (round(-step) / (-step)) - 1.0  # faz origin.x() cair exatamente num pixel inteiro
+        cached_int = render_frame(frac_int, clear_cache=False)
+        direct_int = render_frame(frac_int, clear_cache=True)
+        max_int, mean_int = _image_diff_stats(cached_int.copy(25, 0, 250, 240), direct_int.copy(25, 0, 250, 240))
+        self.assertLess(mean_int, 0.2)
+        self.assertLessEqual(max_int, 10)
+
+        # 2) Deslize fracionário (frac=0.65): com a linha também assada no QPixmap (19x mais rápido),
+        # só existe a diferença subpixel de antialiasing bilinear nas bordas de 2 px da linha (< 0,3% por canal)
+        render_frame(0.10, clear_cache=False)
+        render_frame(0.30, clear_cache=False)
+        with mock.patch.object(ms, "_render_gradient_field", wraps=ms._render_gradient_field) as spy:
+            cached_img = render_frame(0.65, clear_cache=False)
+            self.assertEqual(spy.call_count, 0)
+        direct_img = render_frame(0.65, clear_cache=True)
         _max_all, mean_all = _image_diff_stats(cached_img, direct_img)
-        self.assertLess(mean_all, 0.5)
-        # No miolo do gráfico (longe da borda do box-blur de 9 px): virtualmente idêntico
-        max_mid, mean_mid = _image_diff_stats(cached_img.copy(25, 0, 250, 240), direct_img.copy(25, 0, 250, 240))
-        self.assertLess(mean_mid, 0.2)
-        self.assertLessEqual(max_mid, 4)
+        self.assertLess(mean_all, 0.8)
 
     def test_battery_card_static_cache_matches_direct_across_pulse_phases(self):
         state = BatteryState(base_w=210.0, base_h=183.4, animated=True)

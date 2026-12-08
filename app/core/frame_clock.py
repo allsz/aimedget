@@ -87,9 +87,50 @@ class FrameClock(QObject):
 
     # --- Assinantes ---
 
+    def _base_frame_s(self) -> float:
+        if self._vblank_s > 0.0:
+            return self._vblank_s
+        return DEFAULT_INTERVAL_MS / 1000.0
+
+    def _stagger(self, sub: "FrameTimer"):
+        """Espalha assinantes lentos (>= 2 vblanks: 30 Hz, 15 Hz...) em slots distintos para evitar que Weather,
+        Battery e Performance repintem juntos no mesmo vblank e estreitem o orçamento do Hub."""
+        frame_s = self._base_frame_s()
+        if frame_s <= 0.0:
+            return
+        stride = round((sub._interval / 1000.0) / frame_s)
+        if stride < 2:
+            return
+        peers = []
+        for other in self._subs:
+            if other is sub or not _is_valid(other) or not other._active:
+                continue
+            p_other = snap_period(other._interval / 1000.0, frame_s) if self._vblank_s > 0.0 else other._interval / 1000.0
+            if round(p_other / frame_s) >= 2:
+                peers.append((other._due, p_other))
+        if not peers:
+            return
+        horizon = 12
+        base = sub._due
+        load = [0] * horizon
+        tol = frame_s * 0.45
+        for slot in range(horizon):
+            t_slot = base + slot * frame_s
+            for o_due, o_per in peers:
+                rem = (t_slot - o_due) % o_per
+                if rem < tol or (o_per - rem) < tol:
+                    load[slot] += 1
+        best_k = min(range(stride), key=lambda k: sum(load[s] for s in range(k, horizon, stride)))
+        if best_k > 0:
+            sub._due += best_k * frame_s
+
     def _attach(self, sub: "FrameTimer"):
-        if sub not in self._subs:
+        is_new = sub not in self._subs
+        if is_new:
             self._subs.append(sub)
+            if self._vblank_s <= 0.0:
+                self._can_lock(sub._interval)
+            self._stagger(sub)
         self._retime()
 
     def _detach(self, sub: "FrameTimer"):
@@ -250,7 +291,9 @@ class FrameTimer(QObject):
         self._interval = ms
         if self._active:
             self._due = min(self._due, time.perf_counter() + ms / 1000.0)
-            frame_clock()._retime()
+            clock = frame_clock()
+            clock._stagger(self)
+            clock._retime()
 
     def interval(self) -> int:
         return self._interval

@@ -784,6 +784,9 @@ def _sky_layers(state: CardState, now: float) -> list:
     return [(cond.scene_for(sky.current), 1.0)]
 
 
+SOFT_REFRESH_S = 0.15   # manchas radiais/neblina derivam a ~1-2 px/s: atualizar a ~6,7 Hz economiza ~80% da pintura do céu
+
+
 def _paint_backdrop(p: QPainter, state: CardState, now: float, cache: dict | None):
     layers = _sky_layers(state, now)
     if cache is None:
@@ -793,17 +796,36 @@ def _paint_backdrop(p: QPainter, state: CardState, now: float, cache: dict | Non
 
     w = max(2, int(math.ceil(CARD_W * SOFT_LAYER_SCALE)))
     h = max(2, int(math.ceil(CARD_H * SOFT_LAYER_SCALE)))
-    img = cache.get("soft")
-    if img is None or img.width() != w or img.height() != h:
-        img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
-        cache["soft"] = img
-    sp = QPainter(img)
-    sp.setRenderHint(QPainter.RenderHint.Antialiasing)
-    sp.scale(SOFT_LAYER_SCALE, SOFT_LAYER_SCALE)
-    for scene, opacity in layers:
-        paint_sky_soft(sp, scene, now, state.animated, opacity)
-    sp.end()
-    p.drawImage(QRectF(0, 0, CARD_W, CARD_H), img)
+    pm = cache.get("soft_pm")
+    single_scene = layers[0][0] if len(layers) == 1 else None
+    soft_key = (id(single_scene), state.animated, w, h) if single_scene is not None else None
+    has_flash = state.animated and any(sc.flash for sc, _ in layers)
+    has_drift = state.animated and single_scene is not None and bool(single_scene.blobs or single_scene.fog)
+    last_t = cache.get("soft_t", -1e9)
+    need_redraw = (
+        pm is None
+        or pm.width() != w
+        or pm.height() != h
+        or soft_key is None
+        or has_flash
+        or cache.get("soft_key") != soft_key
+        or (has_drift and abs(now - last_t) >= SOFT_REFRESH_S)
+    )
+    if need_redraw:
+        if pm is None or pm.width() != w or pm.height() != h:
+            pm = QPixmap(w, h)
+            cache["soft_pm"] = pm
+        if layers[0][1] < 1.0:
+            pm.fill(Qt.GlobalColor.transparent)
+        sp = QPainter(pm)
+        sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        sp.scale(SOFT_LAYER_SCALE, SOFT_LAYER_SCALE)
+        for scene, opacity in layers:
+            paint_sky_soft(sp, scene, now, state.animated, opacity)
+        sp.end()
+        cache["soft_key"] = soft_key
+        cache["soft_t"] = now
+    p.drawPixmap(QRectF(0, 0, CARD_W, CARD_H), pm, QRectF(0, 0, w, h))
     for scene, opacity in layers:
         paint_sky_particles(p, scene, now, state.animated, opacity)
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QScrollBar
 
@@ -36,6 +36,9 @@ MIN_SPEED_PX_S = 60.0
 
 class SmoothScroller(QObject):
     """Dono da rolagem suave de uma barra vertical. A área de rolagem chama `handle_wheel` no `wheelEvent`."""
+
+    scroll_started = Signal()
+    scroll_finished = Signal()
 
     def __init__(self, bar: QScrollBar, parent: QObject | None = None):
         super().__init__(parent or bar)
@@ -84,6 +87,7 @@ class SmoothScroller(QObject):
         if not self._timer.isActive():
             self._last_t = time.perf_counter()
             self._timer.start(refresh_interval_ms(self._bar))
+            self.scroll_started.emit()
 
     def _step(self):
         now = time.perf_counter()
@@ -98,6 +102,7 @@ class SmoothScroller(QObject):
         self._write(self._pos)
         if self._pos == self._target:
             self._timer.stop()
+            self.scroll_finished.emit()
 
     def _write(self, pos: float):
         value = int(round(pos))
@@ -113,9 +118,12 @@ class SmoothScroller(QObject):
     def _on_bar_changed(self, value: int):
         if value == self._last_set:
             return
+        was_active = self._timer.isActive()
         self._timer.stop()
         self._pos = self._target = float(value)
         self._last_set = value
+        if was_active:
+            self.scroll_finished.emit()
 
     def _on_range_changed(self, _lo: int, _hi: int):
         self._target = self._clamp(self._target)

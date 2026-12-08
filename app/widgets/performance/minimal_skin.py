@@ -531,24 +531,28 @@ def _box_blur(ys: list, r: int) -> list:
 
 
 def _render_gradient_field(vals: list, color: QColor, fade_len: float, step: float, span_y: float,
-                           sx: float, sy: float) -> tuple[QPixmap, float]:
-    """Pré-renderiza o campo inteiro do degradê suavizado para todos os N pontos (reaproveitado nos ~30 quadros
-    entre duas amostras de 1 Hz enquanto o gráfico desliza apenas na horizontal)."""
+                           sx: float, sy: float, y_sub: float = 0.0) -> tuple[QPixmap, float, int]:
+    """Pré-renderiza a faixa completa do gráfico (degradê suavizado + recorte da área + linha antialiasing) para
+    todos os N pontos. Reaproveitada em 1 único drawPixmap durante os quadros de deslize horizontal entre amostras.
+    `y_sub` preserva a fase vertical subpixel para evitar qualquer borramento vertical mesmo em DPI fracionário."""
     n_pts = len(vals)
     step_dev = max(1e-3, step * sx)
-    pm_w = max(2, int(math.ceil((n_pts - 1) * step_dev)) + 4)
+    pad_x_dev = float(int(math.ceil(LINE_W * sx)) + 2)
+    pm_w = max(2, int(math.ceil(pad_x_dev * 2.0 + (n_pts - 1) * step_dev)) + 2)
     y_over = max(0.0, max(vals, default=1.0) - 1.0) * span_y
     y_under = max(0.0, -min(vals, default=0.0)) * span_y
-    pad_top_dev = (y_over + STRIP_PAD) * sy
+    pad_top_int = int(math.ceil(max((y_over + STRIP_PAD) * sy, (y_over + LINE_W) * sy + 2.0)))
+    pad_top_dev = float(pad_top_int) + y_sub
     img = _strip(color, fade_len, sy)
     h_img = img.height()
-    pm_h = max(h_img + 2, int(math.ceil(pad_top_dev + (span_y + y_under) * sy + h_img)) + 2)
+    tail_h = max(h_img, int(math.ceil(LINE_W * sy)) + 4)
+    pm_h = max(tail_h + 2, int(math.ceil(pad_top_dev + (span_y + y_under) * sy + tail_h)) + 2)
 
     col_w = 2
     xs = list(range(0, pm_w, col_w))
     ys = []
     for x in xs:
-        f = (x + col_w * 0.5) / step_dev
+        f = (x + col_w * 0.5 - pad_x_dev) / step_dev
         idx = int(f)
         if idx < 0:
             v = vals[0]
@@ -559,14 +563,42 @@ def _render_gradient_field(vals: list, color: QColor, fade_len: float, step: flo
         ys.append(pad_top_dev + (1.0 - v) * span_y * sy)
     ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
 
+    pts_local = [QPointF(i * step, (1.0 - v) * span_y) for i, v in enumerate(vals)]
+    pts_dev = [QPointF(pad_x_dev + i * step_dev, pad_top_dev + (1.0 - v) * span_y * sy) for i, v in enumerate(vals)]
+
     pm = QPixmap(pm_w, pm_h)
     pm.fill(Qt.GlobalColor.transparent)
     q = QPainter(pm)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    # 1. Degradê recortado exatamente sob a polilinha
+    area_local = QPainterPath()
+    area_local.addPolygon(QPolygonF(pts_dev + [
+        QPointF(pts_dev[-1].x(), float(pm_h) + 10.0),
+        QPointF(pts_dev[0].x(), float(pm_h) + 10.0),
+    ]))
+    area_local.closeSubpath()
+    q.save()
+    q.setClipPath(area_local, Qt.ClipOperation.IntersectClip)
     pad_dev = STRIP_PAD * sy
     for x, y in zip(xs, ys):
         q.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
+    q.restore()
+
+    # 2. Linha em cor cheia no mesmo pixmap (elimina setClipPath(area) + drawPolyline nos quadros seguintes)
+    q.save()
+    q.translate(pad_x_dev, pad_top_dev)
+    q.scale(sx, sy)
+    pen = QPen(color, LINE_W)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    q.setPen(pen)
+    q.setBrush(Qt.BrushStyle.NoBrush)
+    q.drawPolyline(QPolygonF(pts_local))
+    q.restore()
+
     q.end()
-    return pm, pad_top_dev
+    return pm, pad_x_dev, pad_top_int
 
 
 def draw_graph(p: QPainter, vals: list, frac: float, color: QColor, alpha: float, dy: float, r: QRectF):
@@ -577,62 +609,64 @@ def draw_graph(p: QPainter, vals: list, frac: float, color: QColor, alpha: float
     if t1 - t0 < 4.0:
         return
     step = r.width() / (N - 3)
-    pts = [QPointF(r.x() + (i - 1 - frac) * step, lerp(t1, t0, v)) for i, v in enumerate(vals)]
     fade_len = round(min(FADE_LEN, max(16.0, t1 - t0 + 6.0)))
     p.save()
     p.setClipRect(r, Qt.ClipOperation.IntersectClip)
     p.setOpacity(p.opacity() * alpha)
-    # Degradê: segue a linha, com o início suavizado na horizontal (sem listras nos trechos íngremes)
+
+    tf = p.worldTransform()
+    sx, sy = tf.m11(), tf.m22()
+    axis_aligned = abs(tf.m12()) < 1e-6 and abs(tf.m21()) < 1e-6 and sx > 0.0 and sy > 0.0 and len(vals) >= 2
+    if axis_aligned:
+        span_y = t1 - t0
+        origin = tf.map(QPointF(r.x() + (-1.0 - frac) * step, t0))
+        y_floor = math.floor(origin.y())
+        y_sub = round(origin.y() - y_floor, 2)
+        key = (tuple(round(v, 4) for v in vals), color.rgb(), fade_len,
+               round(r.width(), 1), round(span_y, 1), round(sx, 3), round(sy, 3), y_sub)
+        cached = _grad_cache.get(key)
+        if cached is None and key in _grad_seen:
+            if len(_grad_cache) >= 12:
+                _grad_cache.clear()
+            cached = _grad_cache[key] = _render_gradient_field(vals, color, fade_len, step, span_y, sx, sy, y_sub)
+        if cached is not None:
+            pm, pad_x_dev, pad_top_int = cached
+            p.resetTransform()
+            p.drawPixmap(QPointF(origin.x() - pad_x_dev, float(y_floor - pad_top_int)), pm)
+            p.restore()
+            return
+        if len(_grad_seen) >= 24:
+            _grad_seen.clear()
+        _grad_seen.add(key)
+
+    # Caminho direto (1º frame da amostra ou transformações rotacionadas/não-alinhadas)
+    pts = [QPointF(r.x() + (i - 1 - frac) * step, lerp(t1, t0, v)) for i, v in enumerate(vals)]
     area = QPainterPath()
     area.addPolygon(QPolygonF(pts + [QPointF(pts[-1].x(), t1 + 600.0), QPointF(pts[0].x(), t1 + 600.0)]))
     area.closeSubpath()
     p.save()
     p.setClipPath(area, Qt.ClipOperation.IntersectClip)
-    tf = p.worldTransform()
-    sx, sy = tf.m11(), tf.m22()
-    axis_aligned = abs(tf.m12()) < 1e-6 and abs(tf.m21()) < 1e-6 and sx > 0.0 and sy > 0.0 and len(vals) >= 2
-    used_cache = False
-    if axis_aligned:
-        span_y = t1 - t0
-        key = (tuple(round(v, 4) for v in vals), color.rgb(), fade_len,
-               round(r.width(), 1), round(span_y, 1), round(sx, 3), round(sy, 3))
-        cached = _grad_cache.get(key)
-        if cached is None and key in _grad_seen:
-            if len(_grad_cache) >= 12:
-                _grad_cache.clear()
-            cached = _grad_cache[key] = _render_gradient_field(vals, color, fade_len, step, span_y, sx, sy)
-        if cached is not None:
-            pm, pad_top_dev = cached
-            origin = tf.map(QPointF(pts[0].x(), t0))
-            p.resetTransform()
-            p.drawPixmap(QPointF(origin.x(), origin.y() - pad_top_dev), pm)
-            used_cache = True
-        else:
-            if len(_grad_seen) >= 24:
-                _grad_seen.clear()
-            _grad_seen.add(key)
-    if not used_cache:
-        img = _strip(color, fade_len, sy)
-        p.resetTransform()
-        x0 = int(math.floor(tf.map(QPointF(r.x(), 0)).x()))
-        x1 = int(math.ceil(tf.map(QPointF(r.x() + r.width(), 0)).x()))
-        col_w = 2
-        xs = list(range(x0, x1 + 1, col_w))
-        ys = []
-        j = 0
-        dev = [tf.map(pt) for pt in pts]
-        for x in xs:
-            cx = x + col_w / 2.0
-            while j < len(dev) - 2 and dev[j + 1].x() < cx:
-                j += 1
-            a, b = dev[j], dev[j + 1]
-            span = (b.x() - a.x()) or 1.0
-            ys.append(lerp(a.y(), b.y(), clamp((cx - a.x()) / span, 0.0, 1.0)))
-        ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
-        pad_dev = STRIP_PAD * sy
-        h_img = img.height()
-        for x, y in zip(xs, ys):
-            p.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
+    img = _strip(color, fade_len, sy)
+    p.resetTransform()
+    x0 = int(math.floor(tf.map(QPointF(r.x(), 0)).x()))
+    x1 = int(math.ceil(tf.map(QPointF(r.x() + r.width(), 0)).x()))
+    col_w = 2
+    xs = list(range(x0, x1 + 1, col_w))
+    ys = []
+    j = 0
+    dev = [tf.map(pt) for pt in pts]
+    for x in xs:
+        cx = x + col_w / 2.0
+        while j < len(dev) - 2 and dev[j + 1].x() < cx:
+            j += 1
+        a, b = dev[j], dev[j + 1]
+        span = (b.x() - a.x()) or 1.0
+        ys.append(lerp(a.y(), b.y(), clamp((cx - a.x()) / span, 0.0, 1.0)))
+    ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
+    pad_dev = STRIP_PAD * sy
+    h_img = img.height()
+    for x, y in zip(xs, ys):
+        p.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
     p.restore()
     # Linha em cor cheia
     pen = QPen(color, LINE_W)
