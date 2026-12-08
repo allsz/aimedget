@@ -876,7 +876,7 @@ class PhoneBatteryCard(QFrame):
         title_row.setSpacing(BADGE_GAP)
         self._lbl_title = QLabel(t("battery_phone_title"))
         self._lbl_title.setStyleSheet("font-size: 13.5px; font-weight: 600;")
-        self.help_badge = HelpBadge(t("battery_phone_help"), self._theme, self)
+        self.help_badge = HelpBadge(t("battery_phone_help"), self._theme, self, key="battery_phone_help")
         title_row.addWidget(self._lbl_title)
         title_row.addWidget(self.help_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch()

@@ -48,6 +48,7 @@ PREBUILD_STEP_GAP_MS = 150   # respiro entre importar as páginas e montá-las
 # custa ~15-30 ms de estilo; todas juntas travavam o Hub e os widgets na tela por ~150 ms.
 STYLE_CATCHUP_DELAY_MS = 700
 STYLE_CATCHUP_STEP_MS = 60
+WHATS_NEW_DELAY_MS = 450      # o modal de novidades entra depois do fade-in do Hub (170 ms) assentar
 
 
 class _HubShell(QWidget):
@@ -138,6 +139,10 @@ class AimedgetHubWindow(QMainWindow):
 
         # Verificação discreta de atualizações em segundo plano após 5 segundos
         QTimer.singleShot(5000, self._check_background_update)
+
+        # "Novidades": decide uma vez por execução, na primeira vez que o Hub aparece
+        self._whats_new = None
+        self._whats_new_checked = False
 
     def _ensure_ui(self):
         """Monta sidebar e páginas (uma vez). Chamado antes de qualquer coisa que precise delas."""
@@ -382,9 +387,44 @@ class AimedgetHubWindow(QMainWindow):
         self._ensure_ui()   # quem chama show() direto (sem show_and_activate) também recebe o Hub montado
         super().showEvent(event)
         self._apply_asymmetric_windows_icons()
+        self._maybe_show_whats_new()
         # Depois do fade-in, monta as miniaturas da página Música em segundo plano (a 1ª visita não trava mais).
         from app.widgets.music.skins.specs import warm_previews
         warm_previews()
+
+    # --- Novidades ---------------------------------------------------------------------------------------------
+
+    def _maybe_show_whats_new(self):
+        """Primeira exibição do Hub nesta execução: abre o modal se a versão instalada trouxe novidades ainda não
+        vistas (nunca numa instalação nova). Espera o fade-in do Hub terminar antes de entrar."""
+        if self._whats_new_checked:
+            return
+        self._whats_new_checked = True
+        from app.hub.whats_new_notes import take_pending
+        release = take_pending(config_manager)
+        if release is not None:
+            QTimer.singleShot(WHATS_NEW_DELAY_MS, lambda: self.open_whats_new(release))
+
+    def open_whats_new(self, release=None):
+        """Abre o modal de novidades (botão "Novidades" em Geral, ou sozinho depois de uma atualização)."""
+        if self._quitting:
+            return
+        from app.hub.components.whats_new_modal import WhatsNewModal
+        from app.hub.whats_new_notes import latest_release
+        release = release or latest_release()
+        if release is None:
+            return
+        if self._whats_new is not None and self._whats_new.is_open():
+            return
+        self._ensure_ui()
+        modal = WhatsNewModal(self, release, self._current_theme)
+        self._whats_new = modal
+        modal.closed.connect(lambda m=modal: self._on_whats_new_closed(m))
+        modal.open_animated()
+
+    def _on_whats_new_closed(self, modal):
+        if self._whats_new is modal:
+            self._whats_new = None
 
     def quit_app(self):
         """
@@ -883,6 +923,8 @@ class AimedgetHubWindow(QMainWindow):
         self._style_page(self.stack.currentWidget())
         QTimer.singleShot(STYLE_CATCHUP_DELAY_MS, lambda gen=self._theme_gen: self._style_next_page(gen))
         self.dot_field.set_theme(theme)
+        if getattr(self, "_whats_new", None) is not None:
+            self._whats_new.set_theme(theme)
 
         # Atualiza a paleta do menu do Tray em tempo real
         if hasattr(self, "tray_icon") and self.tray_icon:

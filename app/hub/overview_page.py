@@ -86,7 +86,7 @@ class OverviewPage(BaseHubPage):
 
         self.t_anchor = QLabel(t("anchor_card_title"))
         self.t_anchor.setStyleSheet("font-size: 14px; font-weight: 600;")
-        self.anchor_help = HelpBadge(t("anchor_card_help"), theme=self._theme)
+        self.anchor_help = HelpBadge(t("anchor_card_help"), theme=self._theme, key="anchor_card_help")
         anchor_title_row = QHBoxLayout()
         anchor_title_row.setContentsMargins(2, 0, 0, 0)
         anchor_title_row.setSpacing(6)
@@ -487,8 +487,6 @@ class OverviewPage(BaseHubPage):
             self._skin_switch_group.set_theme(theme)
             for sub in self._subs:
                 sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
-            for badge, _key in self._help_badges:
-                badge.set_theme(theme)
 
     def _on_music_skin_changed(self, skin_key: str):
         music_specs = init_music_skin_specs()

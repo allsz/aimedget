@@ -1,14 +1,16 @@
 """
-HelpBadge: um "?" pequeno e discreto que guarda uma explicação longa sem ocupar espaço na página.
-A mensagem aparece ao passar o mouse (tooltip) e também ao clicar (para quem não espera o hover ou usa toque).
-O visual do balão vem do QToolTip do tema do Hub (ver app/hub/theme.py).
+HelpBadge: um "?" pequeno e discreto que guarda uma explicação sem ocupar espaço na página.
+Só no clique, abre o balão ilustrado (`help_popover.py`): cena animada, título, texto e rodapé opcional, vindos do
+registro `help_scenes.py` pela chave do "?" (`key`). Esc ou clique fora fecha.
 """
 
-import html
+from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt
+from typing import Optional
+
+from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QAbstractButton, QToolTip
+from PySide6.QtWidgets import QAbstractButton
 
 from app.hub.theme import HubTheme, THEME_LIGHT
 
@@ -16,10 +18,12 @@ from app.hub.theme import HubTheme, THEME_LIGHT
 class HelpBadge(QAbstractButton):
     SIZE = 16
 
-    def __init__(self, text: str = "", theme: HubTheme = THEME_LIGHT, parent=None):
+    def __init__(self, text: str = "", theme: HubTheme = THEME_LIGHT, parent=None, *, key: str = ""):
         super().__init__(parent)
         self._theme = theme
         self._text = ""
+        self._key = key
+        self._popover = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setFixedSize(self.SIZE, self.SIZE)
@@ -27,23 +31,59 @@ class HelpBadge(QAbstractButton):
         self.clicked.connect(self.show_message)
         self.set_text(text)
 
+    @property
+    def key(self) -> str:
+        return self._key
+
     def set_text(self, text: str):
         self._text = text
-        # Texto rico: o Qt quebra as linhas do balão em vez de abrir uma faixa larga na tela
-        self.setToolTip(f"<p>{html.escape(text)}</p>" if text else "")
         self.setAccessibleName("?")
         self.setAccessibleDescription(text)
 
     def text_message(self) -> str:
         return self._text
 
+    def popover(self):
+        return self._popover
+
     def show_message(self):
-        if self._text:
-            QToolTip.showText(self.mapToGlobal(QPoint(0, self.height() + 4)), self.toolTip(), self)
+        """Abre o balão (no clique). Sem texto nem item no registro, não faz nada."""
+        from app.hub.components.help_popover import HelpPopover
+        from app.hub.components.help_scenes import entry_for
+
+        entry = entry_for(self._key)
+        if entry is None and not self._text:
+            return
+        if self._popover is not None:
+            return
+        host = self.window()
+        if host is None or host is self:
+            return
+        pop = HelpPopover(host, self, entry, body=self._text, theme=self._theme)
+        pop.closed.connect(self._on_closed)
+        self._popover = pop
+        pop.open_animated()
+        self.update()
+
+    def close_message(self):
+        if self._popover is not None:
+            self._popover.dismiss()
+
+    def _on_closed(self):
+        self._popover = None
+        self.update()
 
     def set_theme(self, theme: HubTheme):
         self._theme = theme
+        if self._popover is not None:
+            self._popover.set_theme(theme)
         self.update()
+
+    def hideEvent(self, event):
+        # a página saiu de cena: o balão vai junto
+        if self._popover is not None:
+            self._popover.dismiss()
+        super().hideEvent(event)
 
     def sizeHint(self) -> QSize:
         return QSize(self.SIZE, self.SIZE)
@@ -51,7 +91,7 @@ class HelpBadge(QAbstractButton):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        active = self.underMouse() or self.hasFocus()
+        active = self.underMouse() or self.hasFocus() or self._popover is not None
         color = QColor(self._theme.accent if active else self._theme.mute)
         p.setPen(QPen(color, 1.2))
         p.setBrush(Qt.BrushStyle.NoBrush)

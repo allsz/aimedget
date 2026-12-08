@@ -318,7 +318,7 @@ class BatteryPage(BaseHubPage):
         self._lbl_overflow_title = QLabel(t("battery_overflow_title"))
         self._lbl_overflow_title.setStyleSheet("font-size: 13.5px; font-weight: 600;")
         self._texts.append((self._lbl_overflow_title, "battery_overflow_title"))
-        self.overflow_help = HelpBadge(t("battery_overflow_help"), self._theme, card)
+        self.overflow_help = HelpBadge(t("battery_overflow_help"), self._theme, card, key="battery_overflow_help")
         ov_title_row.addWidget(self._lbl_overflow_title)
         ov_title_row.addWidget(self.overflow_help, alignment=Qt.AlignmentFlag.AlignVCenter)
         ov_title_row.addStretch()
@@ -396,7 +396,7 @@ class BatteryPage(BaseHubPage):
         # 6. Dispositivos suportados
         card, row = self._card()
         row.addLayout(self._info("battery_sources_title", "battery_sources_sub", 14), stretch=1)
-        self.sources_help = HelpBadge(t("battery_sources_help"), self._theme, card)
+        self.sources_help = HelpBadge(t("battery_sources_help"), self._theme, card, key="battery_sources_help")
         row.addWidget(self.sources_help, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.content_layout.addWidget(card)
 
@@ -517,7 +517,6 @@ class BatteryPage(BaseHubPage):
             self.pos_picker,
             self.scale_card,
             self.direction_pad,
-            self.overflow_help,
             self.sw_overflow,
             self.hk_picker,
             self.sw_show_title,

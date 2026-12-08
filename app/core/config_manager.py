@@ -22,6 +22,8 @@ class ConfigManager:
     def __init__(self, filename: str = "settings.json"):
         self.config_dir = get_app_data_dir()
         self.config_path = os.path.join(self.config_dir, filename)
+        # Sem configurações ao abrir = primeira instalação (as Novidades da versão não aparecem nela)
+        self.fresh_install = not os.path.exists(self.config_path)
         self._data: dict[str, Any] = self._load()
 
     def _load(self) -> dict[str, Any]:
@@ -98,6 +100,16 @@ class ConfigManager:
     def set(self, key: str, value: Any):
         self._data[key] = value
         self._save()
+
+    # --- Novidades (modal depois de uma atualização) ---
+
+    def get_whats_new_seen(self) -> Optional[str]:
+        """A versão ("maior.menor") cujas novidades o usuário já viu; None = nunca registrada."""
+        val = self._data.get("whats_new_seen")
+        return str(val) if val else None
+
+    def set_whats_new_seen(self, key: str):
+        self.set("whats_new_seen", str(key))
 
     # --- Helpers de Configuração: Music Widget ---
 

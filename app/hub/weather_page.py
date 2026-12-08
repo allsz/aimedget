@@ -600,7 +600,7 @@ class WeatherPage(BaseHubPage):
         lbl = QLabel(t(title_key))
         head.addWidget(lbl)
         if help_key:
-            badge = HelpBadge(t(help_key), self._theme, cell)
+            badge = HelpBadge(t(help_key), self._theme, cell, key=help_key)
             self._help_badges.append((badge, help_key))
             head.addWidget(badge)
         head.addStretch()
@@ -776,8 +776,6 @@ class WeatherPage(BaseHubPage):
         super().set_theme(theme)
         for sub in self._subs:
             sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
-        for badge, _key in self._help_badges:
-            badge.set_theme(theme)
         for card in self._skin_cards.values():
             card.set_theme(theme)
         self.city_list.set_theme(theme)

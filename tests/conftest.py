@@ -148,6 +148,10 @@ if _config_manager is not None:
 
     _config_manager.get_widget_group_side = _get_group_side
     _config_manager.set_widget_group_side = _set_group_side
+    # "Novidades": todo teste que mostra o Hub decide o modal e grava a versão vista; nunca no settings.json real
+    _whats_new_store: dict = {}
+    _config_manager.get_whats_new_seen = lambda: _whats_new_store.get("seen")
+    _config_manager.set_whats_new_seen = lambda key: _whats_new_store.__setitem__("seen", key)
 
 # O Battery Widget nunca lê periféricos reais nos testes (HID/XInput da máquina): a leitura devolve lista vazia, e
 # os testes que precisam de dispositivos montam a lista à mão.

@@ -78,6 +78,10 @@ que estiverem secas.
   SLIDE (465 ms), "Alarme" some e a contagem entra por baixo; desarmar é o caminho de volta. Vale nas skins que mostram
   o nome (Padrão, Nothing Dot, pacotes de arte): cada uma entrega `paint_label`/`paint_digits` (com `slot_fx`) e as
   caixas da maiúscula. Outro rótulo no mesmo modo (outro horário, Concluído) usa `ModeChange.start_label`.
+- **Balões do "?" (`HelpBadge`):** só no clique; balão em `app/hub/components/help_popover.py` (entrada "05 Foco",
+  320 ms; fundo "Escurecer leve"), cena do kit `help_scene_kit.py` (SVG + trilhas, molas do projeto; toca 2x e para
+  no quadro final). Um "?" novo entra no registro `help_scenes.py` (cena em `help_scene_art.py` ou compacto) com
+  `<chave>_title`/`_foot` no i18n; o teste `tests/test_help_popover.py` cobra. Galeria: `mockups/help-popover-gallery.html`.
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
 - **Relógio no vblank:** animação quadro a quadro usa `FrameTimer` (`app/core/frame_clock.py`) ou `ClockAnimation`

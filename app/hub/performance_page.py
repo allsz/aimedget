@@ -115,7 +115,7 @@ class PerformancePage(BaseHubPage):
         lbl_fps_title = QLabel(t("perf_fps_title"))
         lbl_fps_title.setStyleSheet("font-size: 13.5px; font-weight: 600;")
         self._texts.append((lbl_fps_title, "perf_fps_title"))
-        self.fps_help = HelpBadge(t("perf_fps_help"), theme=self._theme)
+        self.fps_help = HelpBadge(t("perf_fps_help"), theme=self._theme, key="perf_fps_help")
         fps_title_row.addWidget(lbl_fps_title)
         fps_title_row.addWidget(self.fps_help, alignment=Qt.AlignmentFlag.AlignVCenter)
         fps_title_row.addStretch()
@@ -357,6 +357,6 @@ class PerformancePage(BaseHubPage):
             sub.setStyleSheet(f"color: {theme.mute}; font-size: {px};")
         for card in getattr(self, "_skin_cards", {}).values():
             card.set_theme(theme)
-        for w in (self.scale_card, self.theme_picker, self.pos_picker, self.hk_picker, self.fps_help, self.sw_fps, self.sw_remember, self.sw_desktop, self.sw_startup, self._min_color, self._min_layout):
+        for w in (self.scale_card, self.theme_picker, self.pos_picker, self.hk_picker, self.sw_fps, self.sw_remember, self.sw_desktop, self.sw_startup, self._min_color, self._min_layout):
             if hasattr(w, "set_theme"):
                 w.set_theme(theme)

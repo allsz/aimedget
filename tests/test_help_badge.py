@@ -1,4 +1,4 @@
-"""O "?" do Caps Lock guarda o aviso sobre indicadores de fabricante, sem ocupar a página."""
+"""O "?" guarda uma explicação sem ocupar a página; o balão ilustrado abre só no clique."""
 
 import unittest
 
@@ -12,18 +12,19 @@ _app = QApplication.instance() or QApplication([])
 
 
 class HelpBadgeTests(unittest.TestCase):
-    def test_message_is_in_the_tooltip_and_escaped(self):
+    def test_no_hover_tooltip_only_click(self):
         b = HelpBadge("A < B & C", theme=THEME_LIGHT)
         self.assertEqual(b.text_message(), "A < B & C")
-        self.assertIn("A &lt; B &amp; C", b.toolTip())
+        self.assertEqual(b.toolTip(), "")          # o balão abre só no clique
+        self.assertEqual(b.accessibleDescription(), "A < B & C")
 
     def test_text_can_be_updated_and_cleared(self):
         b = HelpBadge("um", theme=THEME_LIGHT)
         b.set_text("dois")
-        self.assertIn("dois", b.toolTip())
+        self.assertEqual(b.text_message(), "dois")
         b.set_text("")
-        self.assertEqual(b.toolTip(), "")
-        b.show_message()   # sem texto: não abre balão nem quebra
+        b.show_message()   # sem texto nem item no registro: não abre balão nem quebra
+        self.assertIsNone(b.popover())
 
     def test_small_fixed_size(self):
         b = HelpBadge("x", theme=THEME_LIGHT)
