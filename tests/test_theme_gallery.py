@@ -246,7 +246,7 @@ class GalleryCardTests(_Isolated):
     def test_works_for_the_mixer_too(self):
         self.make_theme(mx_theme.loader, "m", {"name": "Meu"})
         card, _ = self.build(mx_theme.loader, mx_spec, "mixer")
-        self.assertEqual(list(card._cards), ["app", "default", "m"])
+        self.assertEqual(list(card._cards), ["app", "default", "minimal", "m"])
         card.grab()   # pinta tudo (miniaturas inclusas) sem erro
         self.assertIs(_get_headless_volume_mixer().theme, mx_theme.DEFAULT_THEME)
 

@@ -209,3 +209,14 @@ except ModuleNotFoundError:
 
 if _mixer_flyout is not None:
     _mixer_flyout.VolumeMixerFlyout._buttons_down = lambda self: False
+
+# O visual do mixer escolhido no PC nunca entra nos testes: o flyout relê o tema do usuário a cada `show_osd`, e com
+# outro visual escolhido (ex.: "Mínima", em que a linha inteira é o número arrastável) as medidas e os cliques que
+# os testes conferem mudavam. Os testes de um visual o aplicam com `_apply_theme`/mock.patch.
+try:
+    from app.widgets.volume_mixer import mixer_flyout as _mixer_flyout
+except ModuleNotFoundError:
+    _mixer_flyout = None
+
+if _mixer_flyout is not None:
+    _mixer_flyout.load_user_theme = lambda: _mixer_flyout.DEFAULT_THEME

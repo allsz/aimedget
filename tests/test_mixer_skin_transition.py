@@ -191,6 +191,7 @@ class FlyoutTests(unittest.TestCase):
         self.assertIsNotNone(tx)
         card = self.fly._card_rect()
         px, py = int(card.left() + 120), int(card.top() + 3)
+        tx._clock = lambda: tx._t0   # relógio da troca controlado: a primeira pintura de um processo novo é lenta
         first = self._render().pixelColor(px, py)
         self.assertLess(abs(first.red() - DEFAULT_THEME.card_bg.red()), 12)   # primeiro quadro: o card antigo
         tx._clock = lambda: tx._t0 + 0.08                                      # ~40% do caminho

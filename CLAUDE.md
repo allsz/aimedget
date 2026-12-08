@@ -48,6 +48,11 @@ que estiverem secas.
   dois visuais tem figurinhas, "Encolhe e salta" (elas se recolhem, depois saem da borda), senão só a mola de morph
   (`app/widgets/volume_mixer/skin_transition.py`, protótipo `mockups/skin-switch-transition.html`). A janela guarda a folga
   da arte antiga até o fim; o card desliza ao lugar novo (a âncora depende da arte).
+- **Mixer "Mínima" (layout `type`):** `app/widgets/volume_mixer/type_skin.py`, protótipo `mockups/minimal-mixer.html`
+  (ideia 09 "Tipografia"). Só texto: arrasta o número para os lados, clique no nome = mudo (traço no meio do número,
+  curva da SLIDE; no volume principal, junto com ele, "Volume" se dissolve em "Mutado" no lugar, 420 ms ease-out,
+  `mockups/minimal-mixer-mute.html` estilo 01; nos apps o nome fica), seta só no hover, linhas sobem uma a uma na linha do tempo da abertura. Medidas do flyout por layout
+  (`_apply_layout_metrics`); trocar de/para ela leva a altura na mola do cartão (`_tx_from_h`).
 - **Troca de skin do Music ("Mola" = Carry over):** 420 ms, protótipo `mockups/music-skin-transition.html` (estilo 01),
   código em `app/widgets/music/skins/carry_over.py`. Capa, título, artista, play e barra voam (SLIDE) e o cartão muda de
   tamanho junto (MORPH). Skin nova: todo desenho passa por `_draws(peça)` e `carry_cover()` diz onde está a capa.
@@ -126,8 +131,8 @@ O app adota redação minimalista e precisa (veja a skill completa em `.agents/s
 
 ## Cor dos widgets (obrigatório)
 
-Todo widget que segue o app pinta o fundo com `theme.widget_bg` (escuro = `bg`, claro = `panel`), nunca com `bg` ou
-`panel` direto. Área rebaixada dentro dele e palco das miniaturas usam o outro tom, `theme.widget_inset`. A cor de
+Todo widget que segue o app pinta o fundo com `theme.widget_bg` (escuro = `bg`, claro = `panel`; no OLED, fundo
+`#000000` e widget `#101012` via `own_widget_bg`), nunca com `bg` ou `panel` direto. Área rebaixada dentro dele e palco das miniaturas usam o outro tom, `theme.widget_inset`. A cor de
 cartão de um tema do usuário vence (`own_widget_bg`). Widget novo entra em
 `test_every_widget_uses_the_theme_widget_color` (`tests/test_autumn_theme.py`). Ficam de fora os visuais próprios
 (Weather azul/vidro/Midnight) e os estilos do Windows.

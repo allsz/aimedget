@@ -40,7 +40,7 @@ class HubTheme:
     pill_ink: str = ""   # Texto do item ativo ("" = text)
     nav: str = ""        # Texto dos outros itens da barra lateral ("" = mute)
     switch_off: str = "" # Trilho do interruptor desligado ("" = line)
-    own_widget_bg: str = ""   # Fundo de widget posto por um tema do usuário ("" = a regra de `widget_bg`)
+    own_widget_bg: str = ""   # Fundo de widget próprio (um tema do usuário, ou o OLED: fundo preto, cartão não; "" = a regra)
 
     @property
     def widget_bg(self) -> str:
@@ -109,12 +109,12 @@ THEME_DARK = HubTheme(
     hover="#2A2A2A",
 )
 
-# True Dark (OLED) - tons de preto em camadas (obsidian/grafite profundo), separando sidebar, fundo e cards
+# True Dark (OLED) - fundo preto total (pixels apagados no OLED); cards e widgets em camadas de grafite por cima
 THEME_TRUE_DARK = HubTheme(
     mode="true_dark",
     is_dark=True,
-    bg="#101012",         # Preto obsidian suave para o fundo principal
-    sidebar_bg="#0A0A0C", # Sidebar mais profunda para ancorar a navegação
+    bg="#000000",         # Preto total: o fundo do Hub e da barra de título
+    sidebar_bg="#000000", # A barra lateral no mesmo preto (mais clara que o fundo ela parecia acesa)
     panel="#17171A",      # Cards elevados em tom de preto grafite
     panel2="#202024",     # Controles secundários, chips e item ativo
     line="#26262B",       # Bordas e divisores finos e nítidos
@@ -127,6 +127,7 @@ THEME_TRUE_DARK = HubTheme(
     stage_bg="#0C0C0E",
     menu_bg="#141417",    # Menus de contexto em camada intermediária
     hover="#25252A",
+    own_widget_bg="#101012",   # Os widgets continuam no obsidian (sobre a área de trabalho o preto total some)
 )
 
 # Lavanda - fundo liso, modos claro ("Paper") e escuro ("Plum"), escolhidos pelo usuário em

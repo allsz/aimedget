@@ -258,6 +258,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "volume_system_sounds": "Sons do Sistema",
         "volume_windows_default": "Padrão do Windows",
         "volume_system_devices": "Dispositivos do sistema",
+        "volume_type_master": "Volume",
+        "volume_type_muted": "Mutado",
 
         # Timer Page
         "timer_title": "Temporizador e Foco",
@@ -948,6 +950,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "volume_system_sounds": "System Sounds",
         "volume_windows_default": "Windows Default",
         "volume_system_devices": "System devices",
+        "volume_type_master": "Volume",
+        "volume_type_muted": "Muted",
 
         # Timer Page
         "timer_title": "Timer & Focus",

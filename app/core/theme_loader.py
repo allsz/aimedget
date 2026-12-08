@@ -165,7 +165,8 @@ class ThemeLoader(Generic[T]):
 
     def __init__(self, container_id: str, default: T, parse: Callable[[dict, str], T], label: str,
                  context: Callable[[], object] | None = None, app_theme: Callable[[], T] | None = None,
-                 default_factory: Callable[[], T] | None = None, app_is_default: bool = True):
+                 default_factory: Callable[[], T] | None = None, app_is_default: bool = True,
+                 extras: tuple[tuple[str, str, Callable[[], T]], ...] = ()):
         # `context` devolve algo que, quando muda, invalida o cache (ex.: a razão de escala da tela)
         self._context = context
         # `app_theme` calcula o tema embutido "Aimedget" (sem arquivos). Deve devolver o MESMO objeto enquanto a
@@ -179,6 +180,9 @@ class ThemeLoader(Generic[T]):
         # `default_factory`: o visual embutido "Windows" quando ele muda com o app (ex.: versão clara). Deve devolver
         # sempre o MESMO objeto enquanto a aparência não mudar.
         self._default_factory = default_factory
+        # `extras`: outros visuais embutidos sem arquivos, (id, chave do nome no i18n, fábrica). A fábrica segue a regra
+        # do `app_theme`: o MESMO objeto enquanto a aparência não mudar. Ex.: a "Mínima" do Mixer (outro desenho).
+        self._extras = {theme_id: (name_key, factory) for theme_id, name_key, factory in extras}
         self._parse = parse
         self._label = label
         self._cache: tuple[tuple, T] | None = None
@@ -222,7 +226,7 @@ class ThemeLoader(Generic[T]):
 
         files = []
         for info in self.list_themes():
-            if info.id in (DEFAULT_ID, APP_ID):
+            if info.id in (DEFAULT_ID, APP_ID) or info.id in self._extras:
                 continue
             found = self._theme_file_and_dir(info.id)
             if found:
@@ -290,6 +294,8 @@ class ThemeLoader(Generic[T]):
         if self._app_theme is not None:
             # O Aimedget vem primeiro quando é o padrão; senão, logo depois do visual próprio da skin
             themes.insert(0 if self._app_is_default else 1, ThemeInfo(APP_ID, APP_NAME))
+        for theme_id in self._extras:   # logo depois dos embutidos; o nome vem do i18n (`extra_title_key`)
+            themes.append(ThemeInfo(theme_id, ""))
         if os.path.isfile(self.path()):
             themes.append(ThemeInfo(CUSTOM_ID, self._display_name(self.path(), "")))
         try:
@@ -297,8 +303,8 @@ class ThemeLoader(Generic[T]):
         except OSError:
             entries = []
         for name in entries:
-            if name.startswith(".") or (name == APP_ID and self._app_theme is not None):
-                continue   # uma pasta chamada "app" não pode esconder o tema embutido
+            if name.startswith(".") or (name == APP_ID and self._app_theme is not None) or name in self._extras:
+                continue   # uma pasta chamada "app" (ou como outro embutido) não pode esconder o tema embutido
             theme_file = os.path.join(self.themes_dir(), name, "theme.json")
             if os.path.isfile(theme_file):
                 themes.append(ThemeInfo(name, self._display_name(theme_file, name)))
@@ -320,8 +326,14 @@ class ThemeLoader(Generic[T]):
         return self._app_is_default
 
     def is_builtin(self, theme_id: str) -> bool:
-        """Temas sem pasta (Padrão e Aimedget): não há arquivos para exportar."""
-        return theme_id == DEFAULT_ID or (theme_id == APP_ID and self._app_theme is not None)
+        """Temas sem pasta (Padrão, Aimedget e os `extras`): não há arquivos para exportar."""
+        return (theme_id == DEFAULT_ID or (theme_id == APP_ID and self._app_theme is not None)
+                or theme_id in self._extras)
+
+    def extra_title_key(self, theme_id: str) -> str | None:
+        """Chave do i18n com o nome de um visual embutido extra (ou None)."""
+        extra = self._extras.get(theme_id)
+        return extra[0] if extra else None
 
     def set_active(self, theme_id: str):
         config_manager.set_theme_choice(self.container_id, theme_id)
@@ -365,6 +377,8 @@ class ThemeLoader(Generic[T]):
         theme_id = self.active_id()
         if theme_id == APP_ID and self._app_theme is not None:
             return self._app_theme()
+        if theme_id in self._extras:
+            return self._extras[theme_id][1]()
         located = None if theme_id == DEFAULT_ID else self._theme_file_and_dir(theme_id)
         if located is None or not os.path.isfile(located[0]):
             if theme_id != DEFAULT_ID:
@@ -414,6 +428,8 @@ class ThemeLoader(Generic[T]):
         """
         if theme_id == APP_ID and self._app_theme is not None:
             return self._app_theme()
+        if theme_id in self._extras:
+            return self._extras[theme_id][1]()
         located = None if theme_id == DEFAULT_ID else self._theme_file_and_dir(theme_id)
         if located is None or not os.path.isfile(located[0]):
             return self.default

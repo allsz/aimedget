@@ -195,6 +195,9 @@ class ThemeGalleryCard(QFrame):
     def _title_for(self, theme_id: str, name: str) -> str:
         if theme_id == DEFAULT_ID:
             return t(self._default_title_key)
+        extra_key = self._loader.extra_title_key(theme_id)
+        if extra_key:
+            return t(extra_key)
         if theme_id == APP_ID:
             # o tema que herda a aparência do app é o "Padrão", salvo nas skins com visual próprio (Nothing Dot)
             return t("theme_app") if self._loader.app_is_default else APP_NAME

@@ -115,7 +115,7 @@ class PaletteTests(unittest.TestCase):
 
     def test_every_widget_uses_the_theme_widget_color(self):
         """Escuro: fundo do app; claro: cor dos cartões. Vale para todo widget que segue o app, em todo tema."""
-        from app.core.app_theme import keylock_theme_from_hub, mixer_theme_from_hub
+        from app.core.app_theme import keylock_theme_from_hub, minimal_mixer_theme_from_hub, mixer_theme_from_hub
         from app.core.nothing_theme import APP_NOTHING_THEME, resolve_nothing_theme
         from app.widgets.battery.card_painter import PALETTES as battery
         from app.widgets.music.skins.idle_backdrop import idle_backdrop_palette
@@ -127,7 +127,9 @@ class PaletteTests(unittest.TestCase):
         for theme in (THEME_LIGHT, THEME_DARK, THEME_TRUE_DARK, *AUTUMN_THEMES.values(),
                       *SAGE_THEMES.values(), *LAVENDER_THEMES.values()):
             with self.subTest(theme.mode):
-                want = QColor(theme.bg if theme.is_dark else theme.panel).name()
+                # OLED: fundo preto total, mas o cartão dos widgets segue no obsidian (own_widget_bg)
+                rule = theme.own_widget_bg or (theme.bg if theme.is_dark else theme.panel)
+                want = QColor(rule).name()
                 img = QPixmap(164, 164).toImage()
                 img.fill(0)
                 p = QPainter(img)
@@ -145,6 +147,7 @@ class PaletteTests(unittest.TestCase):
                     minimal[name] = m_img.pixelColor(70, 14)
                 found = {
                     "mixer": mixer_theme_from_hub(theme).card_bg, "keylock": keylock_theme_from_hub(theme).card_bg,
+                    "minimal mixer": minimal_mixer_theme_from_hub(theme).card_bg,
                     "dots": resolve_nothing_theme(APP_NOTHING_THEME, theme).card_bg, "dot timer": dot["card_bg"],
                     "timer": img.pixelColor(30, 140), "music": idle_backdrop_palette(theme).base,
                     "battery": battery[key].surface, "storage": storage[theme.mode].surface, **minimal,

@@ -33,7 +33,7 @@ def _get_headless_volume_mixer():
         s1 = AppAudioSession(app_id="spotify", name="Spotify", volume=75, is_muted=False, icon=img)
         flyout.on_sessions_updated([s1])
         flyout.is_expanded = True
-        flyout._expand_t = 1.0
+        flyout._expand_t = flyout._expand_target_t = 1.0   # aberta e parada: trocar de tema já põe a altura certa
         flyout._apply_window_canvas_size()
         flyout._anim_card_h = flyout._target_expanded_height()
         flyout._hide_timer.stop()
