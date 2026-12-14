@@ -22,7 +22,7 @@ from app.ui_components.floating_card import (
     place_card_default,
     restore_card_position,
 )
-from app.widgets.performance.card_state import PERFORMANCE_SKINS, SKIN_FLUENT
+from app.widgets.performance.card_state import PERFORMANCE_SKINS, SKIN_FLUENT, SKIN_MINIMAL
 from app.widgets.performance.performance_card import PerformanceCard
 
 
@@ -61,6 +61,11 @@ class PerformanceWidgetController(AnimatedVisibilityMixin, QObject):
             metric_order=config_manager.get_performance("metric_order", None),
             skin_id=self.active_skin_name,
         )
+        st = self.skin.state
+        st.minimal_all = bool(config_manager.get_performance("minimal_all", False))
+        st.minimal_color = self.minimal_color()
+        st.minimal_layout = self.minimal_layout()
+        self.skin.apply_skin_shape()
         self.skin.scale_auto = bool(config_manager.get_performance("scale_auto", False))
         if self.skin.scale_auto:
             self.skin.set_scale(self.skin.auto_scale_target())
@@ -112,6 +117,46 @@ class PerformanceWidgetController(AnimatedVisibilityMixin, QObject):
         if save:
             config_manager.set_performance("skin", sid)
         self.skin_changed.emit(sid)
+
+    # --- Skin Mínima ---
+
+    @staticmethod
+    def minimal_color() -> str:
+        from app.widgets.performance.minimal_skin import COLOR_MODES
+        mode = config_manager.get_performance("minimal_color", "blue")
+        return mode if mode in COLOR_MODES else "blue"
+
+    @staticmethod
+    def minimal_layout() -> str:
+        from app.widgets.performance.minimal_skin import LAYOUTS
+        layout = config_manager.get_performance("minimal_layout", "auto")
+        return layout if layout in LAYOUTS else "auto"
+
+    def set_minimal_color(self, mode: str):
+        """Cor do gráfico da skin Mínima: azul, uma por métrica ou a de destaque do app. Só a tinta das linhas muda,
+        de uma cor à outra (300 ms); o cartão fica inteiro, sem dissolver."""
+        from app.core.widget_animator import animations_enabled
+        from app.widgets.performance.minimal_skin import COLOR_MODES
+        mode = mode if mode in COLOR_MODES else "blue"
+        state = self.skin.state
+        if mode == state.minimal_color:
+            return
+        if state.skin_id == SKIN_MINIMAL and state.minimal is not None:
+            state.minimal.begin_color_change(self.skin.now(), self.skin.isVisible() and animations_enabled())
+        state.minimal_color = mode
+        config_manager.set_performance("minimal_color", mode)
+        self.skin.kick()
+
+    def set_minimal_layout(self, layout: str):
+        """Arranjo da página "Todos": automático pelo formato ou fixo (as células deslizam até o novo)."""
+        from app.widgets.performance.minimal_skin import LAYOUTS
+        layout = layout if layout in LAYOUTS else "auto"
+        if layout == self.skin.state.minimal_layout:
+            return
+        self.skin.state.minimal_layout = layout
+        config_manager.set_performance("minimal_layout", layout)
+        self.skin._on_shape_changed()   # o arranjo novo pode não caber no cartão: volta à métrica
+        self.skin.kick()
 
     def set_scale(self, scale: float | None):
         """Tamanho do cartão (menu, Hub ou arraste do canto), com movimento; None = automático (segue a tela)."""

@@ -436,6 +436,193 @@ class TimerPageThemeGalleryTests(unittest.TestCase):
             section._anim.resume()
             _finish(section)
 
+    def test_switching_between_two_themed_skins_animates_with_morph_and_zero_tearing(self):
+        """Regressão de themeCard_ScreenTearing.mp4: trocar entre Padrão e Nothing Dot deve animar com morph
+        suave (foto antiga -> nova), esconder os widgets vivos durante a troca (zero quadro espremido/esticado),
+        mover a altura de forma monotônica e manter skin_block em lockstep a cada Paint."""
+        from PySide6.QtCore import QEvent, QObject
+        from app.hub.pages import TimerPage
+
+        page = TimerPage()
+        page.resize(960, 820)
+        page.show()
+        self.addCleanup(page.close)
+        QTest.qWait(100)
+        ctrl = page.bridge.timer_controller
+        original = ctrl.active_skin_name
+        self.addCleanup(ctrl.set_skin, original)
+
+        sec = page.theme_section
+        block = sec.parentWidget()
+        skin_card = block.layout().itemAt(0).widget()
+        mismatches = []
+
+        class PaintSpy(QObject):
+            def eventFilter(self, obj, ev):
+                if obj is sec and ev.type() == QEvent.Type.Paint and sec.is_animating():
+                    if block.height() != skin_card.height() + sec.height():
+                        mismatches.append((sec.height(), block.height(), skin_card.height()))
+                return False
+
+        spy = PaintSpy()
+        sec.installEventFilter(spy)
+        self.addCleanup(sec.removeEventFilter, spy)
+
+        with mock.patch.object(cs, "animations_enabled", return_value=False):
+            ctrl.set_skin("windows")
+        QTest.qWait(30)
+        win_h = sec.height()
+        skin_card_h = skin_card.height()
+
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            # 1. Padrão -> Nothing Dot (encolhe com morph)
+            ctrl.set_skin("nothing_dot")
+            self.assertTrue(sec.is_animating())
+            self.assertIsNotNone(sec._morph)
+            self.assertFalse(sec._content.isVisible())
+            down_heights = [sec.height()]
+            while sec.is_animating():
+                self.assertFalse(sec._content.isVisible())
+                self.assertEqual(skin_card.height(), skin_card_h)
+                QTest.qWait(12)
+                down_heights.append(sec.height())
+            QTest.qWait(30)
+            nothing_h = sec.height()
+            down_heights.append(nothing_h)
+            self.assertGreater(win_h, nothing_h)
+            self.assertEqual(down_heights, sorted(down_heights, reverse=True))
+            self.assertTrue(sec._content.isVisible())
+            self.assertFalse(page.nothing_theme_picker.isHidden())
+
+            # 2. Nothing Dot -> Padrão (cresce com morph, sem quadro espremido)
+            ctrl.set_skin("windows")
+            self.assertTrue(sec.is_animating())
+            self.assertIsNotNone(sec._morph)
+            self.assertFalse(sec._content.isVisible())
+            up_heights = [sec.height()]
+            while sec.is_animating():
+                self.assertFalse(sec._content.isVisible())
+                self.assertEqual(skin_card.height(), skin_card_h)
+                QTest.qWait(12)
+                up_heights.append(sec.height())
+            QTest.qWait(30)
+            up_heights.append(sec.height())
+            self.assertEqual(up_heights, sorted(up_heights))
+            self.assertEqual(sec.height(), win_h)
+            self.assertTrue(sec._content.isVisible())
+            self.assertFalse(page.theme_picker.isHidden())
+
+        self.assertEqual(mismatches, [])
+
+    def test_interrupting_morph_midway_to_reverse_or_collapse_never_jumps(self):
+        """Interromper um morph no meio (invertendo para a outra galeria ou recolhendo para Anel de Foco)
+        continua da altura atual na tela sem salto nem deixar o conteúdo oculto."""
+        from app.hub.pages import TimerPage
+
+        page = TimerPage()
+        page.resize(960, 820)
+        page.show()
+        self.addCleanup(page.close)
+        QTest.qWait(100)
+        ctrl = page.bridge.timer_controller
+        original = ctrl.active_skin_name
+        self.addCleanup(ctrl.set_skin, original)
+        sec = page.theme_section
+
+        with mock.patch.object(cs, "animations_enabled", return_value=False):
+            ctrl.set_skin("windows")
+        QTest.qWait(30)
+        win_h = sec.height()
+
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            # Reversão no meio do morph (windows -> nothing_dot -> windows)
+            ctrl.set_skin("nothing_dot")
+            QTest.qWait(cs.MORPH_DURATION_MS // 3)
+            ctrl.set_skin("windows")
+            self.assertTrue(sec.is_animating())
+            _finish(sec)
+            self.assertTrue(sec.isVisible())
+            self.assertTrue(sec._content.isVisible())
+            self.assertEqual(sec.height(), win_h)
+
+            # Recolher saindo direto do meio de um morph (windows -> nothing_dot -> focus_ring)
+            ctrl.set_skin("nothing_dot")
+            QTest.qWait(cs.MORPH_DURATION_MS // 3)
+            mid_h = sec.height()
+            ctrl.set_skin("focus_ring")
+            heights = [mid_h, sec.height()]
+            while sec.is_animating():
+                QTest.qWait(12)
+                heights.append(sec.height())
+            self.assertFalse(sec.isVisible())
+            self.assertEqual(heights, sorted(heights, reverse=True))
+
+    def test_nothing_dot_theme_card_has_localized_subtitle_and_badge(self):
+        """Nothing Dot do Timer mostra descrição abaixo do título (pt/en) e o selo EM USO igual ao Padrão."""
+        from app.core.i18n import i18n
+        from app.hub.pages import TimerPage
+
+        page = TimerPage()
+        page.resize(960, 820)
+        page.show()
+        self.addCleanup(page.close)
+        prev_lang = i18n.current_language
+        self.addCleanup(lambda: (i18n.set_language(prev_lang), page.retranslate_ui()))
+
+        card = page.nothing_theme_picker
+        i18n.set_language("pt")
+        page.retranslate_ui()
+        pt_sub = card.sub.text().strip()
+        self.assertTrue(pt_sub)
+        self.assertFalse(card.sub.isHidden())
+
+        i18n.set_language("en")
+        page.retranslate_ui()
+        en_sub = card.sub.text().strip()
+        self.assertTrue(en_sub)
+        self.assertNotEqual(pt_sub, en_sub)
+        self.assertEqual(card._grid._min_card_width, page.theme_picker._grid._min_card_width)
+        self.assertTrue(all(c._show_badge for c in card._cards.values()))
+
+    def test_weather_and_performance_pages_morph_between_skin_cards_in_single_deck(self):
+        """Clima (Nothing Dot <-> Meia-noite) e Desempenho (Nothing Dot <-> Mínima) morfeiam num único deck."""
+        from app.hub.performance_page import PerformancePage
+        from app.hub.weather_page import WeatherPage
+        from app.widgets.performance.card_state import SKIN_MINIMAL, SKIN_NOTHING_DOT
+        from app.widgets.weather import font_skins
+
+        w_page = WeatherPage()
+        w_page.resize(960, 820)
+        w_page.show()
+        self.addCleanup(w_page.close)
+        QTest.qWait(80)
+        w_orig = w_page.controller.active_skin_name
+        self.addCleanup(lambda: w_page.bridge.set_weather_skin(w_orig))
+        with mock.patch.object(cs, "animations_enabled", return_value=False):
+            w_page.bridge.set_weather_skin(font_skins.NOTHING_DOT_SKIN)
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            w_page.bridge.set_weather_skin(font_skins.MIDNIGHT_SKIN)
+            self.assertTrue(w_page.theme_section.is_animating())
+            self.assertIsNotNone(w_page.theme_section._morph)
+            _finish(w_page.theme_section)
+            self.assertEqual(w_page.theme_section.active_key(), "midnight")
+
+        p_page = PerformancePage()
+        p_page.resize(960, 820)
+        p_page.show()
+        self.addCleanup(p_page.close)
+        QTest.qWait(80)
+        p_orig = p_page.controller.active_skin_name
+        self.addCleanup(lambda: p_page.bridge.set_performance_skin(p_orig))
+        with mock.patch.object(cs, "animations_enabled", return_value=False):
+            p_page.bridge.set_performance_skin(SKIN_NOTHING_DOT)
+        with mock.patch.object(cs, "animations_enabled", return_value=True):
+            p_page.bridge.set_performance_skin(SKIN_MINIMAL)
+            self.assertTrue(p_page.theme_section.is_animating())
+            self.assertIsNotNone(p_page.theme_section._morph)
+            _finish(p_page.theme_section)
+            self.assertEqual(p_page.theme_section.active_key(), SKIN_MINIMAL)
+
 
 if __name__ == "__main__":
     unittest.main()

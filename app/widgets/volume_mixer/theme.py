@@ -28,6 +28,8 @@ e é relido sempre que o flyout aparece. Exemplo (todas as chaves são opcionais
   e destaque do ícone do app com a gaveta aberta. O botão do slider acompanha o `accent`, a menos que
   você defina `thumb` à parte.
 - Forma própria (`tilt`, `plates`, `digits`, `slider_style`): ver theme_shape.py, neste pacote.
+- `layout`: "fluent" (o desenho original: alto-falante, trilhos e ícones) ou "type" (só texto: nome e número, arraste o
+  número para os lados; ver type_skin.py). O visual embutido "Mínima" é o "type" com as cores do app.
 - Fundo e figurinhas: ver app/core/theme_art.py. O card do Mixer cresce e encolhe com a gaveta; as
   âncoras `bottom-*` acompanham a base do card em movimento.
 """
@@ -37,7 +39,7 @@ from dataclasses import dataclass, replace
 from PySide6.QtGui import QColor
 
 from app.core.theme_art import Background, CardShadow, Sticker
-from app.core.theme_art import issue_scope
+from app.core.theme_art import issue_scope, report_issue
 from app.core.theme_loader import ThemeLoader, color_field, parse_tokens
 from app.widgets.volume_mixer.theme_shape import (
     SLIDER_HEIGHT_RANGE, SLIDER_SLANT_RANGE, SLIDER_TAPER_RANGE, TILT_RANGE, Digits, Header, Plate, parse_digits,
@@ -52,6 +54,8 @@ EXTRA_NUMBERS = {
 }
 # Forma própria do mixer (ver theme_shape.py); as que não são número são lidas em theme_from_dict
 _SHAPE_KEYS = ("tilt", "slider_height", "slider_slant", "slider_taper", "slider_style", "plates", "digits", "header")
+LAYOUTS = ("fluent", "type")
+MINIMAL_ID = "minimal"   # visual embutido "Mínima" (layout "type" com as cores do app)
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,7 @@ class MixerTheme:
     header: Header | None = None                        # onde ficam a faixa principal e o botão da seta
     plates: tuple[Plate, ...] = ()                      # placas coloridas atrás do card
     digits: Digits | None = None                        # número do volume principal desenhado com imagem
+    layout: str = "fluent"                              # "fluent" (original) ou "type" (só texto; type_skin.py)
 
 
 DEFAULT_THEME = MixerTheme()
@@ -145,7 +150,7 @@ _COLOR_KEYS = (
 def theme_from_dict(data: dict, base_dir: str | None = None) -> MixerTheme:
     """Monta um tema a partir de um dict, ignorando chaves desconhecidas e valores inválidos."""
     changes = parse_tokens(data, base_dir, "mixer", _COLOR_KEYS, RADIUS_RANGE, extra_numbers=EXTRA_NUMBERS,
-                           extra_keys=("slider_style", "plates", "digits", "header"))
+                           extra_keys=("slider_style", "plates", "digits", "header", "layout"))
     with issue_scope(label="mixer"):
         header = parse_header(data.get("header"))
         if header is not None:
@@ -154,6 +159,11 @@ def theme_from_dict(data: dict, base_dir: str | None = None) -> MixerTheme:
             style = parse_slider_style(data["slider_style"])
             if style is not None:
                 changes["slider_style"] = style
+        if "layout" in data:
+            if data["layout"] in LAYOUTS:
+                changes["layout"] = data["layout"]
+            else:
+                report_issue("'layout' precisa ser %s, mas veio %r (usando o padrão)", " ou ".join(LAYOUTS), data["layout"])
         plates = parse_plates(data.get("plates"))
         if plates:
             changes["plates"] = plates
@@ -174,8 +184,13 @@ def _app_theme() -> MixerTheme:
     return app_mixer_theme()
 
 
+def _minimal_theme() -> MixerTheme:
+    from app.core.app_theme import app_minimal_mixer_theme   # tardio: app_theme importa este módulo
+    return app_minimal_mixer_theme()
+
+
 _loader = ThemeLoader("mixer", DEFAULT_THEME, theme_from_dict, "mixer", app_theme=_app_theme,
-                      default_factory=default_theme)
+                      default_factory=default_theme, extras=((MINIMAL_ID, "skin_minimal", _minimal_theme),))
 
 theme_path = _loader.path
 load_user_theme = _loader.load

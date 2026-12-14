@@ -91,3 +91,4 @@ assets/skins/
 
 # Pacotes de skin e tema: distribuídos à parte, nunca no repositório
 *.aimskin
+mockups/.private-cursors/

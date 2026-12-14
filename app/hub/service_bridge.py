@@ -223,6 +223,11 @@ class HubServiceBridge(QObject):
         if controller.is_shown():
             controller.hide(by_user=True)
         else:
+            if not getattr(controller, "is_enabled", True):
+                if hasattr(self, "set_music_widget_enabled"):
+                    self.set_music_widget_enabled(True)
+                else:
+                    controller.is_enabled = True
             if not controller.is_hiding():  # apertar de novo no meio da saída apenas reverte
                 controller.restore_or_center_position()
             controller.show(is_manual=True)
@@ -760,16 +765,19 @@ class HubServiceBridge(QObject):
         if hasattr(self, "performance_controller") and self.performance_controller:
             from app.core.theme_loader import APP_ID
             from app.widgets.performance import theme as perf_theme
-            from app.widgets.performance.card_state import SKIN_NOTHING_DOT
-            if (self.performance_controller.active_skin_name == SKIN_NOTHING_DOT
-                    and perf_theme.loader.active_id() == APP_ID):   # só o tema "Aimedget" muda com o app
+            from app.widgets.performance.card_state import SKIN_MINIMAL, SKIN_NOTHING_DOT
+            skin_name = self.performance_controller.active_skin_name
+            if skin_name == SKIN_MINIMAL or (skin_name == SKIN_NOTHING_DOT
+                                             and perf_theme.loader.active_id() == APP_ID):
+                # A Mínima sempre pinta com o app; a Nothing Dot só no tema "Aimedget"
                 _fade_card(self.performance_controller.skin)   # foto ANTES de esquecer a aparência antiga
                 self.performance_controller.skin.update()
         if getattr(self, "weather_controller", None):
             from app.core.theme_loader import APP_ID
             from app.widgets.weather import font_skins, theme as weather_theme
-            if (font_skins.is_nothing_skin(self.weather_controller.active_skin_name)
-                    and weather_theme.loader.active_id() == APP_ID):
+            skin_name = self.weather_controller.active_skin_name
+            if skin_name == font_skins.MINIMAL_SKIN or (font_skins.is_nothing_skin(skin_name)
+                                                        and weather_theme.loader.active_id() == APP_ID):
                 _fade_card(self.weather_controller.skin)
                 self.weather_controller.skin.update()
         from app.core.nothing_theme import invalidate_live_hub_theme
@@ -862,6 +870,12 @@ class HubServiceBridge(QObject):
 
 # Instância singleton global do bridge
 service_bridge: Optional[HubServiceBridge] = None
+
+
+def set_service_bridge(bridge) -> None:
+    """Injeta uma implementação alternativa de bridge (ex.: `RemoteServiceBridge` no Processo 2 do Hub)."""
+    global service_bridge
+    service_bridge = bridge
 
 
 def get_service_bridge() -> HubServiceBridge:

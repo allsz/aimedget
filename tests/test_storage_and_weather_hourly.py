@@ -243,7 +243,7 @@ def test_storage_card_paint_outside_collapse_and_240hz_cap(qapp):
 
     assert PALETTE_LIGHT.surface.name().lower() == THEME_LIGHT.panel.lower()
     assert PALETTE_DARK.surface.name().lower() == THEME_DARK.bg.lower()
-    assert PALETTE_TRUE_DARK.surface.name().lower() == THEME_TRUE_DARK.bg.lower()
+    assert PALETTE_TRUE_DARK.surface.name().lower() == THEME_TRUE_DARK.widget_bg.lower()
     assert resolve_storage_palette(theme=THEME_LIGHT) == PALETTE_LIGHT
     assert resolve_storage_palette(theme=THEME_DARK) == PALETTE_DARK
     assert resolve_storage_palette(theme=THEME_TRUE_DARK) == PALETTE_TRUE_DARK

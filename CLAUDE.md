@@ -29,6 +29,14 @@ que estiverem secas.
   Troca de área de trabalho virtual: `SlideFadeAnimator.sweep` (fica invisível 400 ms enquanto o Windows desliza,
   porque nesse tempo ele não desenha os widgets fixados; depois entra 24 px do lado da área nova com a SLIDE e fade;
   protótipo `mockups/virtual-desktop-switch.html`, variação B, "Depois do slide").
+- **Abrir e encerrar o app ("Sweep da bandeja"):** o mesmo movimento da troca de área, no eixo da barra de tarefas
+  (`app/core/taskbar_edge.py`: lado pela área útil do monitor do widget). Ao abrir, quem mostra entre
+  `startup_reveal().begin()` e a liberação aparece invisível 24 px do lado da barra (`SlideFadeAnimator.enter_held`)
+  e todos entram juntos (SLIDE + fade 160 ms) quando o laço já desenha liso (`app/core/startup_reveal.py`); nunca
+  comece animação de abertura antes do `app.exec()`, o relógio dela corre durante a montagem e ela "pula". Ao
+  encerrar (bandeja, X do Hub), `quit_motion.leave_then` leva os widgets para a barra (`exit_to`: curva da CLOSE
+  em 315 ms, fade 252 ms) e só então sai; é só visual, nunca pelo `hide()` dos controllers (gravaria "desligado").
+  Protótipo `mockups/app-start-quit-motion.html`, estilo 01.
 - **Troca de tema/aparência:** escolher um tema num widget = o MESMO efeito da troca de skin
   (`skin_switch.theme_switch` no Music e Timer, `FloatingCard.begin_theme_switch` no Clima e Desempenho; "Dissolver" =
   `theme_crossfade`, 160 ms). O mixer tem a transição própria. Trocar o MODO claro/escuro
@@ -48,6 +56,11 @@ que estiverem secas.
   dois visuais tem figurinhas, "Encolhe e salta" (elas se recolhem, depois saem da borda), senão só a mola de morph
   (`app/widgets/volume_mixer/skin_transition.py`, protótipo `mockups/skin-switch-transition.html`). A janela guarda a folga
   da arte antiga até o fim; o card desliza ao lugar novo (a âncora depende da arte).
+- **Mixer "Mínima" (layout `type`):** `app/widgets/volume_mixer/type_skin.py`, protótipo `mockups/minimal-mixer.html`
+  (ideia 09 "Tipografia"). Só texto: arrasta o número para os lados, clique no nome = mudo (traço no meio do número,
+  curva da SLIDE; no volume principal, junto com ele, "Volume" se dissolve em "Mutado" no lugar, 420 ms ease-out,
+  `mockups/minimal-mixer-mute.html` estilo 01; nos apps o nome fica), seta só no hover, linhas sobem uma a uma na linha do tempo da abertura. Medidas do flyout por layout
+  (`_apply_layout_metrics`); trocar de/para ela leva a altura na mola do cartão (`_tx_from_h`).
 - **Troca de skin do Music ("Mola" = Carry over):** 420 ms, protótipo `mockups/music-skin-transition.html` (estilo 01),
   código em `app/widgets/music/skins/carry_over.py`. Capa, título, artista, play e barra voam (SLIDE) e o cartão muda de
   tamanho junto (MORPH). Skin nova: todo desenho passa por `_draws(peça)` e `carry_cover()` diz onde está a capa.
@@ -67,8 +80,32 @@ que estiverem secas.
   skin" nunca estica foto) e, no fim do efeito, vai ao dela com `animate_shape_to` (`swap_skin_windows(after=...)`).
   "Tamanho padrão" (menu Skins) só aparece com tamanho diferente do de sempre. Protótipo
   `mockups/skin-size-memory-switch.html`.
+- **Textos do Baterias** (`app/widgets/battery/card_state.py`, 320 ms, protótipo
+  `mockups/battery-text-options-motion.html`): Título = "Anéis primeiro" (ligando, os anéis descem e o título sobe
+  4 px 160 ms depois; desligando, o título sai e os anéis só sobem depois de 160 ms, via `layout_header`); Nomes =
+  "Letra a letra" (onda pelas letras, anéis nas molas de sempre); Dispositivo ↔ Tipo = "Morph de largura" (a caixa do
+  texto vai da largura antiga à nova pela curva da MORPH e os textos se cruzam dentro dela).
+- **Armar/desarmar o Alarme ("Voo do horário")** (`mode_motion.ArmFlight`, pintura em
+  `app/widgets/timer/skins/arm_flight_paint.py`, protótipo `mockups/shinra-alarm-arm-label.html`, estilo 04): armado, o
+  nome do modo é só o horário. Ao armar, HH:MM sai dos números grandes e voa encolhendo até o lugar do nome na mola
+  SLIDE (465 ms), "Alarme" some e a contagem entra por baixo; desarmar é o caminho de volta. Vale nas skins que mostram
+  o nome (Padrão, Nothing Dot, pacotes de arte): cada uma entrega `paint_label`/`paint_digits` (com `slot_fx`) e as
+  caixas da maiúscula. Outro rótulo no mesmo modo (outro horário, Concluído) usa `ModeChange.start_label`.
+- **Balões do "?" (`HelpBadge`):** só no clique; balão em `app/hub/components/help_popover.py` (entrada "05 Foco",
+  320 ms; fundo "Escurecer leve"), cena do kit `help_scene_kit.py` (SVG + trilhas, molas do projeto; toca 2x e para
+  no quadro final). Um "?" novo entra no registro `help_scenes.py` (cena em `help_scene_art.py` ou compacto) com
+  `<chave>_title`/`_foot` no i18n; o teste `tests/test_help_popover.py` cobra. Galeria: `mockups/help-popover-gallery.html`.
+- **Miniaturas das skins acompanham o tema** (`app/hub/components/skin_previews.py`): `skin_and_theme_block` liga
+  as skins a todo seletor com sinal `theme_changed`; cada miniatura refaz o estado pela spec e dissolve (160 ms)
+  só se o desenho mudou. Skin nova com tema: o `mock_state` leva o tema em uso (None = padrão) e o `paint` o desenha;
+  seletor de tema novo: só precisa emitir `theme_changed`.
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
+- **Relógio no vblank:** animação quadro a quadro usa `FrameTimer` (`app/core/frame_clock.py`) ou `ClockAnimation`
+  (`app/core/clock_animation.py`), nunca QTimer próprio, `QVariantAnimation` ou `QPropertyAnimation`: o relógio bate
+  logo depois de cada vblank do monitor (fase lida do Windows, `app/core/vblank.py`), e um timer solto escorrega de
+  fase e tropeça (~30 Hz por alguns quadros num monitor de 60). Nada de thread esperando o vblank: ela disputa o GIL
+  com a pintura e cada quadro da rolagem ficava ~4 ms mais caro.
 - **Respeite o Windows:** com `animations_enabled()` (app/core/widget_animator.py) falso, tudo acontece na hora.
 - **Movimento novo ou de gosto discutível:** primeiro um protótipo HTML em `mockups/` (seguindo a skill `.agents/skills/motion-mockup-lab/SKILL.md`: 10 estilos distintos, slider `120–600 ms`, slow-mo `0.33×`, loop e temas Claro/Escuro/OLED) para o usuário escolher; só depois implementar com os valores escolhidos.
 - **Vizinhos juntos:** quando algo anima dentro de um layout, tudo o que muda na MESMA atualização (botões que
@@ -106,8 +143,8 @@ O app adota redação minimalista e precisa (veja a skill completa em `.agents/s
 
 ## Cor dos widgets (obrigatório)
 
-Todo widget que segue o app pinta o fundo com `theme.widget_bg` (escuro = `bg`, claro = `panel`), nunca com `bg` ou
-`panel` direto. Área rebaixada dentro dele e palco das miniaturas usam o outro tom, `theme.widget_inset`. A cor de
+Todo widget que segue o app pinta o fundo com `theme.widget_bg` (escuro = `bg`, claro = `panel`; no OLED, `#000000`
+como o fundo do app; nenhum tema embutido tem exceção), nunca com `bg` ou `panel` direto. Área rebaixada dentro dele e palco das miniaturas usam o outro tom, `theme.widget_inset`. A cor de
 cartão de um tema do usuário vence (`own_widget_bg`). Widget novo entra em
 `test_every_widget_uses_the_theme_widget_color` (`tests/test_autumn_theme.py`). Ficam de fora os visuais próprios
 (Weather azul/vidro/Midnight) e os estilos do Windows.

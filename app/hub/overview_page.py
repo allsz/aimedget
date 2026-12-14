@@ -20,6 +20,7 @@ from app.widgets.performance import init_performance_skin_specs
 from app.widgets.storage import init_storage_spec
 from app.widgets.battery import init_battery_spec
 from app.widgets.weather import init_weather_skin_specs
+from app.widgets.weather.specs import preview_city, use_city_service, use_midnight_theme
 from app.hub.base_page import BaseHubPage
 from app.hub.ui_tokens import CARD_MARGINS, CHIP_GAP, ROWS_GAP
 
@@ -86,7 +87,7 @@ class OverviewPage(BaseHubPage):
 
         self.t_anchor = QLabel(t("anchor_card_title"))
         self.t_anchor.setStyleSheet("font-size: 14px; font-weight: 600;")
-        self.anchor_help = HelpBadge(t("anchor_card_help"), theme=self._theme)
+        self.anchor_help = HelpBadge(t("anchor_card_help"), theme=self._theme, key="anchor_card_help")
         anchor_title_row = QHBoxLayout()
         anchor_title_row.setContentsMargins(2, 0, 0, 0)
         anchor_title_row.setSpacing(6)
@@ -295,6 +296,9 @@ class OverviewPage(BaseHubPage):
         self._cards.append(self.timer_card)
 
         # 5. Weather Widget Card
+        use_city_service(self.bridge.weather_controller.service)   # miniatura com a 1ª cidade da lista
+        use_midnight_theme(lambda: self.bridge.weather_controller.active_midnight_theme)
+        self._weather_city = preview_city()
         weather_spec = self._active_weather_spec()
         self.weather_card = WidgetCard(
             widget_id="weather",
@@ -355,8 +359,18 @@ class OverviewPage(BaseHubPage):
         self.battery_card.customize.connect(self.customize_requested.emit)
         self._cards.append(self.battery_card)
 
+        self._card_looks: dict[str, tuple] = {}   # tipo -> (skin, rótulo, tema) mostrado no cartão
+        for kind in ("music", "timer", "weather", "performance"):
+            self._refresh_widget_card(kind)
         self.bridge.status_changed.connect(self._on_bridge_status_changed)
         self.bridge.weather_skin_changed.connect(self._on_weather_skin_changed)
+        if hasattr(self.bridge.weather_controller, "midnight_theme_changed"):
+            self.bridge.weather_controller.midnight_theme_changed.connect(
+                lambda _t: self._refresh_widget_card("weather")
+            )
+        wsvc = self.bridge.weather_controller.service
+        wsvc.cities_changed.connect(self._sync_weather_city)
+        wsvc.reports_ready.connect(lambda _r: self._sync_weather_city())   # nome do automático pode chegar agora
         self.bridge.performance_skin_changed.connect(self._on_performance_skin_changed)
         self.bridge.music_skin_changed.connect(self._on_music_skin_changed)
         self.bridge.timer_skin_changed.connect(self._on_timer_skin_changed)
@@ -444,18 +458,20 @@ class OverviewPage(BaseHubPage):
             }
             skin_label = skin_titles.get(active_skin, "Music Player")
             self.music_card.retranslate_ui(name=t("overview_card_music"), skin_label=skin_label)
+            self._refresh_widget_card("music")
         if hasattr(self, "keys_card"):
             self.keys_card.retranslate_ui(name=t("overview_card_keys"), skin_label=self._active_flyout_spec("keylock")[1])
         if hasattr(self, "vol_card"):
             self.vol_card.retranslate_ui(name=t("overview_card_volume"), skin_label=self._active_flyout_spec("mixer")[1])
         if hasattr(self, "timer_card"):
             self.timer_card.retranslate_ui(name=t("overview_card_timer"), skin_label=t("theme_default_timer"))
+            self._refresh_widget_card("timer")
         if hasattr(self, "weather_card"):
-            self._on_weather_skin_changed(self.bridge.weather_controller.active_skin_name)
-            self.weather_card.retranslate_ui(name=t("overview_card_weather"), skin_label=self.weather_card.skin_label)
+            self.weather_card.retranslate_ui(name=t("overview_card_weather"))
+            self._refresh_widget_card("weather")
         if hasattr(self, "performance_card"):
-            self._on_performance_skin_changed(self.bridge.performance_controller.active_skin_name)
-            self.performance_card.retranslate_ui(name=t("overview_card_performance"), skin_label=self.performance_card.skin_label)
+            self.performance_card.retranslate_ui(name=t("overview_card_performance"))
+            self._refresh_widget_card("performance")
         if hasattr(self, "storage_card"):
             self.storage_card.retranslate_ui(name=t("overview_card_storage"), skin_label=t("storage_skin_label"))
         if hasattr(self, "battery_card"):
@@ -487,40 +503,110 @@ class OverviewPage(BaseHubPage):
             self._skin_switch_group.set_theme(theme)
             for sub in self._subs:
                 sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
-            for badge, _key in self._help_badges:
-                badge.set_theme(theme)
 
     def _on_music_skin_changed(self, skin_key: str):
-        music_specs = init_music_skin_specs()
-        spec = next((s for s in music_specs if s.id == skin_key), None)
-        if spec and hasattr(self, "music_card"):
-            self.music_card.set_spec(spec, spec.title)
+        self._refresh_widget_card("music", skin_key)
 
     def _on_timer_skin_changed(self, skin_key: str):
-        timer_specs = init_timer_skin_specs()
-        spec = next((s for s in timer_specs if s.id == skin_key), None)
-        if spec and hasattr(self, "timer_card"):
-            self.timer_card.set_spec(spec, spec.title)
+        self._refresh_widget_card("timer", skin_key)
 
-    def _active_performance_spec(self):
+    # --- Cartões de widget: skin + tema em uso ---
+
+    def _active_widget_spec(self, kind: str, skin_key: str | None = None):
+        """Spec da skin em uso. `skin_key` vem do sinal: no processo do Hub o estado do controller pode estar atrás."""
+        if kind == "weather":
+            return self._active_weather_spec(skin_key)
+        if kind == "performance":
+            return self._active_performance_spec(skin_key)
+        if kind == "music":
+            specs, ctrl = init_music_skin_specs(), self.bridge.music_controller
+        else:
+            specs, ctrl = init_timer_skin_specs(), self.bridge.timer_controller
+        active = skin_key or ctrl.active_skin_name
+        return next((s for s in specs if s.id == active), None)
+
+    def _active_theme_title(self, kind: str, skin_id: str) -> str:
+        """Nome do tema em uso quando a skin aceita temas; "" quando não aceita (o rótulo fica só com a skin)."""
+        from app.hub.components.collapsible_section import skin_supports_themes
+        from app.hub.components.theme_gallery import active_theme_title
+
+        if kind == "weather":
+            from app.widgets.weather import font_skins
+            from app.widgets.weather.theme import loader
+            return active_theme_title(loader, "theme_default_nothing") if font_skins.is_nothing_skin(skin_id) else ""
+        if kind == "performance":
+            from app.widgets.performance.card_state import SKIN_NOTHING_DOT
+            from app.widgets.performance.theme import loader
+            return active_theme_title(loader, "theme_default_nothing") if skin_id == SKIN_NOTHING_DOT else ""
+        if kind == "timer":
+            from app.widgets.timer.theme import loader, nothing_loader
+            if skin_id == "nothing_dot":
+                return active_theme_title(nothing_loader, "theme_default_nothing")
+            if skin_supports_themes(init_timer_skin_specs(), skin_id):
+                return active_theme_title(loader, "theme_default_timer")
+            return ""
+        from app.widgets.music.skins.stack_theme import loader
+        specs = init_music_skin_specs()
+        if any(s.id == skin_id for s in specs) and skin_supports_themes(specs, skin_id):
+            return active_theme_title(loader, "theme_default_music")
+        return ""
+
+    def _active_look(self, kind: str):
+        """O tema carregado das skins Nothing Dot do Clima e do Desempenho (vai no estado da miniatura)."""
+        if kind == "weather":
+            from app.widgets.weather.theme import load_user_theme
+            return load_user_theme()
+        if kind == "performance":
+            from app.widgets.performance.theme import load_user_theme
+            return load_user_theme()
+        return None
+
+    def _refresh_widget_card(self, kind: str, skin_key: str | None = None):
+        """Rótulo "Skin - Tema" (como os flyouts) e miniatura do cartão. Só mexe se algo mudou: skin, tema ou nome."""
+        card = getattr(self, f"{kind}_card", None)
+        spec = self._active_widget_spec(kind, skin_key)
+        if card is None or spec is None:
+            return
+        theme_title = self._active_theme_title(kind, spec.id)
+        label = f"{spec.title} - {theme_title}" if theme_title else spec.title
+        look = (spec.id, label, id(self._active_look(kind)))
+        looks = self.__dict__.setdefault("_card_looks", {})
+        if looks.get(kind) == look:
+            return
+        looks[kind] = look
+        same_spec = card._spec is spec   # Timer e Música guardam a spec: o estado (com o tema) tem de ser refeito
+        card.set_spec(spec, label)
+        stage = getattr(card, "stage_preview", None)
+        if same_spec and stage is not None:
+            stage.fade_to_state(spec.mock_state())
+
+    def _active_performance_spec(self, active: str | None = None):
         specs = init_performance_skin_specs()
-        active = self.bridge.performance_controller.active_skin_name
+        active = active or self.bridge.performance_controller.active_skin_name
         return next((s for s in specs if s.id == active), specs[0])
 
-    def _on_performance_skin_changed(self, _skin_key: str):
-        if hasattr(self, "performance_card"):
-            spec = self._active_performance_spec()
-            self.performance_card.set_spec(spec, spec.title)
+    def _on_performance_skin_changed(self, skin_key: str):
+        # Usa a skin que o sinal traz: no processo do Hub o estado do controller pode ainda ser o da skin antiga
+        self._refresh_widget_card("performance", skin_key)
 
-    def _active_weather_spec(self):
+    def _active_weather_spec(self, active: str | None = None):
         specs = init_weather_skin_specs()
-        active = self.bridge.weather_controller.active_skin_name
+        active = active or self.bridge.weather_controller.active_skin_name
         return next((s for s in specs if s.id == active), specs[0])
 
-    def _on_weather_skin_changed(self, _skin_key: str):
-        if hasattr(self, "weather_card"):
-            spec = self._active_weather_spec()
-            self.weather_card.set_spec(spec, spec.title)
+    def _sync_weather_city(self):
+        """A miniatura do Clima mostra a 1ª cidade da lista: trocou, ela dissolve na nova."""
+        city = preview_city()
+        if not hasattr(self, "weather_card") or city == self._weather_city:
+            return
+        self._weather_city = city
+        stage = getattr(self.weather_card, "stage_preview", None)
+        if stage is not None and self.weather_card._spec is not None:
+            stage.fade_to_state(self.weather_card._spec.mock_state())
+
+    def _on_weather_skin_changed(self, skin_key: str):
+        # Usa a skin que o sinal traz: no processo do Hub o estado do controller pode ainda ser o da skin antiga
+        self._refresh_widget_card("weather", skin_key)
 
     def _active_flyout_spec(self, container: str) -> tuple:
         """(spec, rótulo) do tema em uso no flyout ("keylock"/"mixer"). O Padrão usa a miniatura original do
@@ -580,16 +666,6 @@ class OverviewPage(BaseHubPage):
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh_flyout_cards()
-        if hasattr(self, "music_card"):
-            active_skin = self.bridge.music_controller.active_skin_name
-            music_specs = init_music_skin_specs()
-            spec = next((s for s in music_specs if s.id == active_skin), None)
-            if spec:
-                self.music_card.set_spec(spec, spec.title)
-
-        if hasattr(self, "timer_card"):
-            active_timer_skin = self.bridge.timer_controller.active_skin_name
-            timer_specs = init_timer_skin_specs()
-            spec = next((s for s in timer_specs if s.id == active_timer_skin), None)
-            if spec:
-                self.timer_card.set_spec(spec, spec.title)
+        # O tema pode ter sido trocado na página do widget: rótulo e miniatura acompanham
+        for kind in ("music", "timer", "weather", "performance"):
+            self._refresh_widget_card(kind)

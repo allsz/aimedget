@@ -82,6 +82,21 @@ def _drive(card, *sections) -> list[int]:
     return seen
 
 
+def _paint_minimal_weather(p, theme):
+    from app.widgets.weather import font_skins
+    from app.widgets.weather.card_painter import paint_card
+    from app.widgets.weather.specs import mock_state
+    state = mock_state("", font_skins.MINIMAL_SKIN)
+    state.preview_hover = False
+    paint_card(p, QRectF(0, 0, 140, 126), state, 0.0, hub_theme=theme, shape=(280.0, 252.0))
+
+
+def _paint_minimal_perf(p, theme):
+    from app.widgets.performance.card_painter import paint_performance_card
+    from app.widgets.performance.specs import mock_state
+    paint_performance_card(p, QRectF(0, 0, 140, 126), mock_state("minimal"), hub_theme=theme, shape=(280.0, 252.0))
+
+
 class PaletteTests(unittest.TestCase):
     def test_every_mode_and_backdrop_has_a_ramp(self):
         for mode in AUTUMN_THEMES:
@@ -100,7 +115,7 @@ class PaletteTests(unittest.TestCase):
 
     def test_every_widget_uses_the_theme_widget_color(self):
         """Escuro: fundo do app; claro: cor dos cartões. Vale para todo widget que segue o app, em todo tema."""
-        from app.core.app_theme import keylock_theme_from_hub, mixer_theme_from_hub
+        from app.core.app_theme import keylock_theme_from_hub, minimal_mixer_theme_from_hub, mixer_theme_from_hub
         from app.core.nothing_theme import APP_NOTHING_THEME, resolve_nothing_theme
         from app.widgets.battery.card_painter import PALETTES as battery
         from app.widgets.music.skins.idle_backdrop import idle_backdrop_palette
@@ -112,7 +127,9 @@ class PaletteTests(unittest.TestCase):
         for theme in (THEME_LIGHT, THEME_DARK, THEME_TRUE_DARK, *AUTUMN_THEMES.values(),
                       *SAGE_THEMES.values(), *LAVENDER_THEMES.values()):
             with self.subTest(theme.mode):
-                want = QColor(theme.bg if theme.is_dark else theme.panel).name()
+                # Temas do usuário podem pôr o fundo próprio (own_widget_bg); os embutidos seguem a regra
+                rule = theme.own_widget_bg or (theme.bg if theme.is_dark else theme.panel)
+                want = QColor(rule).name()
                 img = QPixmap(164, 164).toImage()
                 img.fill(0)
                 p = QPainter(img)
@@ -120,11 +137,20 @@ class PaletteTests(unittest.TestCase):
                 p.end()
                 key = keys.get(theme.mode, theme.mode)
                 dot = _resolve_nothing_colors(theme, timer_theme.app_timer_theme())
+                minimal = {}
+                for name, paint in (("minimal weather", _paint_minimal_weather), ("minimal perf", _paint_minimal_perf)):
+                    m_img = QPixmap(140, 126).toImage()
+                    m_img.fill(0)
+                    mp = QPainter(m_img)
+                    paint(mp, theme)
+                    mp.end()
+                    minimal[name] = m_img.pixelColor(70, 14)
                 found = {
                     "mixer": mixer_theme_from_hub(theme).card_bg, "keylock": keylock_theme_from_hub(theme).card_bg,
+                    "minimal mixer": minimal_mixer_theme_from_hub(theme).card_bg,
                     "dots": resolve_nothing_theme(APP_NOTHING_THEME, theme).card_bg, "dot timer": dot["card_bg"],
                     "timer": img.pixelColor(30, 140), "music": idle_backdrop_palette(theme).base,
-                    "battery": battery[key].surface, "storage": storage[theme.mode].surface,
+                    "battery": battery[key].surface, "storage": storage[theme.mode].surface, **minimal,
                 }
                 self.assertEqual({k: c.name() for k, c in found.items()}, dict.fromkeys(found, want))
                 self.assertNotEqual(dot["screen_top"].name(), want)   # a tela aparece dentro do cartão
@@ -207,6 +233,58 @@ class DotGridTests(unittest.TestCase):
             if not self.grid.step(0.008):
                 return i
         self.fail("os pontos não assentaram")
+
+    def test_cells_built_by_row_and_column_match_the_per_dot_rule(self):
+        """A grade é montada por linha e coluna (rápida no redimensionamento); o resultado é o da regra ponto a ponto."""
+        for size, dim, nav in ((QSize(600, 500), QRectF(), False), (QSize(1100, 420), QRectF(0, 30, 180, 260), True),
+                               (QSize(37, 23), QRectF(5, 5, 10, 10), False)):
+            grid = DotGrid(nav_safe=nav)
+            grid.set_size(size)
+            grid.set_ramp(ramp_for("autumn_dark", FULL))
+            grid.set_dim(dim)
+            expected = [(x, y, grid._tone(x, y), dim.contains(x, y)) for _x0, _y0, _t, _d in grid.cells()
+                        for x, y in [(_x0, _y0)]]
+            self.assertEqual(grid.cells(), expected, size)
+
+    def test_dragging_the_edge_reuses_the_ready_image_and_settles_the_tones_after(self):
+        """Arrastar a borda do Hub não refaz a camada de losangos a cada passo; os tons da altura final vêm depois."""
+        grid = DotGrid(nav_safe=True, overscan=df.OVERSCAN_PX)
+        grid.set_ramp(ramp_for("autumn_dark", FULL))
+        grid.set_size(QSize(1000, 700))
+        full = grid.plain_pixmap(1.0) and grid._full
+        grid.set_size(QSize(1080, 700))                     # só a largura, dentro da sobra: nada a refazer
+        grid._ensure(1.0)
+        self.assertIs(grid._full, full)
+        self.assertFalse(grid.is_stale())
+        grid.set_size(QSize(1080, 690))                     # a altura mudou: tons para depois
+        grid._ensure(1.0)
+        self.assertIs(grid._full, full)
+        self.assertTrue(grid.is_stale())
+        self.assertTrue(grid.refresh())                     # fim do arrasto
+        grid._ensure(1.0)
+        self.assertIsNot(grid._full, full)
+        exact = DotGrid(nav_safe=True)
+        exact.set_ramp(ramp_for("autumn_dark", FULL))
+        exact.set_size(QSize(1080, 690))
+        mine = {(x, y): tone for x, y, tone, _d in grid.cells()}
+        self.assertTrue(all(mine[(x, y)] == tone for x, y, tone, _d in exact.cells()))   # tons da altura final
+        grid.set_size(QSize(1400, 690))                     # passou da sobra: grade nova
+        self.assertGreaterEqual(grid._grid_size.width(), 1400 + df.OVERSCAN_PX)
+
+    def test_hub_backdrop_settles_the_tones_after_a_resize(self):
+        shell = QWidget()
+        from PySide6.QtWidgets import QStackedWidget
+        sidebar, stack = QWidget(shell), QStackedWidget(shell)
+        stack.addWidget(QWidget())
+        shell.resize(900, 600)
+        shell.show()                                       # escondido, o Qt guarda o Resize para quando mostrar
+        self.addCleanup(shell.close)
+        field = df.DotField(shell, sidebar, stack)
+        field.set_theme(THEME_AUTUMN_DARK)
+        shell.resize(900, 580)
+        self.assertTrue(field.grid.is_stale() and field._settle.isActive())
+        QTest.qWait(df.SETTLE_MS + 80)
+        self.assertFalse(field.grid.is_stale())
 
     def test_dots_part_away_from_the_pointer_and_come_back(self):
         self.grid.pointer = (300.0, 250.0)

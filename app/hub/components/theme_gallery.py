@@ -11,9 +11,9 @@ import ctypes
 import os
 import sys
 from contextlib import contextmanager
-from typing import Callable
+from typing import Callable, Sequence
 
-from PySide6.QtCore import QEventLoop, QStandardPaths, Qt
+from PySide6.QtCore import QEventLoop, QStandardPaths, Qt, Signal
 from PySide6.QtWidgets import QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from app.core.config_manager import config_manager
@@ -130,6 +130,28 @@ def _loader_for(container: str) -> ThemeLoader:
     return loader
 
 
+def theme_title(loader: ThemeLoader, theme_id: str, name: str, default_title_key: str) -> str:
+    """Nome de um tema como a galeria o mostra (o "Padrão" de cada widget tem o seu nome)."""
+    if theme_id == DEFAULT_ID:
+        return t(default_title_key)
+    extra_key = loader.extra_title_key(theme_id)
+    if extra_key:
+        return t(extra_key)
+    if theme_id == APP_ID:
+        # o tema que herda a aparência do app é o "Padrão", salvo nas skins com visual próprio (Nothing Dot)
+        return t("theme_app") if loader.app_is_default else APP_NAME
+    return localized_theme_name(theme_id, name) or t("theme_custom")
+
+
+def active_theme_title(loader: ThemeLoader, default_title_key: str) -> str:
+    """Nome do tema em uso (escolha salva que sumiu = o padrão, como no widget)."""
+    names = {th.id: th.name for th in loader.list_themes()}
+    active = loader.active_id()
+    if active not in names:
+        active = DEFAULT_ID
+    return theme_title(loader, active, names.get(active, ""), default_title_key)
+
+
 class ThemeGalleryCard(QFrame):
     """
     `loader` descobre os temas e guarda a escolha; `container` ("keylock"/"mixer"/"music"/"timer") diz de qual
@@ -137,6 +159,8 @@ class ThemeGalleryCard(QFrame):
     vários destinos, `appliers` ({container: função}) aplica/mostra cada um (por padrão só o desta página).
     `subtitle_key` e `default_title_key` (chaves de tradução) trocam o texto de apoio e o nome do visual padrão.
     """
+
+    theme_changed = Signal(str)   # o tema em uso desta galeria mudou (escolha, importação ou exclusão do ativo)
 
     def __init__(self, loader: ThemeLoader, container: str, make_spec: SpecFactory,
                  on_applied: Callable[[], None], theme: HubTheme,
@@ -193,12 +217,7 @@ class ThemeGalleryCard(QFrame):
     # --- Conteúdo ---
 
     def _title_for(self, theme_id: str, name: str) -> str:
-        if theme_id == DEFAULT_ID:
-            return t(self._default_title_key)
-        if theme_id == APP_ID:
-            # o tema que herda a aparência do app é o "Padrão", salvo nas skins com visual próprio (Nothing Dot)
-            return t("theme_app") if self._loader.app_is_default else APP_NAME
-        return localized_theme_name(theme_id, name) or t("theme_custom")
+        return theme_title(self._loader, theme_id, name, self._default_title_key)
 
     def _current_active(self, ids: set[str]) -> str:
         active = self._loader.active_id()
@@ -237,6 +256,7 @@ class ThemeGalleryCard(QFrame):
         self._loader.set_active(theme_id)
         self.sync_selection()
         self._on_applied()
+        self.theme_changed.emit(theme_id)
 
     def _action_button(self, slot) -> QPushButton:
         return chip(on_click=lambda _checked=False: slot())
@@ -273,6 +293,8 @@ class ThemeGalleryCard(QFrame):
             apply = self._appliers.get(item.container)
             if apply is not None:
                 apply()
+        if any(item.container == self._container for item in installed):
+            self.theme_changed.emit(self._loader.active_id())
         return True
 
     def _export(self):
@@ -341,6 +363,7 @@ class ThemeGalleryCard(QFrame):
         self.refresh()
         if was_active:
             self._on_applied()
+            self.theme_changed.emit(self._loader.active_id())
         return True
 
     def _open_folder(self):
@@ -388,3 +411,90 @@ class ThemeGalleryCard(QFrame):
     def showEvent(self, event):
         self.refresh()
         super().showEvent(event)
+
+
+class PresetThemeGalleryCard(QFrame):
+    """
+    Galeria de temas embutidos (sem importação de .aimskin — ex.: Nothing Dot do Timer, Meia-noite do Clima).
+    Mantém exatamente o mesmo cabeçalho (título + descrição), grade (`min_card_width=190`) e selo `EM USO` do
+    `ThemeGalleryCard` para alinhar pixel a pixel no morph entre duas galerias de skins.
+    """
+
+    theme_changed = Signal(str)
+
+    def __init__(
+        self,
+        items: Sequence[tuple[str, Callable[[], str], Callable[[str, str], SkinSpec]]],
+        active_id: str,
+        on_select: Callable[[str], None],
+        theme: HubTheme,
+        subtitle_key: str,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setProperty("class", "HubCard")
+        self._items = list(items)
+        self._subtitle_key = subtitle_key
+        self._on_select = on_select
+        self._theme = theme
+        self._cards: dict[str, PreviewCard] = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 22)
+        root.setSpacing(0)
+
+        header = QVBoxLayout()
+        header.setSpacing(4)
+        self.title = QLabel(t("theme_picker_title"))
+        self.title.setStyleSheet("font-size: 14.5px; font-weight: 600;")
+        self.sub = QLabel(t(self._subtitle_key))
+        self.sub.setWordWrap(True)
+        header.addWidget(self.title)
+        header.addWidget(self.sub)
+        root.addLayout(header)
+        root.addSpacing(18)
+
+        self._grid = ResponsiveCardGrid(min_card_width=190, spacing=16, parent=self)
+        for tid, get_title, make_spec in self._items:
+            spec = make_spec(tid, get_title())
+            card = PreviewCard(
+                spec=spec,
+                theme=theme,
+                is_selected=(tid == active_id),
+                show_badge=True,
+                parent=self._grid,
+            )
+            card.clicked.connect(self._handle_pick)
+            self._cards[tid] = card
+            self._grid.add_card(card)
+        root.addWidget(self._grid)
+
+        self._apply_mute_color()
+
+    def _handle_pick(self, theme_id: str):
+        self.set_selected(theme_id)
+        self._on_select(theme_id)
+        self.theme_changed.emit(theme_id)
+
+    def set_selected(self, theme_id: str):
+        for tid, card in self._cards.items():
+            card.set_selected(tid == theme_id)
+
+    def _apply_mute_color(self):
+        self.sub.setStyleSheet(f"color: {self._theme.mute}; font-size: 12.5px;")
+
+    def set_theme(self, theme: HubTheme):
+        self._theme = theme
+        self._apply_mute_color()
+        for card in self._cards.values():
+            card.set_theme(theme)
+
+    def retranslate_ui(self):
+        self.title.setText(t("theme_picker_title"))
+        self.sub.setText(t(self._subtitle_key))
+        for tid, get_title, _make_spec in self._items:
+            card = self._cards.get(tid)
+            if card is not None:
+                card._spec.title = get_title()
+                card._invalidate_cache()
+                card.update()

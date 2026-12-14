@@ -19,7 +19,7 @@ from app.core.theme_art import collect_issues, overflow_margins
 from app.core.typography import init_app_font
 from app.widgets.volume_mixer.mixer_flyout import VolumeMixerFlyout
 from app.widgets.volume_mixer.theme import DEFAULT_THEME, theme_from_dict
-from app.widgets.volume_mixer.theme_shape import POP_DURATION_S, art_overflow, digits_overhang, pop_amount, tilt_transform
+from app.widgets.volume_mixer.theme_shape import DEFAULT_HEADER, POP_DURATION_S, art_overflow, digits_overhang, pop_amount, tilt_transform
 from app.ui_components.fluent_slider import FluentSlider
 
 _app = QApplication.instance() or QApplication([])
@@ -94,9 +94,17 @@ class ParsingTests(unittest.TestCase):
 
     def test_bad_header_is_reported_and_falls_back(self):
         theme, issues = _parse({"header": {"slider": [100, 110], "chevron_x": "x", "extra": 1}})
-        self.assertEqual(theme.header.slider, (45.0, 162.0))
+        self.assertEqual(theme.header.slider, (45.0, 156.0))
         self.assertEqual(theme.header.chevron_x, 203.0)
         self.assertEqual(len(issues), 3, issues)
+
+    def test_volume_number_breathes_between_thumb_and_chevron(self):
+        # "100" tem ~22 px de tinta: no meio do vão, sobra a mesma folga (>= 6 px) até o botão em 100% e até a seta
+        h = DEFAULT_HEADER
+        center = h.number_center_x(10.0)
+        thumb_edge = h.slider[1] + 10.0 + 0.5          # + metade da borda de 1 px
+        self.assertGreaterEqual(center - 11.0 - thumb_edge, 6.0)
+        self.assertGreaterEqual(h.chevron_x - (center + 11.0), 6.0)
 
     def test_missing_digit_image_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

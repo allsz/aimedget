@@ -207,6 +207,7 @@ class WeatherWidgetController(AnimatedVisibilityMixin, QObject):
     def _apply_report(self, animate: bool = True, direction: int = 1):
         state = self.skin.state
         now = self.skin.now() if animate and state.animated else PAST
+        state.set_unit(self.units(), now)
         names = self.city_display_names()
         index = self.service.current_index()
         self.skin.city_names = names
@@ -332,6 +333,7 @@ class WeatherWidgetController(AnimatedVisibilityMixin, QObject):
         self.active_skin_name = skin.id
         self.skin.state.skin_id = skin.id
         self.skin.state.font_family = skin.family
+        self.skin.apply_skin_shape()   # a Mínima tem formato livre (o lembrado dela); as outras, o 300 x 262
         if save:
             config_manager.set_weather("skin", skin.id)
         self.skin.update()

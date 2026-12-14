@@ -32,7 +32,7 @@ class FluentSlider:
     GLIDE_DURATION_S = 0.180
     GLIDE_CURVE = staticmethod(EASE_OUT)
 
-    def __init__(self, x_start: float = 45.0, x_end: float = 162.0, cy: float = 24.5):
+    def __init__(self, x_start: float = 45.0, x_end: float = 156.0, cy: float = 24.5):
         self.x_start = x_start
         self.x_end = x_end
         self.cy = cy

@@ -109,18 +109,18 @@ THEME_DARK = HubTheme(
     hover="#2A2A2A",
 )
 
-# True Dark (OLED) - tons de preto em camadas (obsidian/grafite profundo), separando sidebar, fundo e cards
+# True Dark (OLED) - fundo preto total (pixels apagados no OLED), herdado pelos widgets; cards em grafite por cima
 THEME_TRUE_DARK = HubTheme(
     mode="true_dark",
     is_dark=True,
-    bg="#101012",         # Preto obsidian suave para o fundo principal
-    sidebar_bg="#0A0A0C", # Sidebar mais profunda para ancorar a navegação
+    bg="#000000",         # Preto total: o fundo do Hub e da barra de título
+    sidebar_bg="#000000", # A barra lateral no mesmo preto (mais clara que o fundo ela parecia acesa)
     panel="#17171A",      # Cards elevados em tom de preto grafite
     panel2="#202024",     # Controles secundários, chips e item ativo
     line="#26262B",       # Bordas e divisores finos e nítidos
     text="#F5F5F7",
     body="#D4D4D9",
-    mute="#86868F",       # Contraste confortável sobre #101012 e #17171A
+    mute="#86868F",       # Contraste confortável sobre #000000 e #17171A
     accent="#FFA336",
     accent_hover="#FF9419",
     ink="#1A1305",
@@ -482,16 +482,22 @@ def resolve_theme(preference: str, accent=_UNSET) -> HubTheme:
     return with_accent(base, accent)
 
 
+# A parte da folha que não muda com o tema. Fica na janela do Hub (e só ela): trocar a folha de um widget refaz o
+# estilo de toda a descendência, então a janela nunca troca a dela; quem recebe o tema é o sidebar e cada página.
+HUB_BASE_STYLESHEET = """
+    * {
+        font-family: 'Inter', 'Segoe UI Variable', -apple-system, sans-serif;
+    }
+"""
+
+
 def get_hub_stylesheet(t: HubTheme) -> str:
     """
     Gera a folha de estilo (QSS) com rigor tipográfico e espacial:
     - Tipografia única: Inter, Segoe UI Variable, sans-serif.
     - Hierarquia limpa sem ruído visual.
     """
-    return f"""
-    * {{
-        font-family: 'Inter', 'Segoe UI Variable', -apple-system, sans-serif;
-    }}
+    return HUB_BASE_STYLESHEET + f"""
 
     /* Tooltips: pequenos, no painel do tema (o padrão do Qt herda a fonte grande e a cor do sistema) */
     QToolTip {{
@@ -547,14 +553,14 @@ def get_hub_stylesheet(t: HubTheme) -> str:
         font-weight: 600;
     }}
 
-    /* Áreas de Rolagem e Conteúdo Principal */
+    /* Áreas de Rolagem e Conteúdo Principal: o fundo sólido vai via QPalette + autoFillBackground em BaseHubPage,
+       preservando o blit nativo do backing store (background-color em QSS desligava o blit e repintava 100% da
+       viewport a cada quadro da rolagem suave). No tema Outono, _backdrop_stylesheet aplica transparent. */
     QScrollArea {{
-        background-color: {t.bg};
         border: none;
     }}
 
     QScrollArea > QWidget > QWidget {{
-        background-color: {t.bg};
         color: {t.body};
     }}
 

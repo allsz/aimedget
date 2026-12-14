@@ -204,6 +204,72 @@ class ProtocolAndLoopbackTlsTests(unittest.TestCase):
             self.assertIn("p1", svc._sessions)
             fake_sock.write.assert_called_once()
 
+    def test_pair_request_survives_android_reconnect(self):
+        """O Android abre uma conexão nova a cada anúncio UDP. Se isso acontece entre clicar Parear e aceitar no
+        celular, o "sim" chega na sessão nova: ela tem de lembrar o pedido, parear na primeira e aceitar a bateria."""
+        _app()
+        store: dict = {}
+
+        def fake_sock():
+            sock = mock.Mock()
+            sock.peerCertificate.return_value.isNull.return_value = False
+            sock.peerCertificate.return_value.toDer.return_value = b"phone-cert"
+            sock.socketDescriptor.return_value = -1
+            sock.state.return_value = kdeconnect.QAbstractSocket.SocketState.UnconnectedState
+            return sock
+
+        def packet(ptype, body):
+            return json.dumps({"id": 1, "type": ptype, "body": body}).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = KdeConnectService(
+                storage_dir=Path(td) / "pc",
+                get_paired=lambda: dict(store),
+                set_paired=lambda d: (store.clear(), store.update(d)),
+                get_ignored=lambda: [],
+                set_ignored=lambda _ids: None,
+            )
+            svc._running = True
+            try:
+                first = kdeconnect._PeerSession(fake_sock(), incoming=True, device_id="p1", name="Galaxy")
+                svc._on_encrypted(first)
+                self.assertTrue(svc.request_pair("p1"))
+
+                second = kdeconnect._PeerSession(fake_sock(), incoming=True, device_id="p1", name="Galaxy")
+                svc._on_encrypted(second)
+                self.assertIs(svc._sessions["p1"], second)
+                self.assertEqual(svc.peers()[0].pairing_state, "outgoing")
+
+                svc._handle_packet(second, packet("kdeconnect.pair", {"pair": True}))
+                svc._handle_packet(second, packet("kdeconnect.battery", {"currentCharge": 89, "isCharging": False}))
+                peer = svc.peers()[0]
+                self.assertTrue(peer.paired)
+                self.assertEqual(peer.pairing_state, "none")
+                self.assertEqual(peer.percent, 89.0)
+                self.assertIn("p1", store)
+            finally:
+                svc._running = False
+                svc.deleteLater()
+
+    def test_reconnect_without_pending_request_stays_unpaired(self):
+        """Sem pedido em curso, a sessão nova continua "none" (nada é inventado na troca)."""
+        _app()
+        with tempfile.TemporaryDirectory() as td:
+            svc = KdeConnectService(storage_dir=Path(td) / "pc", get_paired=lambda: {}, set_paired=lambda _d: None,
+                                    get_ignored=lambda: [], set_ignored=lambda _ids: None)
+            svc._running = True
+            try:
+                for _ in range(2):
+                    sock = mock.Mock()
+                    sock.peerCertificate.return_value.isNull.return_value = False
+                    sock.peerCertificate.return_value.toDer.return_value = b"phone-cert"
+                    sock.socketDescriptor.return_value = -1
+                    svc._on_encrypted(kdeconnect._PeerSession(sock, incoming=True, device_id="p1", name="Galaxy"))
+                self.assertEqual(svc.peers()[0].pairing_state, "none")
+            finally:
+                svc._running = False
+                svc.deleteLater()
+
 
 class _FakePhoneService(KdeConnectService):
     def __init__(self):

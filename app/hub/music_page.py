@@ -48,7 +48,7 @@ class MusicPage(BaseHubPage):
         title_row = QHBoxLayout()
         title_row.setSpacing(BADGE_GAP)
         title_row.addWidget(self.lbl_title)
-        self.web_help = HelpBadge(t("music_web_compat_help"), theme=self._theme)
+        self.web_help = HelpBadge(t("music_web_compat_help"), theme=self._theme, key="music_web_compat_help")
         title_row.addWidget(self.web_help, alignment=Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch()
         self.content_layout.insertLayout(idx, title_row)

@@ -9,8 +9,8 @@ Design refinado com integração nativa ao Windows 11 DWM:
 
 import sys
 import time
-from PySide6.QtCore import QEasingCurve, QPoint, QRect, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QCloseEvent, QColor, QPalette
+from PySide6.QtCore import QEasingCurve, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QColor, QPainter, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.clock_animation import ClockAnimation
 from app.core.config_manager import config_manager
 from app.core.i18n import t
 from app.core.theme_crossfade import SplitFold, mode_crossfade
@@ -29,7 +30,7 @@ from app.hub.components.message_dialog import confirm
 from app.hub.dwm_helper import apply_windows_dwm_titlebar, mix_hex, set_dark_frame, set_titlebar_colors
 from app.hub.hub_icon import create_aimedget_icon, create_aimedget_clean_icon, set_icon_accent
 from app.hub.service_bridge import get_service_bridge
-from app.hub.theme import HubTheme, get_hub_stylesheet, icon_accent, resolve_theme
+from app.hub.theme import HUB_BASE_STYLESHEET, HubTheme, get_hub_stylesheet, icon_accent, resolve_theme
 from app.hub.tray_manager import AimedgetTrayIcon
 
 
@@ -43,12 +44,40 @@ LIVE_APPLY_WHILE_DRAGGING = False
 # o app fica pronto antes e a abertura do Hub pela bandeja continua instantânea.
 PREBUILD_STEP_GAP_MS = 150   # respiro entre importar as páginas e montá-las
 
+# Páginas escondidas recebem o tema depois da dissolvência da troca (300 ms) e uma de cada vez, com respiro: cada uma
+# custa ~15-30 ms de estilo; todas juntas travavam o Hub e os widgets na tela por ~150 ms.
+STYLE_CATCHUP_DELAY_MS = 700
+STYLE_CATCHUP_STEP_MS = 60
+WHATS_NEW_DELAY_MS = 450      # o modal de novidades entra depois do fade-in do Hub (170 ms) assentar
+
+
+class _HubShell(QWidget):
+    """
+    O miolo do Hub, que pinta o próprio fundo (a cor `bg` do tema). Antes ele vinha da folha da janela; ela agora é fixa
+    (trocá-la refazia o estilo de todas as páginas), e as fotos do miolo (dissolvência, troca de destaque) precisam dele.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("HubShell")
+        self._bg = QColor()
+
+    def set_background(self, color: QColor):
+        if color != self._bg:
+            self._bg = QColor(color)
+            self.update()
+
+    def paintEvent(self, event):
+        if self._bg.isValid():
+            QPainter(self).fillRect(event.rect(), self._bg)
+
 
 class AimedgetHubWindow(QMainWindow):
     """Janela Shell principal do Aimedget Hub."""
 
-    def __init__(self, parent=None, defer_ui: bool = False):
-        """`defer_ui=True`: não monta sidebar e páginas agora (ver app/core/idle_gate.py); `_ensure_ui()` monta."""
+    def __init__(self, parent=None, defer_ui: bool = False, create_tray: bool = True):
+        """`defer_ui=True`: não monta sidebar e páginas agora (ver app/core/idle_gate.py); `_ensure_ui()` monta.
+        `create_tray=False`: usado no Processo 2 (`--hub-process`), onde a bandeja vive no Processo 1 (daemon)."""
         super().__init__(parent)
         self._ui_built = False
         self.setWindowTitle("Aimedget")   # aparece no preview da taskbar; na janela fica invisível (texto da barra pintado com a cor do fundo, ver _apply_theme)
@@ -80,7 +109,7 @@ class AimedgetHubWindow(QMainWindow):
         self._accent_timer.timeout.connect(self._flush_accent)
 
         # Fade-in sutil ao exibir/restaurar o Hub: esconde o 1º frame branco do Win32/DWM
-        self._reveal_anim = QVariantAnimation(self)
+        self._reveal_anim = ClockAnimation(self)
         self._reveal_anim.setDuration(170)
         self._reveal_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._reveal_anim.valueChanged.connect(lambda v: self.setWindowOpacity(float(v)))
@@ -89,18 +118,22 @@ class AimedgetHubWindow(QMainWindow):
         self._reveal_timer.setInterval(16)
         self._reveal_timer.timeout.connect(self._start_reveal_anim)
 
-        # Inicializar Tray Icon
+        # Inicializar Tray Icon (no modo 2 processos a bandeja vive no Processo 1 / daemon)
         self._quitting = False
-        self.tray_icon = AimedgetTrayIcon(on_open_hub=self.show_and_activate, on_quit=self.quit_app, parent=self)
-        self.tray_icon.show()
         self._offered_update = None      # versão nova encontrada, à espera da resposta do usuário
         self._offering_update = False
-        self.tray_icon.messageClicked.connect(self._on_tray_message_clicked)
+        if create_tray:
+            self.tray_icon = AimedgetTrayIcon(on_open_hub=self.show_and_activate, on_quit=self.quit_app, parent=self)
+            self.tray_icon.show()
+            self.tray_icon.messageClicked.connect(self._on_tray_message_clicked)
+        else:
+            self.tray_icon = None
 
         if defer_ui:
             # Só a bandeja já precisa do tema e do idioma
-            self.tray_icon.update_theme(self._current_theme)
-            self.tray_icon.retranslate_ui()
+            if self.tray_icon is not None:
+                self.tray_icon.update_theme(self._current_theme)
+                self.tray_icon.retranslate_ui()
         else:
             self._ensure_ui()
 
@@ -112,6 +145,10 @@ class AimedgetHubWindow(QMainWindow):
         # Verificação discreta de atualizações em segundo plano após 5 segundos
         QTimer.singleShot(5000, self._check_background_update)
 
+        # "Novidades": decide uma vez por execução, na primeira vez que o Hub aparece
+        self._whats_new = None
+        self._whats_new_checked = False
+
     def _ensure_ui(self):
         """Monta sidebar e páginas (uma vez). Chamado antes de qualquer coisa que precise delas."""
         if self._ui_built:
@@ -120,6 +157,9 @@ class AimedgetHubWindow(QMainWindow):
         from app.core import startup_trace
         from app.hub.components.accent_wipe import AccentWipe
         t0 = time.perf_counter()
+        # Aplicar a folha fixa da janela ANTES de criar os filhos evita um repolish de ~300 ms em cascata
+        if self.styleSheet() != HUB_BASE_STYLESHEET:
+            self.setStyleSheet(HUB_BASE_STYLESHEET)
         self._build_ui()
         self._accent_wipe = AccentWipe(self.shell)
         self._apply_theme(self._current_theme)
@@ -137,9 +177,9 @@ class AimedgetHubWindow(QMainWindow):
 
     @staticmethod
     def _import_pages():
-        """Só carrega os módulos das páginas (a parte mais cara do 1º Hub); `_build_ui` os reencontra em cache."""
-        from app.hub.components import page_transition, sidebar   # noqa: F401
-        from app.hub import battery_page, pages, performance_page, storage_page, weather_page   # noqa: F401
+        """Carrega os módulos da casca do Hub e da página inicial; as demais páginas sobem sob demanda na 1ª visita."""
+        from app.hub.components import dot_field, page_transition, sidebar   # noqa: F401
+        from app.hub import overview_page   # noqa: F401
 
     def _apply_asymmetric_windows_icons(self):
         """
@@ -235,6 +275,14 @@ class AimedgetHubWindow(QMainWindow):
                 )
             except Exception:
                 pass
+        else:
+            bridge = get_service_bridge()
+            if hasattr(bridge, "show_tray_message"):
+                bridge.show_tray_message(
+                    t("update_toast_title"),
+                    t("update_toast_text").format(version=info.latest_version),
+                    8000,
+                )
 
     def _offer_update(self):
         """Pergunta se quer atualizar para a versão encontrada. Sim abre Geral e começa; Agora não lembra a versão."""
@@ -352,9 +400,44 @@ class AimedgetHubWindow(QMainWindow):
         self._ensure_ui()   # quem chama show() direto (sem show_and_activate) também recebe o Hub montado
         super().showEvent(event)
         self._apply_asymmetric_windows_icons()
+        self._maybe_show_whats_new()
         # Depois do fade-in, monta as miniaturas da página Música em segundo plano (a 1ª visita não trava mais).
         from app.widgets.music.skins.specs import warm_previews
         warm_previews()
+
+    # --- Novidades ---------------------------------------------------------------------------------------------
+
+    def _maybe_show_whats_new(self):
+        """Primeira exibição do Hub nesta execução: abre o modal se a versão instalada trouxe novidades ainda não
+        vistas (nunca numa instalação nova). Espera o fade-in do Hub terminar antes de entrar."""
+        if self._whats_new_checked:
+            return
+        self._whats_new_checked = True
+        from app.hub.whats_new_notes import take_pending
+        release = take_pending(config_manager)
+        if release is not None:
+            QTimer.singleShot(WHATS_NEW_DELAY_MS, lambda: self.open_whats_new(release))
+
+    def open_whats_new(self, release=None):
+        """Abre o modal de novidades (botão "Novidades" em Geral, ou sozinho depois de uma atualização)."""
+        if self._quitting:
+            return
+        from app.hub.components.whats_new_modal import WhatsNewModal
+        from app.hub.whats_new_notes import latest_release
+        release = release or latest_release()
+        if release is None:
+            return
+        if self._whats_new is not None and self._whats_new.is_open():
+            return
+        self._ensure_ui()
+        modal = WhatsNewModal(self, release, self._current_theme)
+        self._whats_new = modal
+        modal.closed.connect(lambda m=modal: self._on_whats_new_closed(m))
+        modal.open_animated()
+
+    def _on_whats_new_closed(self, modal):
+        if self._whats_new is modal:
+            self._whats_new = None
 
     def quit_app(self):
         """
@@ -371,7 +454,13 @@ class AimedgetHubWindow(QMainWindow):
         if self.isVisible() and not self.isMaximized() and not self.isMinimized():
             geo = self.geometry()
             config_manager.save_hub_geometry(geo.x(), geo.y(), geo.width(), geo.height())
-        QApplication.exit(0)   # aboutToQuit continua disparando: os serviços são encerrados por cleanup_all
+        bridge = get_service_bridge()
+        if self.tray_icon is None and hasattr(bridge, "quit_daemon"):
+            bridge.quit_daemon()
+        from app.core.quit_motion import leave_then
+        # Com os widgets neste processo (modo de 1 processo), eles voltam para a barra antes; no processo do Hub não
+        # há widgets e sai na hora. aboutToQuit continua disparando: os serviços são encerrados por cleanup_all.
+        leave_then(lambda: QApplication.exit(0))
 
     def closeEvent(self, event: QCloseEvent):
         """X da janela: com "Manter na bandeja" só esconde o Hub; sem ele, encerra o app inteiro (widgets juntos)."""
@@ -400,19 +489,13 @@ class AimedgetHubWindow(QMainWindow):
         super().hideEvent(event)
 
     def _build_ui(self):
-        # Importados aqui (e não no topo): na partida minimizada o Hub só é montado depois, e estes módulos pesam
-        # cerca de 0,4 s de import
+        # Importados aqui (e não no topo): na partida minimizada o Hub só é montado depois, e só a página inicial
+        # (`OverviewPage`) sobe na abertura; as outras 9 são construídas sob demanda na 1ª visita ou acesso.
         from app.hub.components.dot_field import DotField
         from app.hub.components.page_transition import PageTransition
         from app.hub.components.sidebar import HubSidebar
-        from app.hub.pages import GeneralPage, LockKeysPage, MusicPage, OverviewPage, TimerPage, VolumePage
-        from app.hub.performance_page import PerformancePage
-        from app.hub.storage_page import StoragePage
-        from app.hub.battery_page import BatteryPage
-        from app.hub.weather_page import WeatherPage
 
-        self.shell = QWidget(self)
-        self.shell.setObjectName("HubShell")
+        self.shell = _HubShell(self)
         self.setCentralWidget(self.shell)
 
         main_layout = QHBoxLayout(self.shell)
@@ -424,50 +507,13 @@ class AimedgetHubWindow(QMainWindow):
         self.sidebar.page_changed.connect(self._on_navigation)
         main_layout.addWidget(self.sidebar)
 
-        # Stack de páginas
+        # Stack de páginas (populado sob demanda; `ov` é a única montada na abertura)
         self.stack = QStackedWidget(self.shell)
         main_layout.addWidget(self.stack, stretch=1)
         self._page_transition = PageTransition(self.stack)
 
         # Fundo vivo do tema Outono, atrás de tudo (oculto nos outros temas)
         self.dot_field = DotField(self.shell, self.sidebar, self.stack)
-
-        # Instanciar as páginas
-        self.page_overview = OverviewPage(theme=self._current_theme, parent=self.stack)
-        self.page_overview.customize_requested.connect(self._on_customize_requested)
-
-        self.page_music = MusicPage(theme=self._current_theme, parent=self.stack)
-        self.page_keys = LockKeysPage(theme=self._current_theme, parent=self.stack)
-        self.page_vol = VolumePage(theme=self._current_theme, parent=self.stack)
-        self.page_timer = TimerPage(theme=self._current_theme, parent=self.stack)
-        self.page_weather = WeatherPage(theme=self._current_theme, parent=self.stack)
-        self.page_performance = PerformancePage(theme=self._current_theme, parent=self.stack)
-        self.page_storage = StoragePage(theme=self._current_theme, parent=self.stack)
-        self.page_battery = BatteryPage(theme=self._current_theme, parent=self.stack)
-        self.page_gen = GeneralPage(
-            on_theme_change=self._change_theme_mode,
-            on_language_change=self._change_language,
-            on_accent_change=self._change_accent,
-            on_autumn_mode=self._change_autumn_mode,
-            on_autumn_backdrop=self._change_autumn_backdrop,
-            on_sage_mode=self._change_sage_mode,
-            on_lavender_mode=self._change_lavender_mode,
-            current_pref=self._theme_preference,
-            current_lang=config_manager.get_language("pt"),
-            theme=self._current_theme,
-            parent=self.stack,
-        )
-
-        self.stack.addWidget(self.page_overview)     # index 0: ov
-        self.stack.addWidget(self.page_music)        # index 1: music
-        self.stack.addWidget(self.page_keys)         # index 2: keys
-        self.stack.addWidget(self.page_vol)          # index 3: vol
-        self.stack.addWidget(self.page_timer)        # index 4: timer
-        self.stack.addWidget(self.page_weather)      # index 5: weather
-        self.stack.addWidget(self.page_performance)  # index 6: performance
-        self.stack.addWidget(self.page_storage)      # index 7: storage
-        self.stack.addWidget(self.page_battery)      # index 8: battery
-        self.stack.addWidget(self.page_gen)          # index 9: gen
 
         self._page_map = {
             "ov": 0,
@@ -481,6 +527,22 @@ class AimedgetHubWindow(QMainWindow):
             "battery": 8,
             "gen": 9,
         }
+        self._pages_by_key: dict[str, QWidget] = {}
+        self._page_factories = {
+            "ov": self._make_overview_page,
+            "music": self._make_music_page,
+            "keys": self._make_keys_page,
+            "vol": self._make_vol_page,
+            "timer": self._make_timer_page,
+            "weather": self._make_weather_page,
+            "performance": self._make_performance_page,
+            "storage": self._make_storage_page,
+            "battery": self._make_battery_page,
+            "gen": self._make_gen_page,
+        }
+
+        # Monta apenas a página inicial visível na abertura
+        self._ensure_page("ov")
 
         # Inicializar contadores na sidebar
         # Aba Widget: exibe dinamicamente o total de skins marcadas como ativas
@@ -500,15 +562,129 @@ class AimedgetHubWindow(QMainWindow):
         bridge = get_service_bridge()
         bridge.active_skins_changed.connect(self._on_active_skins_changed)
 
+    def _make_overview_page(self):
+        from app.hub.overview_page import OverviewPage
+        page = OverviewPage(theme=self._current_theme, parent=self.stack)
+        page.customize_requested.connect(self._on_customize_requested)
+        return page
+
+    def _make_music_page(self):
+        from app.hub.music_page import MusicPage
+        return MusicPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_keys_page(self):
+        from app.hub.keylock_page import LockKeysPage
+        return LockKeysPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_vol_page(self):
+        from app.hub.volume_page import VolumePage
+        return VolumePage(theme=self._current_theme, parent=self.stack)
+
+    def _make_timer_page(self):
+        from app.hub.timer_page import TimerPage
+        return TimerPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_weather_page(self):
+        from app.hub.weather_page import WeatherPage
+        return WeatherPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_performance_page(self):
+        from app.hub.performance_page import PerformancePage
+        return PerformancePage(theme=self._current_theme, parent=self.stack)
+
+    def _make_storage_page(self):
+        from app.hub.storage_page import StoragePage
+        return StoragePage(theme=self._current_theme, parent=self.stack)
+
+    def _make_battery_page(self):
+        from app.hub.battery_page import BatteryPage
+        return BatteryPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_gen_page(self):
+        from app.core.i18n import i18n
+        from app.hub.general_page import GeneralPage
+        return GeneralPage(
+            on_theme_change=self._change_theme_mode,
+            on_language_change=self._change_language,
+            on_accent_change=self._change_accent,
+            on_autumn_mode=self._change_autumn_mode,
+            on_autumn_backdrop=self._change_autumn_backdrop,
+            on_sage_mode=self._change_sage_mode,
+            on_lavender_mode=self._change_lavender_mode,
+            current_pref=self._theme_preference,
+            current_lang=i18n.current_language or config_manager.get_language("pt"),
+            theme=self._current_theme,
+            parent=self.stack,
+        )
+
+    def _ensure_page(self, key: str):
+        """Materializa a página na 1ª visita ou acesso, já com o tema atual aplicado."""
+        page = self._pages_by_key.get(key)
+        if page is not None:
+            return page
+        page = self._page_factories[key]()
+        self._pages_by_key[key] = page
+        self.stack.addWidget(page)
+        if hasattr(self, "_theme_qss"):
+            self._style_page(page)
+        return page
+
+    def _get_page(self, key: str):
+        if not getattr(self, "_ui_built", False):
+            raise AttributeError(f"page '{key}' ainda não montada (defer_ui=True)")
+        return self._ensure_page(key)
+
+    @property
+    def page_overview(self):
+        return self._get_page("ov")
+
+    @property
+    def page_music(self):
+        return self._get_page("music")
+
+    @property
+    def page_keys(self):
+        return self._get_page("keys")
+
+    @property
+    def page_vol(self):
+        return self._get_page("vol")
+
+    @property
+    def page_timer(self):
+        return self._get_page("timer")
+
+    @property
+    def page_weather(self):
+        return self._get_page("weather")
+
+    @property
+    def page_performance(self):
+        return self._get_page("performance")
+
+    @property
+    def page_storage(self):
+        return self._get_page("storage")
+
+    @property
+    def page_battery(self):
+        return self._get_page("battery")
+
+    @property
+    def page_gen(self):
+        return self._get_page("gen")
+
     def _on_active_skins_changed(self, active_skins: list):
         """Atualiza imediatamente o badge numérico da aba Widget quando skins são marcadas/desmarcadas."""
         self.sidebar.set_badge_count("music", len(active_skins))
 
     def _on_navigation(self, page_key: str):
         self._stop_wipe()   # a foto é da página antiga
-        if page_key not in self._page_map:
+        if page_key not in self._page_factories:
             return
-        self.stack.setCurrentIndex(self._page_map[page_key])
+        page = self._ensure_page(page_key)
+        self._style_page(page)   # antes de aparecer (e da foto da transição)
+        self.stack.setCurrentWidget(page)
         self.dot_field.rescan()
 
     def _on_customize_requested(self, widget_id: str):
@@ -537,28 +713,25 @@ class AimedgetHubWindow(QMainWindow):
             return
         self._stop_wipe()
         self.sidebar.retranslate_ui()
-        self.page_overview.retranslate_ui()
-        self.page_music.retranslate_ui()
-        self.page_keys.retranslate_ui()
-        self.page_vol.retranslate_ui()
-        self.page_timer.retranslate_ui()
-        self.page_weather.retranslate_ui()
-        self.page_performance.retranslate_ui()
-        self.page_storage.retranslate_ui()
-        self.page_battery.retranslate_ui()
-        self.page_gen.retranslate_ui()
+        for page in self._pages_by_key.values():
+            page.retranslate_ui()
         if hasattr(self, "tray_icon") and self.tray_icon:
             self.tray_icon.retranslate_ui()
+        else:
+            bridge = get_service_bridge()
+            if hasattr(bridge, "retranslate_tray"):
+                bridge.retranslate_tray()
 
     def _change_theme_mode(self, mode: str):
         self._stop_wipe()
         self._theme_preference = mode
         config_manager.set_hub_theme(mode)
         self._use_theme_accent()
-        page = self.page_gen   # as opções do tema abrem ou fecham por baixo da dissolvência
-        fold = SplitFold(self.shell, page.content_widget, page.theme_options) if page.isVisible() else None
+        page = self._pages_by_key.get("gen")   # as opções do tema abrem ou fecham por baixo da dissolvência
+        fold = SplitFold(self.shell, page.content_widget, page.theme_options) if (page is not None and page.isVisible()) else None
         self._switch_mode_animated(resolve_theme(mode), fold)
-        self.page_gen.accent_entry.set_reset_shown(self._pending_accent is not None)
+        if page is not None:
+            page.accent_entry.set_reset_shown(self._pending_accent is not None)
 
     def _use_theme_accent(self):
         """Outono e Sálvia guardam a própria cor de destaque (a 1ª vez é a do tema); os outros temas dividem a mesma."""
@@ -567,7 +740,9 @@ class AimedgetHubWindow(QMainWindow):
             return
         self._accent_timer.stop()
         self._pending_accent = accent
-        self.page_gen.use_accent(accent)   # o ícone acompanha em _switch_mode_animated
+        page_gen = self._pages_by_key.get("gen")
+        if page_gen is not None:
+            page_gen.use_accent(accent)   # o ícone acompanha em _switch_mode_animated
 
     def _change_autumn_mode(self, mode: str):
         if mode == config_manager.get_autumn_mode():
@@ -608,7 +783,8 @@ class AimedgetHubWindow(QMainWindow):
                 resolved = resolve_theme("system")
                 if resolved != self._current_theme:
                     self._current_theme = self._current_theme_before_mode = resolved
-                    self.tray_icon.update_theme(resolved)
+                    if self.tray_icon is not None:
+                        self.tray_icon.update_theme(resolved)
                     get_service_bridge().on_theme_changed(resolved)
             get_service_bridge().on_windows_mode_changed()
             return
@@ -624,11 +800,14 @@ class AimedgetHubWindow(QMainWindow):
     def _refresh_windows_looks(self):
         """Miniaturas (galerias e Visão geral) e flyouts com o visual "Windows" releem o modo do Windows. Barato quando
         nada mudou: as galerias só recriam os cartões se o objeto do tema mudou."""
-        for page in (getattr(self, "page_keys", None), getattr(self, "page_vol", None)):
+        pages = getattr(self, "_pages_by_key", {})
+        for key in ("keys", "vol"):
+            page = pages.get(key)
             if page is not None:
                 page.theme_picker.refresh()
-        if getattr(self, "page_overview", None) is not None:
-            self.page_overview.refresh_flyout_cards()
+        ov = pages.get("ov")
+        if ov is not None:
+            ov.refresh_flyout_cards()
         get_service_bridge().on_windows_mode_changed()
 
     def _switch_mode_animated(self, resolved: HubTheme, fold: SplitFold | None = None):
@@ -666,7 +845,8 @@ class AimedgetHubWindow(QMainWindow):
             self._flush_accent(refresh_icons=True)
             self._gesture_dragged = False
         elif LIVE_APPLY_WHILE_DRAGGING:
-            if self.page_gen.hue_slider.is_wave_dragging():
+            page_gen = self._pages_by_key.get("gen")
+            if page_gen is not None and page_gen.hue_slider.is_wave_dragging():
                 self._gesture_dragged = True   # ao vivo: a cor segue o dedo, sem a animação de pintura
             if not self._accent_timer.isActive():
                 self._accent_timer.start()   # agrupa os eventos do arrasto (~33 por segundo)
@@ -683,8 +863,11 @@ class AimedgetHubWindow(QMainWindow):
 
     def _wipe_excluded_rects(self) -> list[QRect]:
         """Controles que ficam AO VIVO durante a pintura (respondem na hora ao clique): o seletor e o campo de cor."""
+        page_gen = self._pages_by_key.get("gen")
+        if page_gen is None:
+            return []
         rects = []
-        for w in (self.page_gen.hue_slider, self.page_gen.accent_entry):
+        for w in (page_gen.hue_slider, page_gen.accent_entry):
             if w.isVisible():
                 rects.append(QRect(w.mapTo(self.shell, QPoint(0, 0)), w.size()).adjusted(-6, -6, 6, 6))
         return rects
@@ -692,8 +875,11 @@ class AimedgetHubWindow(QMainWindow):
     def _wipe_carved_rects(self) -> list[QRect]:
         """Os círculos de tema (claro/escuro/preto/sistema) ficam acima do seletor, e a margem do seletor invade o
         pé deles: sem isto só o arco de baixo do anel mudava de cor na hora e o resto esperava a onda."""
+        page_gen = self._pages_by_key.get("gen")
+        if page_gen is None:
+            return []
         rects = []
-        for w in (getattr(self.page_gen, "_theme_group", None), getattr(self.page_gen, "theme_options", None)):
+        for w in (getattr(page_gen, "_theme_group", None), getattr(page_gen, "theme_options", None)):
             if w is not None and w.isVisible():
                 rects.append(QRect(w.mapTo(self.shell, QPoint(0, 0)), w.size()))
         return rects
@@ -713,11 +899,12 @@ class AimedgetHubWindow(QMainWindow):
     def _flush_accent(self, refresh_icons: bool = False):
         self._icons_pending = self._icons_pending or refresh_icons
         animate = self._can_wipe()
-        entry = self.page_gen.accent_entry
+        page_gen = self._pages_by_key.get("gen")
+        entry = page_gen.accent_entry if page_gen is not None else None
         # Reaplicar o estilo do Hub inteiro (~70 ms, mais a foto) trava a thread da interface: no meio da animação do
         # campo de cor congelaria alguns quadros (um clique no seletor liga o "Redefinir" e solta o botão em seguida).
         # Então espera o movimento terminar (o pedido mais recente vence); a pintura começa logo depois.
-        if entry.is_animating():
+        if entry is not None and entry.is_animating():
             entry.when_idle(self._flush_accent)
             return
         refresh_icons, self._icons_pending = self._icons_pending, False
@@ -735,28 +922,34 @@ class AimedgetHubWindow(QMainWindow):
         icon = create_aimedget_clean_icon(64)
         self.setWindowIcon(icon)
         QApplication.instance().setWindowIcon(icon)
-        self.tray_icon.setIcon(create_aimedget_icon(32))
+        if self.tray_icon is not None:
+            self.tray_icon.setIcon(create_aimedget_icon(32))
         self._apply_asymmetric_windows_icons()
 
     def _apply_theme(self, theme: HubTheme, titlebar: bool = True):
-        """`titlebar=False`: a barra nativa fica com quem chamou (a troca de modo a anima junto com a dissolvência)."""
+        """
+        `titlebar=False`: a barra nativa fica com quem chamou (a troca de modo a anima junto com a dissolvência).
+
+        O tema vai na hora só para o sidebar e a página visível. Trocar a folha da JANELA refazia o estilo dos ~800
+        widgets das dez páginas, escondidas inclusive (150 ms de uma troca de ~220 ms); agora a janela tem uma folha
+        fixa e cada página recebe a sua: as outras ao serem abertas ou, depois da dissolvência, uma por vez.
+        """
         self._current_theme = theme
         pal = self.palette()
         pal.setColor(QPalette.ColorRole.Window, QColor(theme.bg))
         self.setPalette(pal)
-        self.setStyleSheet(get_hub_stylesheet(theme))
+        self.shell.set_background(QColor(theme.bg))
+        if self.styleSheet() != HUB_BASE_STYLESHEET:
+            self.setStyleSheet(HUB_BASE_STYLESHEET)
+        self._theme_qss = get_hub_stylesheet(theme)
+        self._theme_gen = getattr(self, "_theme_gen", 0) + 1
+        self.sidebar.setStyleSheet(self._theme_qss)
         self.sidebar.update_theme(theme)
-        self.page_overview.set_theme(theme)
-        self.page_music.set_theme(theme)
-        self.page_keys.set_theme(theme)
-        self.page_vol.set_theme(theme)
-        self.page_timer.set_theme(theme)
-        self.page_weather.set_theme(theme)
-        self.page_performance.set_theme(theme)
-        self.page_storage.set_theme(theme)
-        self.page_battery.set_theme(theme)
-        self.page_gen.set_theme(theme)
+        self._style_page(self.stack.currentWidget())
+        QTimer.singleShot(STYLE_CATCHUP_DELAY_MS, lambda gen=self._theme_gen: self._style_next_page(gen))
         self.dot_field.set_theme(theme)
+        if getattr(self, "_whats_new", None) is not None:
+            self._whats_new.set_theme(theme)
 
         # Atualiza a paleta do menu do Tray em tempo real
         if hasattr(self, "tray_icon") and self.tray_icon:
@@ -772,6 +965,33 @@ class AimedgetHubWindow(QMainWindow):
             text_hex=theme.titlebar,   # texto do título = cor da barra: invisível na janela, mas o nome aparece no preview da taskbar
             is_dark=theme.is_dark,
         )
+
+
+    # --- Tema por página ---
+
+    def _style_page(self, page):
+        """Dá à página a folha e o tema atuais, se ainda não os tem."""
+        if page is None or getattr(page, "_hub_qss", None) is self._theme_qss:
+            return
+        page._hub_qss = self._theme_qss
+        page.setStyleSheet(self._theme_qss)
+        page.set_theme(self._current_theme)
+
+    def pending_theme_pages(self) -> list:
+        """Páginas que ainda esperam o tema atual (testes/diagnóstico)."""
+        pages = (self.stack.widget(i) for i in range(self.stack.count()))
+        return [p for p in pages if getattr(p, "_hub_qss", None) is not self._theme_qss]
+
+    def _style_next_page(self, gen: int):
+        """Uma página escondida por volta do laço, com respiro entre elas: o tema chega a todas sem uma travada só."""
+        if gen != self._theme_gen or self._quitting:
+            return   # outra troca começou: ela agenda a própria
+        pending = self.pending_theme_pages()
+        if not pending:
+            return
+        self._style_page(pending[0])
+        if len(pending) > 1:
+            QTimer.singleShot(STYLE_CATCHUP_STEP_MS, lambda: self._style_next_page(gen))
 
 
 if __name__ == "__main__":

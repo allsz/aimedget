@@ -10,7 +10,7 @@ from app.core.config_manager import config_manager
 from app.core.i18n import i18n, t
 from app.core.preview_card import PreviewCard
 from app.hub.components.city_list import CityList
-from app.hub.components.collapsible_section import CollapsibleSection, skin_and_theme_block
+from app.hub.components.collapsible_section import skin_and_theme_deck
 from app.hub.components.fold import Fold
 from app.hub.components.help_badge import HelpBadge
 from app.hub.components.message_dialog import confirm
@@ -19,13 +19,15 @@ from app.hub.components.responsive_grid import ResponsiveCardGrid
 from app.hub.components.shortcut_picker import ShortcutPicker
 from app.hub.components.scale_card import ScaleCard
 from app.hub.components.tab_pill import ChipGroup
-from app.hub.components.theme_gallery import ThemeGalleryCard
+from app.hub.components.theme_gallery import PresetThemeGalleryCard, ThemeGalleryCard
 from app.core.screen_metrics import SCALE_PCT_MAX, SCALE_PCT_MIN
 from app.hub.pages import BaseHubPage
 from app.hub.service_bridge import get_service_bridge
 from app.hub.theme import HubTheme, THEME_LIGHT
 from app.hub.components.pill_switch import PillSwitch
 from app.widgets.weather import font_skins, init_weather_skin_specs, midnight_themes
+from app.widgets.weather.specs import preview_city, use_city_service, use_midnight_theme
+from app.hub.components.skin_previews import refresh_skin_previews
 from app.widgets.weather.theme import loader as weather_theme_loader
 from app.widgets.weather.theme_specs import (
     make_midnight_theme_spec,
@@ -49,62 +51,6 @@ _MIDNIGHT_THEMES = (
     (midnight_themes.CLASSIC_THEME, "weather_midnight_theme_classic"),
     (midnight_themes.SKY_HOURS_THEME, "weather_midnight_theme_sky_hours"),
 )
-
-
-class _MidnightThemeGalleryCard(QFrame):
-    """Galeria de temas embutidos da skin Meia-noite (mesmo visual do ThemeGalleryCard da Nothing Dot)."""
-
-    def __init__(self, active_id: str, on_select, theme: HubTheme, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setProperty("class", "HubCard")
-        self._theme = theme
-        self._on_select = on_select
-        self._cards: dict[str, PreviewCard] = {}
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 20, 22, 22)
-        root.setSpacing(0)
-
-        header = QVBoxLayout()
-        header.setSpacing(4)
-        self.title = QLabel(t("theme_picker_title"))
-        self.title.setStyleSheet("font-size: 14.5px; font-weight: 600;")
-        self.sub = QLabel(t("theme_picker_sub_midnight"))
-        self.sub.setWordWrap(True)
-        self.sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
-        header.addWidget(self.title)
-        header.addWidget(self.sub)
-        root.addLayout(header)
-        root.addSpacing(18)
-
-        self._grid = ResponsiveCardGrid(min_card_width=190, spacing=16, parent=self)
-        for tid, title_key in _MIDNIGHT_THEMES:
-            spec = make_midnight_theme_spec(tid, t(title_key))
-            pc = PreviewCard(spec=spec, theme=theme, is_selected=(tid == active_id), parent=self._grid)
-            pc.clicked.connect(self._on_select)
-            self._cards[tid] = pc
-            self._grid.add_card(pc)
-        root.addWidget(self._grid)
-
-    def set_selected(self, theme_id: str):
-        for tid, card in self._cards.items():
-            card.set_selected(tid == theme_id)
-
-    def retranslate_ui(self):
-        self.title.setText(t("theme_picker_title"))
-        self.sub.setText(t("theme_picker_sub_midnight"))
-        for tid, title_key in _MIDNIGHT_THEMES:
-            card = self._cards.get(tid)
-            if card is not None:
-                card._spec.title = t(title_key)
-                card._invalidate_cache()
-                card.update()
-
-    def set_theme(self, theme: HubTheme):
-        self._theme = theme
-        self.sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
-        for card in self._cards.values():
-            card.set_theme(theme)
 
 
 class _SourceOptionButton(QPushButton):
@@ -221,6 +167,9 @@ class WeatherPage(BaseHubPage):
         self.bridge = get_service_bridge()
         self.controller = self.bridge.weather_controller
         self.service = self.controller.service
+        use_city_service(self.service)   # miniaturas com a 1ª cidade da lista
+        use_midnight_theme(lambda: self.controller.active_midnight_theme)
+        self._preview_city = preview_city()
         self._bento_cells: list[QFrame] = []
         self._bento_titles: list[tuple[QLabel, str]] = []
         self._result_buttons: list = []
@@ -232,6 +181,9 @@ class WeatherPage(BaseHubPage):
         self._search_timer.timeout.connect(self._run_search)
         self.service.search_results.connect(self._on_search_results)
         self.service.reports_ready.connect(lambda _r: self._refresh_cities())   # nome do automático pode chegar agora
+        # O tema escolhido já atualiza as miniaturas pelo bloco de skins (skin_previews.py); a cidade, daqui
+        self.service.reports_ready.connect(lambda _r: self._sync_preview_city())
+        self.service.cities_changed.connect(self._sync_preview_city)
         self.service.cities_changed.connect(self._on_cities_changed)
         self.bridge.weather_skin_changed.connect(self._sync_skin_selection)
 
@@ -273,26 +225,26 @@ class WeatherPage(BaseHubPage):
             subtitle_key="theme_picker_sub_weather",
             default_title_key="theme_default_nothing",
         )
-        skin_block, self.theme_section = skin_and_theme_block(
-            card,
-            self.theme_picker,
-            self.content_layout.spacing(),
-            font_skins.is_nothing_skin(self.controller.active_skin_name),
-        )
-        self.midnight_theme_picker = _MidnightThemeGalleryCard(
-            self.controller.active_midnight_theme,
-            self.controller.set_midnight_theme,
-            self._theme,
+        self.midnight_theme_picker = PresetThemeGalleryCard(
+            items=tuple(
+                (tid, (lambda k=title_key: t(k)), make_midnight_theme_spec)
+                for tid, title_key in _MIDNIGHT_THEMES
+            ),
+            active_id=self.controller.active_midnight_theme,
+            on_select=self.controller.set_midnight_theme,
+            theme=self._theme,
+            subtitle_key="theme_picker_sub_midnight",
             parent=self,
         )
-        self.midnight_theme_section = CollapsibleSection(
-            self.midnight_theme_picker,
-            gap=self.content_layout.spacing(),
-            opened=(self.controller.active_skin_name == font_skins.MIDNIGHT_SKIN),
+        skin_block, self.theme_section = skin_and_theme_deck(
+            card,
+            {
+                "nothing_dot": self.theme_picker,
+                "midnight": self.midnight_theme_picker,
+            },
+            self.content_layout.spacing(),
+            active_key=self._theme_card_key(self.controller.active_skin_name),
         )
-        self.midnight_theme_section.keep_steady(card)
-        skin_block_lay = skin_block.layout()
-        skin_block_lay.insertWidget(skin_block_lay.count() - 1, self.midnight_theme_section)
         self.controller.midnight_theme_changed.connect(self._sync_midnight_theme)
         self.content_layout.addWidget(skin_block)
 
@@ -600,7 +552,7 @@ class WeatherPage(BaseHubPage):
         lbl = QLabel(t(title_key))
         head.addWidget(lbl)
         if help_key:
-            badge = HelpBadge(t(help_key), self._theme, cell)
+            badge = HelpBadge(t(help_key), self._theme, cell, key=help_key)
             self._help_badges.append((badge, help_key))
             head.addWidget(badge)
         head.addStretch()
@@ -696,21 +648,23 @@ class WeatherPage(BaseHubPage):
             self.sw_desktop.set_checked(enabled, animated=False)
             self.sw_desktop.blockSignals(False)
 
+    def _theme_card_key(self, skin_id: str) -> str | None:
+        if font_skins.is_nothing_skin(skin_id):
+            return "nothing_dot"
+        if skin_id == font_skins.MIDNIGHT_SKIN:
+            return "midnight"
+        return None
+
     def _sync_skin_selection(self, skin_id: str):
         for key, card in self._skin_cards.items():
             card.set_selected(key == skin_id)
         if hasattr(self, "theme_section"):
-            self.theme_section.set_open(font_skins.is_nothing_skin(skin_id))
-        if hasattr(self, "midnight_theme_section"):
-            self.midnight_theme_section.set_open(skin_id == font_skins.MIDNIGHT_SKIN)
+            self.theme_section.set_active(self._theme_card_key(skin_id))
 
     def _sync_midnight_theme(self, theme_id: str):
         if hasattr(self, "midnight_theme_picker"):
             self.midnight_theme_picker.set_selected(theme_id)
-        mid_card = self._skin_cards.get(font_skins.MIDNIGHT_SKIN)
-        if mid_card is not None:
-            mid_card._invalidate_cache()
-            mid_card.update()
+        refresh_skin_previews(self._skin_grid)
 
     def _sync_remember(self, enabled: bool):
         if self.sw_remember.isChecked() != enabled:
@@ -725,6 +679,15 @@ class WeatherPage(BaseHubPage):
 
     # --- Hub ---
 
+    def _sync_preview_city(self):
+        """A 1ª cidade da lista mudou (ou o nome do automático chegou): as miniaturas dissolvem na nova
+        (skin_previews.py; só as que mostram a cidade mudam)."""
+        city = preview_city()
+        if city == self._preview_city:
+            return
+        self._preview_city = city
+        refresh_skin_previews(self._skin_grid)
+
     def _on_cities_changed(self):
         if self.city_list._drag_row is None:   # no meio de um arraste a lista já está na ordem nova
             self._refresh_cities()
@@ -732,6 +695,7 @@ class WeatherPage(BaseHubPage):
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_skin_selection(self.controller.active_skin_name)
+        self._sync_midnight_theme(self.controller.active_midnight_theme)
         self._sync_forecast_mode(animated=False)
         self._sync_units()
         self._sync_model(animated=False)
@@ -776,8 +740,6 @@ class WeatherPage(BaseHubPage):
         super().set_theme(theme)
         for sub in self._subs:
             sub.setStyleSheet(f"color: {theme.mute}; font-size: 12.5px;")
-        for badge, _key in self._help_badges:
-            badge.set_theme(theme)
         for card in self._skin_cards.values():
             card.set_theme(theme)
         self.city_list.set_theme(theme)

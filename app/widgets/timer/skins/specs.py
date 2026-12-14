@@ -41,6 +41,53 @@ def paint_tba_timer(
     p.restore()
 
 
+def _themed_state(loader, **kw) -> TimerState:
+    """Estado da miniatura com o tema em uso (`preview_theme`; None = o visual padrão). Trocar de tema = estado novo:
+    a miniatura redesenha e dissolve (app/hub/components/skin_previews.py)."""
+    from app.core.theme_loader import DEFAULT_ID
+
+    state = TimerState(current_seconds=300.0, mode="timer", **kw)
+    state.preview_theme = loader.load() if loader.active_id() != DEFAULT_ID else None
+    return state
+
+
+def _windows_state() -> TimerState:
+    from app.widgets.timer.theme import loader
+    return _themed_state(loader)
+
+
+def _nothing_state() -> TimerState:
+    from app.widgets.timer.theme import nothing_loader
+    return _themed_state(nothing_loader)
+
+
+def _paint_windows(p, rect, state, theme):
+    art = getattr(state, "preview_theme", None)
+    if art is None:
+        paint_windows_timer(p, rect, state or TimerState(current_seconds=300.0), theme)
+        return
+    from app.widgets.timer.theme_specs import _paint
+    _paint(p, rect, art, theme)   # a mesma miniatura da galeria de temas (margem das figurinhas inclusa)
+
+
+def _natural_windows(state) -> QSizeF:
+    art = getattr(state, "preview_theme", None)
+    if art is None:
+        return QSizeF(164, 164)
+    from app.widgets.timer.theme_specs import _natural
+    return _natural(art)
+
+
+def _paint_nothing(p, rect, state, theme):
+    art = getattr(state, "preview_theme", None)
+    hub = theme or THEME_DARK
+    state = state or TimerState(current_seconds=300.0)
+    if art is None:
+        paint_nothing_dot_timer(p, rect, state, hub)
+    else:
+        paint_nothing_dot_timer(p, rect, state, art.apply_to(hub), art=art)
+
+
 def init_timer_skin_specs() -> list[SkinSpec]:
     """Inicializa e registra as especificações visuais das skins do Timer Widget."""
     existing = get_skins_for_widget("timer")
@@ -71,9 +118,9 @@ def init_timer_skin_specs() -> list[SkinSpec]:
             widget_id="timer",
             title=t("theme_default_timer"),
             subtitle=t("skin_windows_sub"),
-            natural_size=QSizeF(164, 164),
-            paint=_make_paint(paint_windows_timer),
-            mock_state=lambda: TimerState(current_seconds=300.0, mode="timer"),
+            natural_size=_natural_windows,
+            paint=_paint_windows,
+            mock_state=_windows_state,
         ),
         SkinSpec(
             id="nothing_dot",
@@ -81,8 +128,8 @@ def init_timer_skin_specs() -> list[SkinSpec]:
             title="Nothing Dot",
             subtitle=t("skin_nothing_dot_timer_sub"),
             natural_size=QSizeF(164, 164),
-            paint=_make_paint(paint_nothing_dot_timer),
-            mock_state=lambda: TimerState(current_seconds=300.0, mode="timer"),
+            paint=_paint_nothing,
+            mock_state=_nothing_state,
             supports_themes=True,
         ),
         SkinSpec(

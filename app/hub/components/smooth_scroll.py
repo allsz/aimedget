@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QScrollBar
 
@@ -27,10 +27,18 @@ WHEEL_STEP_PX = 100.0   # um clique de roda (120 unidades) = 100 px, como o Chro
 LAMBDA = 9.0            # 1/s: ~0,35 s para cobrir 95% do caminho; mais alto = mais seco, mais baixo = mais deslizante
 SNAP_PX = 0.4           # a menos disso do alvo, assenta e para o relógio
 MAX_DT_S = 0.05         # um quadro travado não vira um salto gigante
+# Nunca menos de 1 px por quadro (nem de MIN_SPEED_PX_S): a barra só tem posições inteiras, e o amortecimento puro
+# passava os últimos ~400 ms de cada clique andando frações de pixel. Na tela isso era 1 px, parado, 1 px, parado,
+# parado... (30, 20, 15 Hz) e a rolagem inteira parecia a 30 fps. Com o piso, a cauda anda 1 px a cada quadro e assenta.
+MIN_STEP_PX = 1.0
+MIN_SPEED_PX_S = 60.0
 
 
 class SmoothScroller(QObject):
     """Dono da rolagem suave de uma barra vertical. A área de rolagem chama `handle_wheel` no `wheelEvent`."""
+
+    scroll_started = Signal()
+    scroll_finished = Signal()
 
     def __init__(self, bar: QScrollBar, parent: QObject | None = None):
         super().__init__(parent or bar)
@@ -79,19 +87,22 @@ class SmoothScroller(QObject):
         if not self._timer.isActive():
             self._last_t = time.perf_counter()
             self._timer.start(refresh_interval_ms(self._bar))
+            self.scroll_started.emit()
 
     def _step(self):
         now = time.perf_counter()
         dt = min(MAX_DT_S, max(0.0, now - self._last_t))
         self._last_t = now
         gap = self._target - self._pos
-        if abs(gap) <= SNAP_PX:
+        step = max(abs(gap) * (1.0 - math.exp(-LAMBDA * dt)), MIN_STEP_PX, MIN_SPEED_PX_S * dt)
+        if abs(gap) <= max(SNAP_PX, step):
             self._pos = self._target
         else:
-            self._pos += gap * (1.0 - math.exp(-LAMBDA * dt))
+            self._pos += math.copysign(step, gap)
         self._write(self._pos)
         if self._pos == self._target:
             self._timer.stop()
+            self.scroll_finished.emit()
 
     def _write(self, pos: float):
         value = int(round(pos))
@@ -107,9 +118,12 @@ class SmoothScroller(QObject):
     def _on_bar_changed(self, value: int):
         if value == self._last_set:
             return
+        was_active = self._timer.isActive()
         self._timer.stop()
         self._pos = self._target = float(value)
         self._last_set = value
+        if was_active:
+            self.scroll_finished.emit()
 
     def _on_range_changed(self, _lo: int, _hi: int):
         self._target = self._clamp(self._target)

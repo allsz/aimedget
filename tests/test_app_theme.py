@@ -20,7 +20,7 @@ def test_light_and_dark_backgrounds_follow_the_app():
     assert _hex(mixer_theme_from_hub(THEME_LIGHT).card_bg) == THEME_LIGHT.panel.lower()
     assert _hex(mixer_theme_from_hub(THEME_DARK).card_bg) == THEME_DARK.bg.lower()
     assert _hex(keylock_theme_from_hub(THEME_LIGHT).card_bg) == THEME_LIGHT.panel.lower()
-    assert _hex(keylock_theme_from_hub(THEME_TRUE_DARK).card_bg) == THEME_TRUE_DARK.bg.lower()
+    assert _hex(keylock_theme_from_hub(THEME_TRUE_DARK).card_bg) == THEME_TRUE_DARK.widget_bg.lower()
 
 
 @pytest.mark.parametrize("base", [THEME_LIGHT, THEME_DARK, THEME_TRUE_DARK])

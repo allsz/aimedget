@@ -21,15 +21,16 @@ from app.core import desktop_layer
 from app.core.anchor_manager import anchor_manager
 from app.core.desktop_pin_guard import DesktopPinGuard
 from app.core.position_glide import glide_widget_to
-from app.core.refresh_rate import refresh_interval_ms
+from app.core.refresh_rate import refresh_hz, refresh_interval_ms
 from app.core.scale_animator import ScaleAnimator
 from app.core import screen_watcher
 from app.core.screen_metrics import get_screen_scale_ratio
 from app.core.show_desktop_watcher import show_desktop_watcher
 from app.core.typography import init_app_font
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
+from app.core.window_occlusion import window_occlusion_watcher
 from app.core.frame_clock import FrameTimer
-from app.ui_components.resize_grip import GripInk, paint_resize_grip
+from app.ui_components.resize_grip import GripInk, ResizeCursorMixin, paint_resize_grip
 from app.core.theme_crossfade import (
     DURATION_MS as THEME_FADE_MS,
     SHRINK as THEME_FADE_SHRINK,
@@ -48,7 +49,16 @@ GRIP = 22.0
 SHADOW = 18.0
 MIN_FRAME_MS = 16
 AMBIENT_FRAME_MS = 33
+# Modo ambiente adaptável (`ambient_interval_ms`): o cartão parado só redesenha quando algo andou o bastante para se
+# ver. Nada anda mais que AMBIENT_STEP_PX (px de tela) entre dois quadros; no mais lento, AMBIENT_MAX_MS.
+AMBIENT_STEP_PX = 0.35
+AMBIENT_MAX_MS = 100
 SCREEN_MARGIN = 24
+
+# Formato livre (skins mínimas): largura e altura do desenho seguem o canto, cada uma por si; a escala é só o texto
+FREE_MIN = (150.0, 110.0)
+FREE_MAX = (720.0, 600.0)
+FREE_SNAP_PX = 8.0   # px de tela: o canto gruda na largura/altura dos vizinhos
 
 # Onda de pontos ao fixar/soltar da área de trabalho
 WAVE_DUR = 0.750
@@ -167,7 +177,24 @@ def restore_card_position(
     place_card_default(card, margin=margin)
 
 
-class FloatingCard(AnimatedSkinMixin, QWidget):
+def ambient_interval_ms(widget: QWidget | None, speed_px_s: float) -> int:
+    """
+    Intervalo do modo ambiente para um movimento de pico `speed_px_s` (px de tela por segundo): o mais longo em que
+    nada anda mais que AMBIENT_STEP_PX entre dois quadros, entre AMBIENT_FRAME_MS e AMBIENT_MAX_MS, num número
+    inteiro de vblanks do monitor (o relógio bate preso a ele, sem alternar 4 e 5 vblanks). `inf` (chuva, neve,
+    raio) = AMBIENT_FRAME_MS. O movimento é função do tempo: menos quadros não mudam onde as coisas estão.
+    """
+    if speed_px_s == math.inf:
+        return AMBIENT_FRAME_MS
+    wanted = AMBIENT_MAX_MS if speed_px_s <= 0.0 else min(AMBIENT_MAX_MS, 1000.0 * AMBIENT_STEP_PX / speed_px_s)
+    if wanted <= AMBIENT_FRAME_MS:
+        return AMBIENT_FRAME_MS
+    period = 1000.0 / refresh_hz(widget)
+    k = max(1, int(wanted / period + 1e-6))   # 100 ms a 60 Hz = 6 vblanks, não 5 por arredondamento
+    return max(AMBIENT_FRAME_MS, int(round(k * period)))
+
+
+class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
     """Base de janela flutuante sem moldura com sombra, escala, arraste e fixação no desktop."""
 
     close_requested = Signal()
@@ -178,6 +205,7 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
     remember_position_changed = Signal(bool)
 
     ANCHOR_KEY: Optional[str] = None   # chave do widget na ancoragem ("weather", "performance"); ver anchor_manager
+    _occluded: bool = False
 
     def __init__(
         self,
@@ -191,6 +219,10 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         init_app_font()
         self._card_w = float(card_w)
         self._card_h = float(card_h)
+        self._base_shape = (float(card_w), float(card_h))   # o cartão das skins de formato fixo
+        self._shape_anim: Optional[ScaleAnimator] = None
+        self._shape_from = self._shape_to = self._base_shape
+        self._resize_room = None
         self._card_radius = float(radius)
         self._desktop_mode = bool(desktop_mode)
 
@@ -217,6 +249,10 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._skin_swap_effect: Optional[str] = None   # troca de SKIN (app/core/skin_switch.py); None = dissolver
         self._skin_swap_old: Optional[tuple] = None    # (tamanho, raio) do cartão antigo
         self._skin_swap_origin = None
+        # Durante a troca de skin a janela guarda lugar para o cartão antigo (px), senão a foto dele é cortada na borda
+        # quando a skin nova é menor; e o que fazer quando o efeito acaba (a Mínima vai ao tamanho dela)
+        self._skin_swap_room: Optional[tuple[float, float]] = None
+        self._skin_swap_after = None
         self._drag_offset: Optional[QPoint] = None
         self._dragged = False
         self._resize_start: Optional[tuple] = None
@@ -231,6 +267,7 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._pin_guard = DesktopPinGuard(self)
         self._sd_suspended = False
         self._sd_subscribed = False
+        self._occluded = False
         self._clock = FrameTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
         self._clock.timeout.connect(self._on_frame)
@@ -273,15 +310,20 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         m = int(round(self.margin()))
         glide_widget_to(self, x - m, y - m)
 
+    def _fit_window(self):
+        """A janela: cartão + sombra; durante a troca de skin, também o lugar do cartão antigo (à direita e abaixo,
+        o canto de cima à esquerda do cartão fica parado)."""
+        s = self._render_scale()
+        m = 2.0 * self.margin()
+        w, h = self._card_w * s, self._card_h * s
+        if self._skin_swap_room is not None:
+            w, h = max(w, self._skin_swap_room[0]), max(h, self._skin_swap_room[1])
+        self.setFixedSize(int(round(w + m)), int(round(h + m)))
+
     def set_scale(self, scale: float):
         origin = self.card_origin() if self.isVisible() else None
         self._scale = max(MIN_SCALE, min(MAX_SCALE, float(scale)))
-        s = self._render_scale()
-        m = 2.0 * self.margin()
-        self.setFixedSize(
-            int(round(self._card_w * s + m)),
-            int(round(self._card_h * s + m)),
-        )
+        self._fit_window()
         self._shadows = {}
         if origin is not None:
             self.move_card_to(origin.x(), origin.y())
@@ -289,15 +331,245 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self.update()
         self.scale_applied.emit(self._scale)
 
+    def match_card_size(self, target_w: Optional[float] = None, target_h: Optional[float] = None,
+                        animate: bool = False):
+        """Contrato polimórfico da ancoragem: iguala largura ou altura pela escala do cartão. No formato livre muda só
+        o lado pedido (o texto não muda de tamanho) e o lado vale enquanto o widget está no grupo."""
+        if target_w is None and target_h is None:
+            return
+        if self.free_shape_active():
+            s = self._render_scale() or 1.0
+            w, h = self.card_shape()
+            if target_w is not None:
+                w = float(target_w) / s
+                self.set_group_side(("w", float(target_w)))
+            if target_h is not None:
+                h = float(target_h) / s
+                self.set_group_side(("h", float(target_h)))
+            if animate:
+                self.animate_shape_to(w, h, save=False)
+            else:
+                self.set_card_shape(w, h)
+            return
+        base = float(self._card_w) if target_w is not None else float(self._card_h)
+        target = float(target_w if target_w is not None else target_h)
+        if base <= 0:
+            return
+        scale = target / base
+        if animate and hasattr(self, "animate_scale_to"):
+            self.animate_scale_to(scale)
+        else:
+            self.set_scale(scale)
+            scale = self._scale
+        sig = getattr(self, "scale_changed", None)
+        if sig is not None:
+            sig.emit(scale)
+
+    # --- Formato livre (skins mínimas do Clima e do Desempenho) ---
+    # Cada widget diz se a skin atual é livre e onde guarda o tamanho dela; o resto (canto, freio na borda, ímã nos
+    # vizinhos, "Igualar tamanho" do grupo, mola de tamanho) é igual para todos, no modelo do Music (base_skin.py).
+
+    GROUP_SECTION: Optional[str] = None   # seção da config onde fica o lado imposto pelo grupo
+
+    def free_shape_active(self) -> bool:
+        return False
+
+    def default_free_shape(self) -> tuple[float, float]:
+        return 280.0, 252.0
+
+    def remembered_free_shape(self) -> Optional[tuple[float, float]]:
+        """O tamanho que a skin livre atual lembra (None = o de sempre)."""
+        return None
+
+    def save_free_shape(self, w: float, h: float):
+        pass
+
+    def fit_free_shape(self, w: float, h: float) -> tuple[float, float]:
+        return (max(FREE_MIN[0], min(FREE_MAX[0], float(w))), max(FREE_MIN[1], min(FREE_MAX[1], float(h))))
+
+    def card_shape(self) -> tuple[float, float]:
+        return self._card_w, self._card_h
+
+    def set_group_side(self, side):
+        if self.GROUP_SECTION:
+            from app.core.config_manager import config_manager
+            config_manager.set_widget_group_side(self.GROUP_SECTION, side)
+
+    def wanted_card_shape(self) -> tuple[float, float]:
+        """O formato da skin atual: o fixo, ou o lembrado da livre (num grupo que igualou o tamanho, o lado do grupo
+        vence enquanto agrupado, sem mudar o lembrado)."""
+        if not self.free_shape_active():
+            return self._base_shape
+        w, h = self.fit_free_shape(*(self.remembered_free_shape() or self.default_free_shape()))
+        if not self.GROUP_SECTION or not self.ANCHOR_KEY:
+            return w, h
+        from app.core.config_manager import config_manager
+        from app.core.skin_lifecycle import resolve_group_side
+        side = resolve_group_side(self.ANCHOR_KEY, lambda: config_manager.get_widget_group_side(self.GROUP_SECTION),
+                                  self.set_group_side)
+        if side is None:
+            return w, h
+        s = self._render_scale() or 1.0
+        return self.fit_free_shape(side[1] / s, h) if side[0] == "w" else self.fit_free_shape(w, side[1] / s)
+
+    def has_custom_shape(self) -> bool:
+        """O tamanho lembrado difere do de sempre (o menu só oferece "Tamanho padrão" nesse caso)."""
+        if not self.free_shape_active():
+            return False
+        w, h = self.fit_free_shape(*(self.remembered_free_shape() or self.default_free_shape()))
+        dw, dh = self.fit_free_shape(*self.default_free_shape())
+        return abs(w - dw) > 0.5 or abs(h - dh) > 0.5
+
+    def reset_card_shape(self):
+        """"Tamanho padrão": esquece o tamanho da skin e volta ao de sempre com a mola."""
+        if not self.free_shape_active():
+            return
+        self.save_free_shape(*self.default_free_shape())
+        self.animate_shape_to(*self.screen_fit_shape(*self.wanted_card_shape()), save=False)
+
+    def screen_fit_shape(self, w: float, h: float) -> tuple[float, float]:
+        """O formato limitado ao maior cartão que cabe no monitor do widget (só para mostrar; o lembrado não muda)."""
+        if not self.isVisible():
+            return w, h
+        size = anchor_manager().max_card_size(self)
+        if size is None:
+            return w, h
+        s = self._render_scale() or 1.0
+        return min(w, max(FREE_MIN[0], size[0] / s)), min(h, max(FREE_MIN[1], size[1] / s))
+
+    def set_card_shape(self, w: float, h: float):
+        """Aplica o formato na hora: janela, sombra e vizinhos ancorados acompanham."""
+        if self.free_shape_active():
+            w, h = self.fit_free_shape(w, h)
+        w, h = float(w), float(h)
+        if abs(w - self._card_w) < 0.01 and abs(h - self._card_h) < 0.01:
+            return
+        origin = self.card_origin() if self.isVisible() else None
+        self._card_w, self._card_h = w, h
+        self._fit_window()
+        self._shadows = {}
+        self._on_shape_changed()
+        if origin is not None:
+            self.move_card_to(origin.x(), origin.y())
+            anchor_manager().member_resized(self)
+        self.update()
+
+    def _on_shape_changed(self):
+        pass
+
+    def is_shape_animating(self) -> bool:
+        return self._shape_anim is not None and self._shape_anim.is_active()
+
+    def animate_shape_to(self, w: float, h: float, save: bool = True):
+        """Leva o formato até (w, h) na mola de tamanho; sem animações do Windows ou oculto, vale na hora."""
+        if self.free_shape_active():
+            w, h = self.fit_free_shape(w, h)
+            if save:
+                self.save_free_shape(w, h)
+        w0, h0 = self.card_shape()
+        if not animations_enabled() or not self.isVisible() or (abs(w - w0) < 1.0 and abs(h - h0) < 1.0):
+            if self._shape_anim is not None:
+                self._shape_anim.stop()
+            self.set_card_shape(w, h)
+            self.finish_interactive_resize()
+            return
+        if self._shape_anim is None:
+            def apply(t: float):
+                (a, b), (c, d) = self._shape_from, self._shape_to
+                self.set_card_shape(a + (c - a) * t, b + (d - b) * t)
+            self._shape_anim = ScaleAnimator(self, apply, tolerance=0.0008)
+        self._shape_anim.stop()
+        self._shape_from, self._shape_to = (w0, h0), (w, h)
+        self._shape_anim.start(0.0, 1.0)
+        s = self._render_scale()
+        self.finish_interactive_resize(target_size=(w * s, h * s))
+
+    def apply_skin_shape(self):
+        """
+        A skin mudou: o cartão vai ao formato dela. Na tela com animações ligadas ("Live settle", como no Music):
+        troca primeiro a skin no tamanho da antiga (o efeito não estica/corta a foto nem faz vizinhos na stack
+        pularem de uma vez) e, quando o efeito acaba, anima o formato passo a passo até o tamanho da skin nova.
+        """
+        if self._shape_anim is not None:
+            self._shape_anim.stop()
+        w, h = self.wanted_card_shape()
+        if self.free_shape_active():
+            w, h = self.screen_fit_shape(w, h)
+        if self._skin_switch_running() and self._skin_swap_old is not None:
+            (ow, oh), _radius = self._skin_swap_old
+            s = self._render_scale() or 1.0
+            start_w, start_h = ow / s, oh / s
+            if abs(start_w - w) >= 1.0 or abs(start_h - h) >= 1.0:
+                self.set_card_shape(start_w, start_h)
+                self._skin_swap_after = self._settle_skin_shape
+                return
+        self.set_card_shape(w, h)
+        if self.isVisible():
+            self.finish_interactive_resize()
+
+    def _skin_switch_running(self) -> bool:
+        return (self.isVisible() and self._skin_swap_effect is not None and self._skin_swap_prev is not None
+                and self._skin_swap_progress(self.now()) is not None)
+
+    def _settle_skin_shape(self):
+        """Fim do "Live settle": a skin nova vai passo a passo do tamanho da antiga até o formato dela."""
+        w, h = self.wanted_card_shape()
+        if self.free_shape_active():
+            w, h = self.screen_fit_shape(w, h)
+        self.animate_shape_to(w, h, save=False)
+
+    # Alias retrocompatível para eventuais chamadas/testes antigos
+    _settle_free_shape = _settle_skin_shape
+
+    def _end_skin_swap(self):
+        """O efeito da troca acabou (ou o cartão sumiu): a janela solta o lugar do antigo e o depois roda."""
+        room, after = self._skin_swap_room, self._skin_swap_after
+        self._skin_swap_room = self._skin_swap_after = None
+        if room is not None:
+            self._fit_window()
+            self._shadows = {}
+        if after is not None:
+            after()
+
+    def _neighbor_card_sizes(self) -> list[tuple[float, float]]:
+        from app.core.anchor_manager import KNOWN_KEYS, card_rect
+        mgr = anchor_manager()
+        out = []
+        for k in KNOWN_KEYS:
+            w = mgr.window(k)
+            if w is None or w is self or not w.isVisible():
+                continue
+            r = card_rect(w)
+            out.append((float(r.r - r.l), float(r.b - r.t)))
+        return out
+
+    def _snapped_shape(self, w_px: float, h_px: float) -> tuple[float, float]:
+        """O canto gruda (a FREE_SNAP_PX px) na largura e na altura dos outros widgets."""
+        snapped_w = snapped_h = False
+        for ow, oh in self._neighbor_card_sizes():
+            if not snapped_w and abs(w_px - ow) <= FREE_SNAP_PX:
+                w_px, snapped_w = ow, True
+            if not snapped_h and abs(h_px - oh) <= FREE_SNAP_PX:
+                h_px, snapped_h = oh, True
+        return w_px, h_px
+
+    def _braked_size(self, w_px: float, h_px: float) -> tuple[float, float]:
+        """"Freio antes da borda" (mockups/widget-edge-stop-resize.html): o canto anda cada vez menos perto da borda
+        do monitor e para à folga dela."""
+        room = self._resize_room
+        if room is None:
+            return w_px, h_px
+        from app.core import edge_fit
+        from app.core.anchor_manager import visual_overhang
+        area, _ = room
+        ov = visual_overhang(self)
+        o = self.card_origin()
+        return (edge_fit.brake(w_px, area.r - ov[2] - o.x()), edge_fit.brake(h_px, area.b - ov[3] - o.y()))
+
     def _set_dpi_factor(self, factor: float):
         origin = self.card_origin() if self.isVisible() else None
         self._dpi_factor = max(0.25, min(4.0, float(factor)))
-        s = self._render_scale()
-        m = 2.0 * self.margin()
-        self.setFixedSize(
-            int(round(self._card_w * s + m)),
-            int(round(self._card_h * s + m)),
-        )
+        self._fit_window()
         self._shadows = {}
         if origin is not None:
             self.move_card_to(origin.x(), origin.y())
@@ -346,11 +618,15 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
     def animate_scale_to(self, target: float):
         """Leva o tamanho até `target` com mola; sem animações do Windows ou com o cartão oculto, vale na hora."""
         target = max(MIN_SCALE, min(MAX_SCALE, float(target)))
+        s = target * self._dpi_factor
+        target_card = (self._card_w * s, self._card_h * s)
         if not animations_enabled() or not self.isVisible() or abs(self._scale - target) < 0.004:
             self._scale_animator.stop()
             self.set_scale(target)
+            self.finish_interactive_resize(target_size=target_card)
             return
         self._scale_animator.start(self._scale, target)
+        self.finish_interactive_resize(target_size=target_card)
 
     def is_scale_animating(self) -> bool:
         return self._scale_animator.is_active() or self._dpi_animator.is_active()
@@ -380,8 +656,35 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
     def now(self) -> float:
         return time.perf_counter()
 
+    def is_occluded(self) -> bool:
+        return self._occluded
+
+    def set_occluded(self, occluded: bool):
+        """Pausa o relógio e as repinturas enquanto o cartão está 100% coberto por outras janelas opacas."""
+        occluded = bool(occluded)
+        if occluded == self._occluded:
+            return
+        self._occluded = occluded
+        if occluded:
+            self._clock.stop()
+            # A troca de camada pendente na onda não pode esperar o relógio (que acabou de parar): um widget fixado
+            # fica atrás das janelas abertas e nunca voltava para cima. Ninguém vê a onda agora; aplica já.
+            if self._wave_target is not None:
+                self._apply_desktop_mode(self._wave_target)
+            self._wave_t0 = None
+            self._wave_target = None
+        elif self.isVisible():
+            self.kick()
+
+    def update(self, *args):
+        if self._occluded:
+            return
+        super().update(*args)
+
     def kick(self):
         """Algo mudou: redesenha e garante o relógio rodando enquanto houver movimento."""
+        if self._occluded:
+            return
         self.update()
         if self.isVisible() and self._needs_frames():
             self._set_frame_interval()
@@ -453,6 +756,8 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         rect = self.card_rect()
         self._skin_swap_effect = skin_switch.current_effect()
         self._skin_swap_old = ((rect.width(), rect.height()), self.anchor_card_radius())
+        self._skin_swap_room = (rect.width(), rect.height())
+        self._skin_swap_after = None
         self._skin_swap_origin = None
         if self._skin_swap_effect == "iris":
             old = skin_switch.Layer(lambda p: None, (rect.width(), rect.height()), QRectF(0, 0, rect.width(), rect.height()))
@@ -490,16 +795,26 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
             or self._card_is_busy(now)
         )
 
+    def _ambient_interval_ms(self) -> int:
+        """Intervalo do modo ambiente (nada em transição). Cartões com movimento lento conhecido sobrescrevem."""
+        return AMBIENT_FRAME_MS
+
     def _set_frame_interval(self):
         busy = self._busy(self.now())
-        interval = max(MIN_FRAME_MS, refresh_interval_ms(self)) if busy else AMBIENT_FRAME_MS
+        interval = max(MIN_FRAME_MS, refresh_interval_ms(self)) if busy else self._ambient_interval_ms()
         if not self._clock.isActive():
             self._clock.start(interval)
         elif self._clock.interval() != interval:
             self._clock.setInterval(interval)
 
     def _on_frame(self):
+        if self._occluded:
+            self._clock.stop()
+            return
         self._step_wave(self.now())
+        if ((self._skin_swap_room is not None or self._skin_swap_after is not None)
+                and self._skin_swap_progress(self.now()) is None):
+            self._end_skin_swap()
         if not self.isVisible() or not self._needs_frames():
             self._clock.stop()
         else:
@@ -510,17 +825,25 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         pass
 
     def showEvent(self, event):
+        self._occluded = False
         self._on_before_show()
         super().showEvent(event)
         desktop_layer.apply_layer(int(self.winId()), self._desktop_mode)
         self._sync_pin_guard()
         self._sync_show_desktop()
         anchor_manager().register(self)
+        window_occlusion_watcher().register(self)
         self.kick()
 
     def hideEvent(self, event):
+        window_occlusion_watcher().unregister(self)
+        self._occluded = False
         self._clock.stop()
+        self._skin_swap_prev = None
+        self._end_skin_swap()   # oculto não anima: a troca acaba aqui (a Mínima assenta no tamanho dela)
         self._scale_animator.finish()   # oculto não anima: assenta no tamanho final
+        if self._shape_anim is not None:
+            self._shape_anim.finish()
         if self._wave_target is not None:
             target, self._wave_target = self._wave_target, None
             self._apply_desktop_mode(target)
@@ -592,7 +915,8 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         if enabled == target:
             return
         anchor_manager().member_layer_changed(self, enabled)   # num grupo ancorado, todos mudam de camada juntos
-        if self.isVisible() and animations_enabled():
+        # Coberto: o relógio está parado e a onda nunca chegaria ao ponto da troca (o widget ficava preso na camada)
+        if self.isVisible() and animations_enabled() and not self._occluded:
             if self._wave_t0 is None:
                 self._wave_t0 = self.now()
             self._wave_target = enabled
@@ -636,7 +960,27 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._sync_pin_guard()
         self._sync_show_desktop()
 
+    def is_resizing_now(self) -> bool:
+        return self._resize_start is not None
+
+    def is_in_resize_grip(self, pos: QPointF) -> bool:
+        return self._on_grip(self._to_card(pos))
+
+    def _on_hover_point(self, pos: QPointF) -> None:
+        card_pos = self._to_card(pos)
+        grip = self._on_grip(card_pos)
+        pointer = self._on_card_hover(card_pos, grip)
+        if grip != self._grip_hovered:
+            self._grip_hovered = grip
+            self.update()
+        if grip:
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        else:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if pointer else Qt.CursorShape.ArrowCursor)
+
     def nativeEvent(self, event_type, message):
+        if self._handle_wm_setcursor(message):
+            return True, 1
         screen_watcher.native_event(self, message)   # troca de monitor (e o diagnóstico, se ligado)
         if desktop_layer.IS_WINDOWS:
             try:
@@ -789,12 +1133,17 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         pass
 
     def mousePressEvent(self, event):
+        window_occlusion_watcher().mark_visible(self)
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
         card_pos = self._to_card(event.position())
         if self._on_grip(card_pos):
             self._scale_animator.stop()
-            self._resize_start = (event.globalPosition(), self._scale)
+            if self._shape_anim is not None:
+                self._shape_anim.stop()
+            self._resize_start = (event.globalPosition(), self._scale, self.card_shape())
+            # O monitor (e a folga) vale para o arraste inteiro: é o que tem mais do widget agora
+            self._resize_room = anchor_manager().fit_room(self) if self.free_shape_active() else None
             return
         if self._on_card_press(card_pos):
             return
@@ -803,8 +1152,14 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
 
     def mouseMoveEvent(self, event):
         if self._resize_start is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            start, start_scale = self._resize_start
+            start, start_scale, start_shape = self._resize_start
             delta = event.globalPosition() - start
+            if self.free_shape_active():
+                s = self._render_scale() or 1.0
+                w0, h0 = start_shape
+                w_px, h_px = self._braked_size(*self._snapped_shape(w0 * s + delta.x(), h0 * s + delta.y()))
+                self.set_card_shape(w_px / s, h_px / s)
+                return
             grow = (delta.x() / self._card_w + delta.y() / self._card_h) / 2.0
             self.set_scale(start_scale + grow)
             return
@@ -815,20 +1170,18 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         card_pos = self._to_card(event.position())
         if event.buttons() & Qt.MouseButton.LeftButton and self._on_card_move(card_pos):
             return
-        grip = self._on_grip(card_pos)
-        pointer = self._on_card_hover(card_pos, grip)
-        if grip != self._grip_hovered:
-            self._grip_hovered = grip
-            self.update()
-        if grip:
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        else:
-            self.setCursor(Qt.CursorShape.PointingHandCursor if pointer else Qt.CursorShape.ArrowCursor)
+        self._on_hover_point(event.position())
 
     def mouseReleaseEvent(self, event):
         if self._resize_start is not None:
             self._resize_start = None
-            self.scale_changed.emit(self._scale)
+            self._resize_room = None
+            if self.free_shape_active():
+                self.save_free_shape(*self.card_shape())   # grava o que se vê: o freio já parou antes da borda
+                self.set_group_side(None)                  # o canto é escolha do usuário: o lado do grupo sai
+            else:
+                self.scale_changed.emit(self._scale)
+            self.finish_interactive_resize()
             self.update()
             return
         if self._on_card_release(self._to_card(event.position())):
@@ -843,8 +1196,14 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         """Num grupo, este cartão foi movido junto com outro: grava a posição como se tivesse sido arrastado."""
         self._on_drag_finished(self.card_origin())
 
+    def _on_hover_changed(self, hovered: bool):
+        """O ponteiro entrou (True) ou saiu (False) do cartão."""
+
     def enterEvent(self, event):
+        window_occlusion_watcher().mark_visible(self)
         self._hovered = True
+        self._sync_enter_hover(event)
+        self._on_hover_changed(True)
         self.update()
         super().enterEvent(event)
 
@@ -852,6 +1211,7 @@ class FloatingCard(AnimatedSkinMixin, QWidget):
         self._hovered = False
         self._grip_hovered = False
         self._on_card_leave()
+        self._on_hover_changed(False)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
         super().leaveEvent(event)

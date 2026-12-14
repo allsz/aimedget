@@ -30,6 +30,7 @@ from app.hub.theme import (
     parse_color,
 )
 from app.hub.base_page import BaseHubPage
+from app.hub.components.chips import chip_row
 from app.hub.ui_tokens import CARD_MARGINS, ROWS_GAP
 
 
@@ -306,11 +307,18 @@ class GeneralPage(BaseHubPage):
         info_up.addWidget(self.d_update)
         row_up.addLayout(info_up, stretch=1)
 
+        # "Novidades": reabre o modal da versão instalada
+        self.btn_whats_new = QPushButton(t("wn_open_btn"))
+        self.btn_whats_new.setProperty("class", "Chip")
+        self.btn_whats_new.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_whats_new.clicked.connect(self._open_whats_new)
+
         self.btn_check_update = QPushButton(t("gen_updates_btn_check"))
         self.btn_check_update.setProperty("class", "Chip")
         self.btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_check_update.clicked.connect(self._check_for_updates)
-        row_up.addWidget(self.btn_check_update)
+        up_chips = chip_row(self.btn_whats_new, self.btn_check_update)
+        row_up.addLayout(up_chips)
 
         self.btn_apply_update = QPushButton(t("gen_updates_btn_download"))
         self.btn_apply_update.setProperty("class", "Chip")
@@ -318,7 +326,7 @@ class GeneralPage(BaseHubPage):
         self.btn_apply_update.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_update.setVisible(False)
         self.btn_apply_update.clicked.connect(self._apply_update)
-        row_up.addWidget(self.btn_apply_update)
+        up_chips.addWidget(self.btn_apply_update)
 
         up_layout.addLayout(row_up)
 
@@ -624,6 +632,11 @@ class GeneralPage(BaseHubPage):
         if self._on_language_change:
             self._on_language_change(lang_code)
 
+    def _open_whats_new(self):
+        win = self.window()
+        if hasattr(win, "open_whats_new"):
+            win.open_whats_new()
+
     def retranslate_ui(self):
         self.set_header(t("gen_title"), "")
         if hasattr(self, "t1"):
@@ -661,6 +674,8 @@ class GeneralPage(BaseHubPage):
             self.t_update.setText(t("gen_updates_title"))
         if hasattr(self, "d_update"):
             self.d_update.setText(t("gen_updates_installed").format(version=__version__))
+        if hasattr(self, "btn_whats_new"):
+            self.btn_whats_new.setText(t("wn_open_btn"))
         if hasattr(self, "btn_check_update") and self.btn_check_update.isEnabled():
             self.btn_check_update.setText(t("gen_updates_btn_check"))
         if hasattr(self, "btn_apply_update"):

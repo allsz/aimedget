@@ -200,6 +200,7 @@ class WindowsTimerSkin(BaseTimerSkin):
             time_morph=self.time_morph,
             digit_fx=digit_fx,
             label_fx=label_fx,
+            arm_fx=self.arm_change_fx(),
         )
         m = float(self.art_margin)
         paint_windows_timer(p, QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m), state, self.theme,
@@ -366,8 +367,13 @@ class WindowsTimerSkin(BaseTimerSkin):
             return
 
         # 3. Teste de hover e atualização de cursor
+        self._on_hover_point(pos, event.globalPosition().toPoint())
+
+    def _on_hover_point(self, pos: QPointF, global_pos: QPoint | None = None):
         hit = self._hit_test(pos)
         self._close_hovered = (hit == "close")
+        prev_resize = self._resize_hovered
+        self._resize_hovered = (hit == "resize_grip")
 
         prev_seg = self.hovered_time_segment
         if hit.startswith("time_"):
@@ -375,27 +381,36 @@ class WindowsTimerSkin(BaseTimerSkin):
         else:
             self.hovered_time_segment = None
 
-        if prev_seg != self.hovered_time_segment:
-            self.update()
+        if hit == "play_disabled":
+            wanted = Qt.CursorShape.ForbiddenCursor
+        elif hit in ("close", "play_pause", "reset"):
+            wanted = Qt.CursorShape.PointingHandCursor
+        elif hit.startswith("time_"):
+            wanted = Qt.CursorShape.SizeVerCursor
+        elif hit == "resize_grip":
+            wanted = Qt.CursorShape.SizeFDiagCursor
+        else:
+            wanted = Qt.CursorShape.ArrowCursor
 
+        if self.cursor().shape() != wanted:
+            self.setCursor(wanted)
+
+        changed = (prev_seg != self.hovered_time_segment) or (prev_resize != self._resize_hovered)
         if hit != self.hovered_btn:
             if self.hovered_btn == "play_disabled":
                 QToolTip.hideText()
             self.hovered_btn = hit
-            if hit == "play_disabled":
-                self.setCursor(Qt.CursorShape.ForbiddenCursor)
-                QToolTip.showText(event.globalPosition().toPoint(), t("timer_min_start_hint"), self)
-            elif hit in ("close", "play_pause", "reset"):
-                self.setCursor(Qt.CursorShape.PointingHandCursor)
-            elif hit.startswith("time_"):
-                self.setCursor(Qt.CursorShape.SizeVerCursor)
-            elif hit == "resize_grip":
-                self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-            else:
-                self.setCursor(Qt.CursorShape.ArrowCursor)
+            if hit == "play_disabled" and global_pos is not None:
+                QToolTip.showText(global_pos, t("timer_min_start_hint"), self)
+            changed = True
+
+        if changed:
             self.update()
 
     def leaveEvent(self, event):
+        if self.hovered_btn == "play_disabled":
+            QToolTip.hideText()
+        self.hovered_btn = None
         self.hovered_time_segment = None
         self._reset_typing()
         super().leaveEvent(event)
@@ -508,7 +523,6 @@ class WindowsTimerSkin(BaseTimerSkin):
 
             if was_resizing:
                 self._is_resizing = False
-                config_manager.save_timer_size(self.square_side(), self.square_side())
                 self.size_committed.emit(self.square_side())
 
             if self.pressed_btn == "close" and hit == "close":

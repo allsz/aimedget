@@ -496,6 +496,11 @@ class KdeConnectService(QObject):
             if sess.percent is None and old.percent is not None:
                 sess.percent = old.percent
                 sess.charging = old.charging
+            # O Android abre uma conexão nova a cada anúncio UDP (10 s). Um pedido de pareamento em curso precisa
+            # passar para a sessão nova; senão o "sim" do celular chega numa sessão "none", vira um pedido entrante e
+            # a primeira bateria (enviada uma vez só, logo após parear) é descartada.
+            if sess.pairing_state == "none" and old.pairing_state != "none":
+                sess.pairing_state = old.pairing_state
             self._close_session(old, notify=False)
         sess.last_rx_at = time.monotonic()
         self._sessions[sess.device_id] = sess

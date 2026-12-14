@@ -26,9 +26,6 @@ def _pads(theme: MixerTheme, card: QRectF) -> tuple[float, float, float, float]:
     return tuple(max(MIN_PAD, math.ceil(v)) for v in ov)
 
 
-def _card_size() -> QRectF:
-    from app.widgets.volume_mixer.specs import _get_headless_volume_mixer
-    return _get_headless_volume_mixer()._card_rect()
 
 
 def _paint(p, rect: QRectF, theme: MixerTheme, _hub_theme=None):
@@ -70,7 +67,14 @@ def _paint(p, rect: QRectF, theme: MixerTheme, _hub_theme=None):
 
 
 def _natural(theme: MixerTheme) -> QSizeF:
-    card = _card_size()
+    """Tamanho da miniatura: o card NESTE tema (a "Mínima" tem outra altura), com a folga da arte."""
+    from app.widgets.volume_mixer.specs import _get_headless_volume_mixer
+    flyout = _get_headless_volume_mixer()
+    flyout._apply_theme(theme)
+    try:
+        card = flyout._card_rect()
+    finally:
+        flyout._apply_theme(default_theme())
     pl, pt, pr, pb = _pads(theme, card)
     return QSizeF(card.width() + pl + pr, card.height() + pt + pb)
 

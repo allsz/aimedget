@@ -90,7 +90,9 @@ class DefaultShapeKeepsTheOldLayout(FreeShapeBase):
         lay = fl.cover_layout(960, 540, "ripple")
         self.assertEqual((lay["title"].y, lay["artist"].y, lay["title"].w), (359.0, 399.0, 690.0))
         lay = fl.cover_layout(960, 540, "fullcover")
-        self.assertEqual((lay["title"].y, lay["artist"].y), (248.0, 293.0))
+        # texto logo acima da barra (y 448), como no Ecos; a largura continua a de sempre
+        self.assertEqual((lay["title"].y, lay["artist"].y, lay["bar"].y, lay["title"].w), (320.0, 365.0, 448.0, 690.0))
+        self.assertLess(lay["bar"].y - lay["title"].y, 140.0)
         lay = fl.vinyl_layout(960, 540)
         self.assertEqual((lay["title"].y, lay["artist"].y, lay["bar"].y), (213.0, 265.0, 326.0))
         self.assertAlmostEqual(lay["title"].w, 405.0, places=3)

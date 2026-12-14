@@ -1,6 +1,4 @@
-import ctypes
 import time
-from ctypes import wintypes
 from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, Signal
 from PySide6.QtGui import QImage, QPixmap, QAction, QIcon, QPainter, QPen, QColor, QBrush, QCursor
 from PySide6.QtWidgets import QWidget, QMenu
@@ -8,6 +6,7 @@ from app.core.typography import init_app_font
 from app.core.anchor_manager import anchor_bar_items, anchor_manager
 from app.core.config_manager import config_manager
 from app.core.widget_animator import AnimatedSkinMixin, animations_enabled
+from app.core.window_occlusion import window_occlusion_watcher
 from app.core import desktop_layer
 from app.core.desktop_pin import DesktopPinMixin
 from app.core.scale_animator import ScaleAnimator
@@ -24,60 +23,20 @@ from app.core.colorimetry import (
 )
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
+from app.ui_components.resize_grip import (
+    GripInk,
+    ResizeCursorMixin,
+    _HTCLIENT,
+    _WM_SETCURSOR,
+    _apply_win32_cursor,
+    _win32_cursor_handle,
+)
 from app.widgets.music.skins.idle_cache import IdleCache
 from app.widgets.music.skins.orb_magnet import OrbMagnet
 from app.widgets.music.skins.free_layout import SNAP_PX, LayoutMotion, clamp_shape
 
-_WM_SETCURSOR, _HTCLIENT = 0x0020, 1
-_IDC_ARROW, _IDC_SIZENWSE, _IDC_HAND = 32512, 32642, 32649
-_STANDARD_WIN32_CURSORS = {
-    Qt.CursorShape.ArrowCursor: _IDC_ARROW,
-    Qt.CursorShape.SizeFDiagCursor: _IDC_SIZENWSE,
-    Qt.CursorShape.PointingHandCursor: _IDC_HAND,
-}
-_QT_CURSOR_HANDLES: dict[Qt.CursorShape, int] = {}
 
-
-def _win32_cursor_handle(shape: Qt.CursorShape) -> int | None:
-    """Retorna o HCURSOR do Windows para o formato pedido (padrão do SO ou mão aberta/fechada do Qt)."""
-    user32 = ctypes.windll.user32
-    idc = _STANDARD_WIN32_CURSORS.get(shape)
-    if idc is not None:
-        user32.LoadCursorW.restype = wintypes.HANDLE
-        return user32.LoadCursorW(None, ctypes.c_void_p(idc))
-    if shape in (Qt.CursorShape.OpenHandCursor, Qt.CursorShape.ClosedHandCursor):
-        cached = _QT_CURSOR_HANDLES.get(shape)
-        if cached:
-            return cached
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is None:
-            return None
-        user32.GetCursor.restype = wintypes.HANDLE
-        user32.CopyIcon.argtypes = [wintypes.HANDLE]
-        user32.CopyIcon.restype = wintypes.HANDLE
-        app.setOverrideCursor(shape)
-        try:
-            raw = user32.GetCursor()
-            copied = user32.CopyIcon(raw) if raw else None
-        finally:
-            app.restoreOverrideCursor()
-        if copied:
-            _QT_CURSOR_HANDLES[shape] = copied
-            return copied
-    return None
-
-
-def _apply_win32_cursor(shape: Qt.CursorShape) -> bool:
-    handle = _win32_cursor_handle(shape)
-    if not handle:
-        return False
-    ctypes.windll.user32.SetCursor(handle)
-    return True
-from app.ui_components.resize_grip import GripInk
-
-
-class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
+class BaseMusicSkin(ResizeCursorMixin, DesktopPinMixin, AnimatedSkinMixin, QWidget):
     """
     Classe base para qualquer Skin do Music Widget.
     Fornece:
@@ -123,14 +82,140 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
     _idle_dirty: bool = True         # algo além dos orbes mudou desde o último quadro
     _idle_only: str | None = None    # "front" enquanto se fotografa a frente do cartão ocioso
     _grip_held: bool = False
+    _occluded: bool = False
+    _occluded_at: float = 0.0
+
+    def is_occluded(self) -> bool:
+        return self._occluded
+
+    def set_occluded(self, occluded: bool):
+        """Pausa o loop de animação enquanto a skin está 100% coberta por outras janelas opacas."""
+        occluded = bool(occluded)
+        if occluded == self._occluded:
+            return
+        self._occluded = occluded
+        timer = getattr(self, "timer", None)
+        now = time.perf_counter()
+        if occluded:
+            self._occluded_at = now
+            if timer is not None:
+                timer.stop()
+            return
+        if self.is_playing and self.duration > 0 and self._occluded_at > 0.0:
+            self.current_time = min(self.duration, self.current_time + max(0.0, now - self._occluded_at))
+        if hasattr(self, "last_tick"):
+            self.last_tick = now
+        if hasattr(self, "_last_idle_drift_at"):
+            self._last_idle_drift_at = now
+        if timer is not None and self.isVisible() and not self._carry_live:
+            self._dozing = False
+            self._idle_paced = False
+            self._frame_req_at = now
+            self._non_orb_req_at = now
+            timer.setInterval(refresh_interval_ms(self))
+            timer.start()
+        if self.isVisible():
+            self.update()
 
     def update(self, *args):
         """Todo pedido de quadro descarta as fotos do fundo ocioso, menos o dos orbes (`_update_orbs`)."""
         self._idle_dirty = True
+        if self._occluded:
+            return
+        self._frame_requested()
         super().update(*args)
 
-    def _update_orbs(self):
+    def _update_orbs(self, wake: bool = True):
+        if self._occluded:
+            return
+        if wake:
+            self._frame_requested()
+        else:
+            self._frame_req_at = time.perf_counter()
+            if self._dozing:
+                self._wake_clock()
         super().update()
+
+    # --- Cochilo do relógio: parado (pausado, nada animando), a skin não acorda 60x/s à toa ---
+    # Depois de DOZE_AFTER_S sem pedir quadro, o relógio passa a bater a cada DOZE_MS (ou IDLE_DRIFT_MS = 20 FPS
+    # quando só os orbes ociosos orbitam sem hover/ímã): o que mudar sozinho aparece logo e qualquer pedido de quadro
+    # (`update`, hover, ímã, faixa, tamanho) volta na hora à taxa do monitor. Tocando, nunca cochila (o tempo da
+    # faixa anda por `dt`). Sem `event()` em Python aqui: ele roda para todo evento e a coleta de lixo dentro dele
+    # derrubava o processo nos testes.
+
+    DOZE_AFTER_S: float = 0.5
+    DOZE_MS: int = 200
+    IDLE_DRIFT_MS: int = 50   # 20 FPS: casa com IDLE_DRIFT_INTERVAL sem acordar o relógio a 60/144 Hz à toa
+    _dozing: bool = False
+    _idle_paced: bool = False
+    _frame_req_at: float = 0.0
+    _non_orb_req_at: float = 0.0
+    _doze_hooked: bool = False
+
+    def is_dozing(self) -> bool:
+        return self._dozing
+
+    def is_idle_paced(self) -> bool:
+        return self._idle_paced
+
+    def _has_active_physics(self) -> bool:
+        """Hook para subclasses com física própria (ex.: agulha ou scrubbing do Vinil) manterem a taxa do monitor."""
+        return False
+
+    def _can_idle_pace(self) -> bool:
+        """True quando só a deriva lenta de 20 FPS dos orbes ociosos precisa rodar (sem hover, ímã ou transição)."""
+        motion = getattr(self, "_motion", None)
+        return (
+            self._uses_idle_backdrop()
+            and animations_enabled()
+            and not self.is_playing
+            and not self._is_resizing
+            and not getattr(self, "is_dragging_bar", False)
+            and not self._hovered
+            and self._orb_magnet.state() is None
+            and not getattr(self, "_idle_trans_active", False)
+            and not self._layout_tick()
+            and palettes_are_close(self.current_palette, self.target_palette)
+            and not (motion is not None and motion.busy)
+            and not self._has_active_physics()
+        )
+
+    def _frame_requested(self):
+        now = time.perf_counter()
+        self._frame_req_at = now
+        self._non_orb_req_at = now
+        if self._dozing or self._idle_paced:
+            self._wake_clock()
+
+    def _wake_clock(self):
+        self._dozing = False
+        self._idle_paced = False
+        timer = getattr(self, "timer", None)
+        if timer is not None and timer.isActive():
+            if hasattr(self, "last_tick"):
+                self.last_tick = time.perf_counter()   # o cochilo não vira um `dt` grande
+            timer.setInterval(refresh_interval_ms(self))
+
+    def _doze_check(self):
+        """Depois de cada quadro do relógio: reduz para 20 FPS na deriva ociosa ou para DOZE_MS quando parado."""
+        if self._idle_paced:
+            if not self._can_idle_pace():
+                self._wake_clock()
+            return
+        if self._dozing or self.is_playing or self._is_resizing or getattr(self, "is_dragging_bar", False):
+            return
+        now = time.perf_counter()
+        timer = getattr(self, "timer", None)
+        if timer is None or not timer.isActive():
+            return
+        if self._can_idle_pace() and now - self._non_orb_req_at >= self.DOZE_AFTER_S:
+            self._idle_paced = True
+            timer.setInterval(self.IDLE_DRIFT_MS)
+            return
+        if now - self._frame_req_at < self.DOZE_AFTER_S:
+            return
+        self._dozing = True
+        timer.setInterval(self.DOZE_MS)
 
     # --- Peças da troca de skin "Carry over" (carry_over.py) ---
     # Com `_carry_part` a skin pinta só uma peça: "bg", "back", "shade", "front", "title", "artist", "play" ou "bar".
@@ -181,6 +266,11 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         self.setUpdatesEnabled(True)
         timer = getattr(self, "timer", None)
         if timer is not None and self.isVisible():
+            self._dozing = False
+            self._idle_paced = False
+            self._frame_req_at = now
+            self._non_orb_req_at = now   # volta acordado, na taxa do monitor
+            timer.setInterval(refresh_interval_ms(self))
             timer.start()
         self.repaint()      # o quadro certo já está pronto quando a janela reaparece
 
@@ -252,7 +342,8 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             self._last_idle_drift_at = now
             return False
         elapsed = now - last
-        if elapsed < IDLE_DRIFT_INTERVAL:
+        min_gap = IDLE_DRIFT_INTERVAL - 0.004 if self._idle_paced else IDLE_DRIFT_INTERVAL
+        if elapsed < min_gap:
             return False
         self._last_idle_drift_at = now
         self._idle_phase_sec = getattr(self, "_idle_phase_sec", 0.0) + min(elapsed, 0.25)
@@ -375,8 +466,9 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             needs_update = True
 
         drifted = self._idle_drift_tick(now)
-        if self._orb_magnet_tick(dt) or drifted:
-            self._update_orbs()
+        magnet_moved = self._orb_magnet_tick(dt)
+        if magnet_moved or drifted:
+            self._update_orbs(wake=magnet_moved)
 
         if self._idle_blend_tick(dt):
             needs_update = True
@@ -875,26 +967,31 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             saved = config_manager.get_music_card_shape(self.LEGACY_SHAPE_KEY)
         return saved or self.default_shape
 
+    def set_group_side(self, side: tuple[str, float] | None):
+        """Contrato polimórfico da ancoragem: grava/limpa o lado imposto pelo grupo sem alterar a memória da skin."""
+        config_manager.set_music_group_side(side)
+
     def wanted_shape(self) -> tuple[float, float]:
         """
         O formato em que a skin deve ficar: o lembrado, mas, com o Music num grupo que igualou o tamanho, o lado do
         grupo vence (só enquanto agrupado; o lembrado não muda). Fora de grupo o registro do lado é esquecido.
         """
+        from app.core.skin_lifecycle import resolve_group_side
         w, h = self.remembered_shape()
-        side = config_manager.get_music_group_side()
+        side = resolve_group_side(
+            self.ANCHOR_KEY,
+            config_manager.get_music_group_side,
+            self.set_group_side,
+            in_group=self._in_anchor_group,
+        )
         if side is None:
-            return w, h
-        if not self._in_anchor_group():
-            config_manager.set_music_group_side(None)
             return w, h
         s = float(self.scale) or 1.0
         return (side[1] / s, h) if side[0] == "w" else (w, side[1] / s)
 
     def _in_anchor_group(self) -> bool:
-        try:
-            return len(anchor_manager().group_of(self.ANCHOR_KEY).keys()) > 1
-        except Exception:
-            return False
+        from app.core.skin_lifecycle import in_anchor_group
+        return in_anchor_group(self.ANCHOR_KEY)
 
     def has_custom_shape(self) -> bool:
         """O tamanho lembrado difere do de sempre (o menu só oferece "Tamanho padrão" nesse caso)."""
@@ -985,10 +1082,10 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
         w, h = self.card_shape()
         if target_w is not None:
             w = float(target_w) / s
-            config_manager.set_music_group_side(("w", float(target_w)))
+            self.set_group_side(("w", float(target_w)))
         if target_h is not None:
             h = float(target_h) / s
-            config_manager.set_music_group_side(("h", float(target_h)))
+            self.set_group_side(("h", float(target_h)))
         if animate:
             self.animate_shape_to(w, h, save=False)
         else:
@@ -1248,19 +1345,31 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
 
     def showEvent(self, event):
         """Liga o loop de animação (~60 FPS) só enquanto o widget está visível."""
+        self._occluded = False
         timer = getattr(self, "timer", None)
+        if timer is not None and not self._doze_hooked:
+            timer.timeout.connect(self._doze_check)   # depois do quadro da skin (ligado antes, no __init__)
+            self._doze_hooked = True
         if timer is not None and not timer.isActive():
             if hasattr(self, "last_tick"):
                 self.last_tick = time.perf_counter()  # evita um dt grande no primeiro frame
+            self._dozing = False
+            self._idle_paced = False
+            now = time.perf_counter()
+            self._frame_req_at = now
+            self._non_orb_req_at = now
             timer.setInterval(refresh_interval_ms(self))   # na taxa do monitor onde o widget está (não 16 ms fixos)
             timer.start()
         super().showEvent(event)
         self._desktop_pin_shown()          # camada: logo acima do desktop (fixado) ou sempre no topo
         anchor_manager().register(self)   # num grupo, volta ao lugar dele em relação aos outros widgets
+        window_occlusion_watcher().register(self)
         self.schedule_screen_fit()        # o tamanho lembrado pode não caber neste monitor (outro, menor)
 
     def hideEvent(self, event):
         """Pausa o loop de animação enquanto oculto: zero wakeups de CPU em segundo plano."""
+        window_occlusion_watcher().unregister(self)
+        self._occluded = False
         self._orb_magnet.reset()   # ao reaparecer, os orbes partem da órbita
         timer = getattr(self, "timer", None)
         if timer is not None:
@@ -1278,46 +1387,17 @@ class BaseMusicSkin(DesktopPinMixin, AnimatedSkinMixin, QWidget):
             return True, 1
         return self.desktop_pin_native_event(event_type, message)
 
-    def _wanted_cursor_shape(self, local_pos: QPointF) -> Qt.CursorShape:
-        """
-        Retorna o formato de cursor desejado para a posição atual sobre o widget.
-        Cobre todos os cursores usados pelas skins (alça diagonal, botão, mão aberta/fechada e seta).
-        """
-        if self._is_resizing or self.is_in_resize_grip(local_pos):
-            return Qt.CursorShape.SizeFDiagCursor
-        shape = self.cursor().shape()
-        if shape in (
-            Qt.CursorShape.PointingHandCursor,
-            Qt.CursorShape.OpenHandCursor,
-            Qt.CursorShape.ClosedHandCursor,
-        ):
-            return shape
-        return Qt.CursorShape.ArrowCursor
+    def _apply_native_cursor(self, shape: Qt.CursorShape) -> bool:
+        return _apply_win32_cursor(shape)
 
-    def _handle_wm_setcursor(self, message) -> bool:
-        """
-        Sincroniza o cursor do Windows em WM_SETCURSOR (HTCLIENT) para todos os cursores do widget
-        (alça diagonal, mão de botão, mão aberta/fechada e seta). Quando o estado interno de
-        windowUnderMouse do Qt dessincroniza (ex.: após menu de contexto, troca de skin ou
-        redimensionamento), o DefWindowProc não restaura o cursor porque a classe Qt tem hCursor=NULL;
-        responder aqui para todos os estados garante a troca imediata sem cursor preso.
-        """
-        if not desktop_layer.IS_WINDOWS:
-            return False
-        try:
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message != _WM_SETCURSOR or (int(msg.lParam) & 0xFFFF) != _HTCLIENT:
-                return False
-            shape = self._wanted_cursor_shape(QPointF(self.mapFromGlobal(QCursor.pos())))
-            return _apply_win32_cursor(shape)
-        except (TypeError, ValueError, OSError, AttributeError):
-            return False
+    def _on_hover_point(self, pos: QPointF) -> None:
+        self.handle_resize_hover(pos)
 
     def enterEvent(self, event):
+        window_occlusion_watcher().mark_visible(self)
         super().enterEvent(event)
         self._hovered = True
-        pos = event.position() if hasattr(event, "position") else QPointF(self.mapFromGlobal(QCursor.pos()))
-        self.handle_resize_hover(pos)
+        self._sync_enter_hover(event)
         self.update()
 
     def leaveEvent(self, event):

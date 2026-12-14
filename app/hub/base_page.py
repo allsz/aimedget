@@ -2,6 +2,7 @@
 
 from typing import Optional
 from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -54,6 +55,10 @@ class BaseHubPage(QWidget):
         self._texts: list[tuple[QLabel, str]] = []   # (rótulo, chave i18n) para retraduzir
         self._subs: list[QLabel] = []                # legendas cinzas (a cor muda com o tema)
         self._help_badges: list = []                 # (HelpBadge, chave i18n)
+        self._warm_queue: list = []
+        self._warm_timer = QTimer(self)
+        self._warm_timer.setInterval(12)
+        self._warm_timer.timeout.connect(self._warm_next_preview)
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -81,6 +86,7 @@ class BaseHubPage(QWidget):
         self.content_layout.addWidget(self.lbl_sub)
 
         self.scroll.setWidget(self.content_widget)
+        self._apply_scroll_surface(self._theme)
         main_layout.addWidget(self.scroll)
 
     def showEvent(self, event):
@@ -116,7 +122,7 @@ class BaseHubPage(QWidget):
             title_row.setContentsMargins(0, 0, 0, 0)
             title_row.setSpacing(BADGE_GAP)
             title_row.addWidget(title)
-            badge = HelpBadge(t(help_key), theme=self._theme)
+            badge = HelpBadge(t(help_key), theme=self._theme, key=help_key)
             title_row.addWidget(badge, alignment=Qt.AlignmentFlag.AlignVCenter)
             title_row.addStretch()
             box.addLayout(title_row)
@@ -163,9 +169,60 @@ class BaseHubPage(QWidget):
     def retranslate_ui(self):
         pass
 
+    def _apply_scroll_surface(self, theme: HubTheme):
+        """Pinta o fundo sólido da área de rolagem por QPalette + autoFillBackground (mantém o blit nativo do Qt).
+        Em temas com fundo vivo (Outono / DotField), desliga o autoFill para o campo aparecer atrás."""
+        opaque = not bool(theme.backdrop)
+        bg = QColor(theme.bg)
+        for w in (self.scroll, self.scroll.viewport(), self.content_widget):
+            if opaque:
+                pal = w.palette()
+                pal.setColor(QPalette.ColorRole.Window, bg)
+                w.setPalette(pal)
+            w.setAutoFillBackground(opaque)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(60, self._start_preview_warmup)
+
+    def hideEvent(self, event):
+        self._warm_timer.stop()
+        self._warm_queue.clear()
+        super().hideEvent(event)
+
+    def _start_preview_warmup(self):
+        if not self.isVisible():
+            return
+        self._warm_queue = [
+            w for w in self.content_widget.findChildren(QWidget)
+            if hasattr(w, "warm_cache") and not w.isHidden()
+        ]
+        if self._warm_queue and not self._warm_timer.isActive():
+            self._warm_timer.start()
+
+    def _warm_next_preview(self):
+        if not self.isVisible() or not self._warm_queue:
+            self._warm_timer.stop()
+            self._warm_queue.clear()
+            return
+        if self.scroll._smooth.is_animating():
+            return   # nunca disputa frame com rolagem ativa
+        while self._warm_queue:
+            w = self._warm_queue.pop(0)
+            try:
+                if w.warm_cache():
+                    return   # 1 miniatura por tick (mantém cada quadro < 4 ms)
+            except RuntimeError:
+                pass
+        self._warm_timer.stop()
+
     def set_theme(self, theme: HubTheme):
         self._theme = theme
+        self._apply_scroll_surface(theme)
         self._set_osd_position_theme(theme)
+        # todo "?" da página (das peças padrão ou criado à mão) segue o tema, e o balão aberto junto
+        for badge in self.findChildren(HelpBadge):
+            badge.set_theme(theme)
 
     def _add_osd_position_card(self, flyout: str, sub_key: str, show_preview) -> None:
         """

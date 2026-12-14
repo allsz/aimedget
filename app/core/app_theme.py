@@ -9,6 +9,7 @@ As funções `*_from_hub` são puras e memorizadas por `HubTheme` (dataclass con
 mudar de aparência devolvem o MESMO objeto, que é o que o loader e as miniaturas usam para saber se algo mudou.
 """
 
+from dataclasses import replace
 from functools import lru_cache
 
 from PySide6.QtGui import QColor
@@ -79,8 +80,30 @@ def keylock_theme_from_hub(hub: HubTheme) -> KeyLockTheme:
     )
 
 
+@lru_cache(maxsize=16)
+def minimal_mixer_theme_from_hub(hub: HubTheme) -> MixerTheme:
+    """
+    Visual "Mínima" do Mixer (o layout "type", ver app/widgets/volume_mixer/type_skin.py): as cores do app como no
+    "Aimedget", mais o cartão das skins mínimas (fundo `widget_bg` cheio, raio 27, sem borda; no fundo preto do OLED,
+    o anel de 10% que separa o cartão da tela, como no Clima e no Desempenho).
+    """
+    from app.widgets.volume_mixer.type_skin import RADIUS
+    black = QColor(hub.widget_bg).lightnessF() < 0.06
+    return replace(
+        mixer_theme_from_hub(hub),
+        layout="type",
+        radius=RADIUS,
+        card_bg=_c(hub.widget_bg),
+        border=_c(hub.text, 56) if black else QColor(0, 0, 0, 0),
+    )
+
+
 def app_mixer_theme() -> MixerTheme:
     return mixer_theme_from_hub(current_hub_theme())
+
+
+def app_minimal_mixer_theme() -> MixerTheme:
+    return minimal_mixer_theme_from_hub(current_hub_theme())
 
 
 def app_keylock_theme() -> KeyLockTheme:

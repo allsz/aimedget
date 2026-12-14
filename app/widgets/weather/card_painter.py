@@ -17,7 +17,7 @@ from app.widgets.weather import font_skins
 from app.widgets.weather import motion as mo
 from app.widgets.weather.card_state import CardState
 from app.widgets.weather.icons import DROPS_TOP_UNITS, DROPS_WIDTH_UNITS, icon_pixmap
-from app.widgets.weather.sky_painter import CARD_H, CARD_W, paint_sky, paint_sky_particles, paint_sky_soft
+from app.widgets.weather.sky_painter import CARD_H, CARD_W, paint_sky, paint_sky_particles, paint_sky_soft, sky_speed
 
 RADIUS = 27.0
 PAD = 24.0
@@ -81,9 +81,10 @@ def paint_card(
     nothing_theme=None,
     hub_theme=None,
     midnight_theme: str | None = None,
+    shape: tuple[float, float] | None = None,
 ):
     """
-    Desenha o cartão em `rect` (proporção 300:262).
+    Desenha o cartão em `rect` (proporção 300:262; a skin Mínima, no formato livre `shape`).
 
     `hub_theme`: aparência do app para o tema "Aimedget" da Nothing Dot (a miniatura do Hub passa a do Hub; sem ela,
     o widget vivo usa a guardada em `live_hub_theme`).
@@ -92,7 +93,15 @@ def paint_card(
     textos + abas ficam num pixmap enquanto nenhuma troca está em curso. Sem `cache` (miniatura do Hub), tudo é
     desenhado direto, em resolução cheia.
     """
-    s = rect.width() / CARD_W
+    if state.skin_id == font_skins.MINIMAL_SKIN:
+        from app.core.nothing_theme import live_hub_theme
+        from app.widgets.weather.minimal_painter import DEFAULT_SHAPE, paint_minimal_card
+        paint_minimal_card(p, rect, shape or DEFAULT_SHAPE, state, now,
+                           hub_theme if hub_theme is not None else live_hub_theme())
+        return
+    sx = rect.width() / CARD_W
+    sy = rect.height() / CARD_H
+    s = min(sx, sy)
     dpr = p.device().devicePixelRatioF() if p.device() is not None else 1.0
     # Canto do cartão num pixel inteiro da tela: o pixmap de textos é colado sem reamostrar (nítido e sem deslocar)
     origin = p.transform().map(rect.topLeft())
@@ -103,7 +112,7 @@ def paint_card(
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     p.translate(rect.topLeft())
-    p.scale(s, s)
+    p.scale(sx, sy)
     p.setClipPath(card_path())
 
     if font_skins.is_nothing_skin(state.skin_id):
@@ -777,6 +786,9 @@ def _sky_layers(state: CardState, now: float) -> list:
     return [(cond.scene_for(sky.current), 1.0)]
 
 
+SOFT_REFRESH_S = 0.15   # manchas radiais/neblina derivam a ~1-2 px/s: atualizar a ~6,7 Hz economiza ~80% da pintura do céu
+
+
 def _paint_backdrop(p: QPainter, state: CardState, now: float, cache: dict | None):
     layers = _sky_layers(state, now)
     if cache is None:
@@ -786,17 +798,36 @@ def _paint_backdrop(p: QPainter, state: CardState, now: float, cache: dict | Non
 
     w = max(2, int(math.ceil(CARD_W * SOFT_LAYER_SCALE)))
     h = max(2, int(math.ceil(CARD_H * SOFT_LAYER_SCALE)))
-    img = cache.get("soft")
-    if img is None or img.width() != w or img.height() != h:
-        img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
-        cache["soft"] = img
-    sp = QPainter(img)
-    sp.setRenderHint(QPainter.RenderHint.Antialiasing)
-    sp.scale(SOFT_LAYER_SCALE, SOFT_LAYER_SCALE)
-    for scene, opacity in layers:
-        paint_sky_soft(sp, scene, now, state.animated, opacity)
-    sp.end()
-    p.drawImage(QRectF(0, 0, CARD_W, CARD_H), img)
+    pm = cache.get("soft_pm")
+    single_scene = layers[0][0] if len(layers) == 1 else None
+    soft_key = (id(single_scene), state.animated, w, h) if single_scene is not None else None
+    has_flash = state.animated and any(sc.flash for sc, _ in layers)
+    has_drift = state.animated and single_scene is not None and bool(single_scene.blobs or single_scene.fog)
+    last_t = cache.get("soft_t", -1e9)
+    need_redraw = (
+        pm is None
+        or pm.width() != w
+        or pm.height() != h
+        or soft_key is None
+        or has_flash
+        or cache.get("soft_key") != soft_key
+        or (has_drift and abs(now - last_t) >= SOFT_REFRESH_S)
+    )
+    if need_redraw:
+        if pm is None or pm.width() != w or pm.height() != h:
+            pm = QPixmap(w, h)
+            cache["soft_pm"] = pm
+        if layers[0][1] < 1.0:
+            pm.fill(Qt.GlobalColor.transparent)
+        sp = QPainter(pm)
+        sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        sp.scale(SOFT_LAYER_SCALE, SOFT_LAYER_SCALE)
+        for scene, opacity in layers:
+            paint_sky_soft(sp, scene, now, state.animated, opacity)
+        sp.end()
+        cache["soft_key"] = soft_key
+        cache["soft_t"] = now
+    p.drawPixmap(QRectF(0, 0, CARD_W, CARD_H), pm, QRectF(0, 0, w, h))
     for scene, opacity in layers:
         paint_sky_particles(p, scene, now, state.animated, opacity)
 
@@ -967,6 +998,24 @@ def _paint_day_morph(p: QPainter, state: CardState, now: float, fm: QFontMetrics
 
 
 # --- Ícone grande ---
+
+def ambient_speed(state: CardState) -> float:
+    """
+    Pico de velocidade (px do cartão por segundo) do que anda sozinho no cartão "glass" parado: o céu e o ícone
+    grande. `inf` = algo rápido (chuva, neve, raio, gotas do ícone). Base do modo ambiente adaptável do WeatherCard.
+    """
+    if state.message:
+        return sky_speed(cond.UNAVAILABLE_SCENE)   # o ícone de "sem dados" fica parado
+    scene = cond.scene_for(state.sky.current)
+    key = state.icon.current
+    if key == "bolt" or (key in ("rain", "snow") and scene.drops):
+        return math.inf
+    if key == "sun":
+        icon = 2.0 * math.pi * (ICON_SIZE / 2.0) / mo.SPIN_DUR   # ponta dos raios girando
+    else:
+        icon = 2.0 * mo.FLOAT_DISTANCE * mo.peak_slope(mo.EASE_IN_OUT) / mo.FLOAT_DUR   # sobe e desce
+    return max(sky_speed(scene), icon)
+
 
 def _icon_center() -> QPointF:
     return QPointF(CARD_W - PAD - ICON_BOX / 2, HERO_TOP + HERO_LH / 2)

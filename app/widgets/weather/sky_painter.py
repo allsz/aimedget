@@ -18,6 +18,25 @@ CARD_W = 300.0
 CARD_H = 262.0
 _RAIN_TILT = math.radians(8.0)
 _RAIN_TRAVEL = (-50.0, 380.0)   # `wx-fall`: translate(-50px, 380px)
+_BLOB_RISE = 0.6     # a mancha sobe 0,6 do quanto anda para o lado
+_BLOB_GROW = 0.08    # e cresce 8% no caminho
+_FOG_SWAY = 30.0     # px que cada faixa de neblina balança para cada lado
+_FOG_PERIOD = 14.0   # s da faixa mais rápida (as outras, 3 s a mais cada)
+
+
+def sky_speed(scene: Scene) -> float:
+    """
+    Pico de velocidade (px do cartão por segundo) do que o céu move sozinho: manchas e neblina. `inf` com chuva,
+    neve ou relâmpago (rápidos demais para poupar quadros). Estrelas só cintilam (alfa), não andam.
+    """
+    if scene.rain or scene.snow or scene.flash:
+        return math.inf
+    speed = _FOG_SWAY * 2.0 * math.pi / _FOG_PERIOD if scene.fog else 0.0
+    slope = mo.peak_slope(mo.EASE_IN_OUT)
+    for b in scene.blobs:
+        travel = math.hypot(1.0, _BLOB_RISE) * mo.DRIFT_DISTANCE + _BLOB_GROW * max(b.w, b.h) / 2.0
+        speed = max(speed, travel * slope / (mo.DRIFT_DUR * b.slow))
+    return speed
 
 
 def paint_sky(p: QPainter, scene: Scene, now: float, animated: bool, opacity: float = 1.0):
@@ -67,8 +86,8 @@ def paint_sky_particles(p: QPainter, scene: Scene, now: float, animated: bool, o
 def _paint_blob(p: QPainter, b: Blob, now: float):
     d = mo.alternate(now, mo.DRIFT_DUR * b.slow, mo.EASE_IN_OUT, reverse=b.reverse)
     dx = mo.DRIFT_DISTANCE * d
-    dy = -0.6 * mo.DRIFT_DISTANCE * d
-    scale = 1.0 + 0.08 * d
+    dy = -_BLOB_RISE * mo.DRIFT_DISTANCE * d
+    scale = 1.0 + _BLOB_GROW * d
     cx = b.x + b.w / 2 + dx
     cy = b.y + b.h / 2 + dy
     r, g, bl, a = b.rgba
@@ -139,8 +158,8 @@ def _paint_fog(p: QPainter, count: int, now: float):
     p.save()
     p.setPen(Qt.PenStyle.NoPen)
     for i in range(count):
-        period = 14.0 + i * 3.0
-        dx = math.sin((now / period) * 2 * math.pi + i * 1.3) * 30.0
+        period = _FOG_PERIOD + i * 3.0
+        dx = math.sin((now / period) * 2 * math.pi + i * 1.3) * _FOG_SWAY
         cy = 70.0 + i * (170.0 / max(1, count - 1))
         w = CARD_W * 1.5
         h = 46.0 + (i % 2) * 18.0

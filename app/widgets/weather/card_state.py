@@ -16,6 +16,7 @@ import datetime
 from dataclasses import dataclass, field
 from typing import Optional
 
+from app.core.minimal_motion import Tween
 from app.widgets.weather import conditions as cond
 from app.widgets.weather import motion as mo
 
@@ -159,6 +160,40 @@ class Swap:
         return self.previous is not None and now < self.t0 + self.duration
 
 
+# Skin Mínima: o hover revela ícone, letra C/F e cidade (mockups/minimal-skins.html, "01 Sobe e aparece")
+MIN_ICON_DUR = 0.280    # ícone: sobe 5 px e aparece; cidade: desce 4 px e aparece
+MIN_SHIFT_DUR = 0.378   # número + ° deslizam meia letra para a esquerda e a letra aparece (1,35x o ícone)
+EASE_RISE = mo.cubic_bezier(0.2, 0.8, 0.2, 1.0)
+EASE_SHIFT = mo.cubic_bezier(0.45, 0.05, 0.25, 1.0)
+
+
+def _linear(t: float) -> float:
+    return t
+
+
+class MinimalHover:
+    """
+    Progresso (0..1, linear) do hover da skin Mínima. Cada peça aplica a sua curva por cima; inverter no meio volta do
+    ponto em que está, sem salto.
+    """
+
+    def __init__(self):
+        self.icon = Tween(0.0, MIN_ICON_DUR, _linear)
+        self.shift = Tween(0.0, MIN_SHIFT_DUR, _linear)
+
+    def set(self, hovered: bool, now: float, animate: bool):
+        target = 1.0 if hovered else 0.0
+        self.icon.set(target, now, animate)
+        self.shift.set(target, now, animate)
+
+    def busy(self, now: float) -> bool:
+        return self.icon.busy(now) or self.shift.busy(now)
+
+    def shown(self, now: float) -> bool:
+        """Algo do hover está na tela (o ícone anima sozinho só enquanto aparece)."""
+        return self.icon.value(now) > 0.0
+
+
 # Mensagens sem dados (chaves de i18n)
 MSG_LOADING = "weather_loading"
 MSG_OFFLINE = "weather_offline"
@@ -203,6 +238,10 @@ class CardState:
     pressed_tab: int = -1
     press_t0: float = PAST
 
+    unit_text: TextSwap = field(default_factory=lambda: TextSwap("C"))   # letra C/F da skin Mínima
+    hover: MinimalHover = field(default_factory=MinimalHover)
+    preview_hover: bool = False   # miniatura do Hub: mostra o estado do hover parado
+
     # --- Conteúdo ---
 
     def set_days(self, place: str, days: list, condition_names: dict, now: float, animate: bool,
@@ -221,6 +260,10 @@ class CardState:
         self.message_detail = ""
         self.selected = min(self.selected, max(0, len(self.days) - 1))
         self._show_selected(condition_names, now if animate else PAST)
+
+    def set_unit(self, unit: str, now: float):
+        """Unidade da temperatura ("c" | "f"): a letra da skin Mínima troca subindo, como a condição."""
+        self.unit_text.set("F" if unit == "f" else "C", now)
 
     def set_message(self, key: str, detail: str = ""):
         self.message = key
@@ -303,7 +346,8 @@ class CardState:
         return (self.sky.busy(now) or self.icon.busy(now) or self.temp.busy(now) or self.hi.busy(now)
                 or self.lo.busy(now) or self.cond_text.busy(now) or self.day_text.busy(now)
                 or self.place_text.busy(now) or self.tabs_busy(now) or now < self.city_t0 + mo.TABS_DUR
-                or now < self.pill_t0 + mo.TABS_DUR or now < self.press_t0 + mo.PRESS_DUR)
+                or now < self.pill_t0 + mo.TABS_DUR or now < self.press_t0 + mo.PRESS_DUR
+                or self.hover.busy(now) or self.unit_text.busy(now))
 
 
 def tab_content(day: DayView) -> tuple:

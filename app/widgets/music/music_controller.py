@@ -1,7 +1,8 @@
-from PySide6.QtCore import QObject, QRect, QTimer, Signal
+from PySide6.QtCore import QRect, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 from app.core.config_manager import config_manager
-from app.core.widget_animator import AnimatedVisibilityMixin, animations_enabled, swap_skin_windows
+from app.core.skin_lifecycle import BaseSkinController, SwitchContext
+from app.core.widget_animator import animations_enabled
 from app.services.media_worker import WindowsMediaWorker
 from app.widgets.music.auto_open_guard import AutoOpenDismissal
 from app.widgets.music.skins.vinyl_skin import VinylMusicSkin
@@ -10,21 +11,20 @@ from app.widgets.music.skins.ripple_skin import RippleSkin
 from app.widgets.music.skins.capa_empilhada_skin import CapaEmpilhadaSkin
 
 
-class MusicWidgetController(AnimatedVisibilityMixin, QObject):
+class MusicWidgetController(BaseSkinController):
     """
     Controlador do Music Widget:
     - Instancia o `WindowsMediaWorker` (único serviço em background).
-    - Gerencia a skin ativa (`VinylMusicSkin`, `FullCoverSkin`, `RippleSkin` ou `CapaEmpilhadaSkin`) preservando estado de mídia e posição na tela.
-    - Conecta os sinais de mídia, comandos e troca de skin.
-    - Suporta memorização da posição favorita na tela persistida via ConfigManager.
+    - Herda troca de skin, `desktop_mode`, preservação de posição e `keep_on_screen` de `BaseSkinController`.
+    - Conecta os sinais de mídia, comandos e carry-over específicos do Music.
     """
-    skin_changed = Signal(str)
-    configure_requested = Signal()   # "Configurar" no menu do widget
-    scale_changed = Signal(object)
+    WIDGET_CONFIG_KEY = "music_widget"
+    ANCHOR_KEY = "music"
+    DEFAULT_SKIN = "vinyl"
 
+    scale_changed = Signal(object)
     manage_skins_requested = Signal()
     volume_wheel_requested = Signal(float)
-    desktop_mode_changed = Signal(bool)   # o widget foi (ou saiu) para a área de trabalho: o Hub acompanha
     AVAILABLE_SKINS = {
         "vinyl": VinylMusicSkin,
         "fullcover": FullCoverSkin,
@@ -80,119 +80,86 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         if target != self.active_skin_name:
             self.set_skin(target)
 
-    def set_skin(self, skin_name: str):
-        skin_cls = self.AVAILABLE_SKINS.get(skin_name, FullCoverSkin)
-        self.active_skin_name = skin_name
-        config_manager.set_active_skin(skin_name)
-        old_skin = self.skin
-        old_pos = None
-        old_area = None
-        was_visible = False
-        last_state = None
+    def _resolve_skin_class(self, skin_name: str):
+        return self.AVAILABLE_SKINS.get(skin_name, FullCoverSkin)
 
-        if old_skin is not None:
-            running = getattr(old_skin, "_skin_switch_overlay", None)
-            if running is not None:      # troca no meio de outra: a anterior assenta antes de medir a antiga
-                try:
-                    running.finish()
-                except RuntimeError:
-                    pass
-            old_pos = old_skin.card_origin()   # posição do CARTÃO: a skin nova pode ter margem diferente
-            was_visible = self._is_shown()
-            if was_visible:
-                from app.core.anchor_manager import anchor_manager
-                old_area = anchor_manager().screen_area_of(old_skin)
-            last_state = (
-                old_skin.title_text,
-                old_skin.artist_text,
-                old_skin.is_playing,
-                old_skin.current_time,
-                old_skin.duration,
-                old_skin._last_thumb_bytes,
-                old_skin.provider,
-            )
-            try:
-                self.media_worker.media_updated.disconnect(old_skin.on_media_updated)
-                old_skin.command_requested.disconnect(self.media_worker.send_command)
-                old_skin.skin_switch_requested.disconnect(self.set_skin)
-                old_skin.manage_skins_requested.disconnect(self.manage_skins_requested.emit)
-                old_skin.close_requested.disconnect(self._on_skin_close_requested)
-                old_skin.configure_requested.disconnect(self.configure_requested.emit)
-                old_skin.volume_wheel_requested.disconnect(self.volume_wheel_requested.emit)
-                repeat_signal = getattr(self.media_worker, "repeat_state_changed", None)
-                if repeat_signal is not None:
-                    repeat_signal.disconnect(old_skin.on_repeat_state)
-                caps_signal = getattr(self.media_worker, "transport_caps_changed", None)
-                if caps_signal is not None:
-                    caps_signal.disconnect(old_skin.set_transport_caps)
-                old_skin.scale_changed.disconnect(self._on_skin_scale_changed)
-                old_skin.desktop_mode_changed.disconnect(self.set_desktop_mode)
-            except Exception:
-                pass
+    def _snapshot_old_skin(self, old_skin, ctx: SwitchContext):
+        if old_skin is None:
+            return None
+        return (
+            old_skin.title_text,
+            old_skin.artist_text,
+            old_skin.is_playing,
+            old_skin.current_time,
+            old_skin.duration,
+            old_skin._last_thumb_bytes,
+            old_skin.provider,
+        )
 
-        self.skin = skin_cls()
-        self.media_worker.media_updated.connect(self.skin.on_media_updated)
-        self.skin.command_requested.connect(self.media_worker.send_command)
-        self.skin.skin_switch_requested.connect(self.set_skin)
-        self.skin.manage_skins_requested.connect(self.manage_skins_requested.emit)
-        self.skin.close_requested.connect(self._on_skin_close_requested)
-        self.skin.configure_requested.connect(self.configure_requested.emit)
-        self.skin.volume_wheel_requested.connect(self.volume_wheel_requested.emit)
+    def _connect_skin(self, skin):
+        super()._connect_skin(skin)
+        self.media_worker.media_updated.connect(skin.on_media_updated)
+        skin.command_requested.connect(self.media_worker.send_command)
+        skin.manage_skins_requested.connect(self.manage_skins_requested.emit)
+        skin.volume_wheel_requested.connect(self.volume_wheel_requested.emit)
         repeat_signal = getattr(self.media_worker, "repeat_state_changed", None)
         if repeat_signal is not None:
-            repeat_signal.connect(self.skin.on_repeat_state)
-            self.skin.on_repeat_state(getattr(self.media_worker, "_last_repeat_ui", -1))
+            repeat_signal.connect(skin.on_repeat_state)
+            skin.on_repeat_state(getattr(self.media_worker, "_last_repeat_ui", -1))
         caps_signal = getattr(self.media_worker, "transport_caps_changed", None)
         if caps_signal is not None:   # aleatório/repetir só aparecem se o player aceita mudá-los
-            caps_signal.connect(self.skin.set_transport_caps)
-        self.skin.set_transport_caps(*getattr(self.media_worker, "last_transport_caps", (True, True)))
-        self.skin.scale_changed.connect(self._on_skin_scale_changed)
-        self.skin.desktop_mode_changed.connect(self.set_desktop_mode)   # a skin nova já nasce na camada gravada
+            caps_signal.connect(skin.set_transport_caps)
+        skin.set_transport_caps(*getattr(self.media_worker, "last_transport_caps", (True, True)))
+        skin.scale_changed.connect(self._on_skin_scale_changed)
 
-        if last_state is not None:
-            self.skin.on_media_updated(*last_state)
-            if was_visible:
-                self.skin.skip_entrance()
+    def _disconnect_skin(self, skin):
+        super()._disconnect_skin(skin)
+        for sig, slot in (
+            (self.media_worker.media_updated, skin.on_media_updated),
+            (skin.command_requested, self.media_worker.send_command),
+            (skin.manage_skins_requested, self.manage_skins_requested.emit),
+            (skin.volume_wheel_requested, self.volume_wheel_requested.emit),
+            (getattr(self.media_worker, "repeat_state_changed", None), skin.on_repeat_state),
+            (getattr(self.media_worker, "transport_caps_changed", None), skin.set_transport_caps),
+            (skin.scale_changed, self._on_skin_scale_changed),
+        ):
+            if sig is not None:
+                try:
+                    sig.disconnect(slot)
+                except Exception:
+                    pass
 
-        # Cada skin lembra o seu tamanho. Na tela, a nova nasce do tamanho da antiga (o efeito de troca vê dois
-        # cartões iguais, nada é esticado) e depois vai ao dela re-arranjando ao vivo, como no canto do widget.
-        # Protótipo: mockups/skin-size-memory-switch.html ("Live settle").
+    def _restore_new_skin(self, new_skin, carried, old_skin, ctx: SwitchContext) -> None:
+        if carried is not None:
+            new_skin.on_media_updated(*carried)
+            if ctx.was_visible:
+                new_skin.skip_entrance()
+
+    def _prepare_skin_transition(self, old_skin, new_skin, ctx: SwitchContext):
+        # Cada skin do Music lembra o seu formato livre. Na tela, a nova nasce do tamanho da antiga para o "Carry over"
+        # (efeito Mola) voar peças e mudar tamanho juntos, ou para o "Live settle" re-arranjar sem esticar retângulos.
         settle_to = None
-        if old_skin is not None and was_visible and getattr(self.skin, "FREE_SHAPE", False) and animations_enabled():
-            settle_to = self.skin.card_shape()
+        if old_skin is not None and ctx.was_visible and getattr(new_skin, "FREE_SHAPE", False) and animations_enabled():
+            settle_to = new_skin.card_shape()
             r = old_skin.card_rect()
-            s = float(self.skin.scale) or 1.0
-            self.skin.set_card_shape(r.width() / s, r.height() / s)
+            s = float(new_skin.scale) or 1.0
+            new_skin.set_card_shape(r.width() / s, r.height() / s)
 
-        if old_pos is not None:
-            self.skin.move_card_to(old_pos.x(), old_pos.y())
-            if config_manager.is_music_position_remembered():
-                config_manager.save_music_position(old_pos.x(), old_pos.y())
-        else:
-            self.restore_or_center_position()
-
-        def _settle(skin=self.skin, target=settle_to, area=old_area):
-            if self.skin is not skin:
+        def _on_settle(skin, area, target=settle_to):
+            from app.core.anchor_manager import anchor_manager
+            if target is None:
+                if area is not None:
+                    anchor_manager().keep_on_screen(skin, area=area)
                 return
-            try:
-                from app.core.anchor_manager import anchor_manager
-                if target is None:
-                    if area is not None:
-                        anchor_manager().keep_on_screen(skin, area=area)
-                    return
-                # Vai ao tamanho dela, mas só até onde as figurinhas cabem no monitor (o lembrado não muda).
-                # Já inicia o deslize para dentro do monitor original em paralelo com o crescimento.
-                fit_w, fit_h = skin.screen_fit_shape(*target)
-                skin.animate_shape_to(fit_w, fit_h, save=False)
-                s = float(skin.scale) or 1.0
-                anchor_manager().keep_on_screen(skin, area=area, target_size=(fit_w * s, fit_h * s))
-                skin.schedule_screen_fit(area=area)
-            except RuntimeError:
-                pass
+            fit_w, fit_h = skin.screen_fit_shape(*target)
+            skin.animate_shape_to(fit_w, fit_h, save=False)
+            s = float(skin.scale) or 1.0
+            anchor_manager().keep_on_screen(skin, area=area, target_size=(fit_w * s, fit_h * s))
+            skin.schedule_screen_fit(area=area)
 
         carry = None
         if settle_to is not None:
-            def carry(old=old_skin, skin=self.skin, target=settle_to, area=old_area):
+            def carry(old=old_skin, skin=new_skin, target=settle_to, area=ctx.old_area):
                 """Efeito "Mola": as peças voam e o tamanho anda junto (carry_over.py)."""
                 from app.core.anchor_manager import anchor_manager
                 from app.widgets.music.skins import carry_over
@@ -204,19 +171,21 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
 
                 return carry_over.build(old, skin, final, begin, lambda: skin.schedule_screen_fit(area=area))
 
-        swap_skin_windows(old_skin, self.skin, was_visible, after=_settle, carry=carry)
+        return None, (_on_settle if ctx.was_visible else None), carry
 
-        self.skin_changed.emit(skin_name)
+    def _place_initial_skin(self) -> None:
+        self.restore_or_center_position()
 
-    def set_desktop_mode(self, enabled: bool):
-        """"Fixar na área de trabalho" (menu do widget ou Hub): aplica com a onda de pontos, grava e avisa o Hub."""
-        config_manager.set_widget_desktop_mode("music_widget", bool(enabled))
-        if self.skin:
-            self.skin.set_desktop_mode(enabled)
-        self.desktop_mode_changed.emit(bool(enabled))
+    def _is_position_remembered(self) -> bool:
+        return config_manager.is_music_position_remembered()
 
-    def is_desktop_mode(self) -> bool:
-        return bool(self.skin.desktop_mode_target()) if self.skin else False
+    def _save_current_position(self) -> None:
+        if self.skin is not None:
+            pos = self.skin.card_origin()
+            config_manager.save_music_position(pos.x(), pos.y())
+
+    def _handle_skin_close(self) -> None:
+        self._on_skin_close_requested()
 
     def _on_skin_scale_changed(self, scale: float):
         self.scale_changed.emit(scale)
@@ -227,6 +196,7 @@ class MusicWidgetController(AnimatedVisibilityMixin, QObject):
         if self.skin:
             effective = config_manager.get_effective_music_scale(screen=self.skin.screen() if hasattr(self.skin, "screen") else None)
             self.skin.animate_scale_to(effective)   # anima (sem animações do Windows, vale na hora)
+            self.skin.finish_interactive_resize()
         self.scale_changed.emit(scale)
 
     def apply_scale_live(self, scale: float):

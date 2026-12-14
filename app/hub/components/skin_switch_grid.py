@@ -14,7 +14,7 @@ import time
 from typing import Callable
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QGridLayout, QPushButton, QSizePolicy, QWidget
 
 from app.core import skin_switch
@@ -135,26 +135,39 @@ class SkinSwitchTile(QPushButton):
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
         self._clock.timeout.connect(self._on_tick)
         self._last_t = 0.0
+        self._rest_pm: QPixmap | None = None
+        self._rest_key: tuple | None = None
+
+    def _invalidate_rest(self):
+        self._rest_pm = None
+        self._rest_key = None
 
     def setText(self, text: str):
         self._label = text
+        self._invalidate_rest()
         super().setText(text)
         self.update()
 
     def set_theme(self, theme: HubTheme):
         self._theme = theme
         self._layers = _make_mini_layers(theme)
+        self._invalidate_rest()
         self.update()
 
     def set_selected(self, selected: bool, animated: bool = True):
         """Atualiza apenas o destaque visual sem reiniciar a animação do mini-palco."""
         self._selected = bool(selected)
         self.setChecked(self._selected)
+        self._invalidate_rest()
         if not animated or not animations_enabled():
             self._select_f = 1.0 if self._selected else 0.0
             self.update()
         else:
             self._ensure_clock()
+
+    def resizeEvent(self, event):
+        self._invalidate_rest()
+        super().resizeEvent(event)
 
     def enterEvent(self, event):
         self._hovered = True
@@ -240,6 +253,27 @@ class SkinSwitchTile(QPushButton):
         t_ = self._theme
         p = QPainter(self)
         try:
+            if not self._clock.isActive():
+                dpr = self.devicePixelRatioF() or 1.0
+                w, h = self.width(), self.height()
+                if w > 0 and h > 0:
+                    key = (w, h, dpr, t_, self._selected, self._hovered, self._label,
+                           round(self._hover_f, 4), round(self._select_f, 4), round(self._progress, 4))
+                    if self._rest_pm is None or self._rest_key != key:
+                        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+                        pm.setDevicePixelRatio(dpr)
+                        pm.fill(Qt.GlobalColor.transparent)
+                        cp = QPainter(pm)
+                        try:
+                            self._paint_tile(cp, t_)
+                        finally:
+                            cp.end()
+                        self._rest_pm = pm
+                        self._rest_key = key
+                    p.drawPixmap(0, 0, self._rest_pm)
+                    return
+            self._rest_pm = None
+            self._rest_key = None
             self._paint_tile(p, t_)
         finally:
             p.end()

@@ -23,7 +23,7 @@ import math
 import time
 from typing import Optional
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.clock_animation import ClockAnimation
 from app.core.frame_clock import FrameTimer
 from app.core.i18n import t
 from app.core.refresh_rate import FRAME_MS, refresh_interval_ms
@@ -741,7 +742,7 @@ class _DeviceRow(QFrame):
             w.setVisible(False)
         self._pop_timer.stop()
         self.btn_remove.set_pop_progress(1.0)
-        self._pair_out = QVariantAnimation(self)
+        self._pair_out = ClockAnimation(self)
         self._pair_out.setDuration(PAIR_OUT_MS)
         self._pair_out.setStartValue(1.0)
         self._pair_out.setEndValue(0.0)
@@ -774,7 +775,7 @@ class _DeviceRow(QFrame):
             if peer.connected and peer.percent is not None:
                 mode = "charging" if peer.charging else "paired"
                 self.badge.set_state(mode, percent=peer.percent, animated=animated)
-                self._lbl_sub.setText(t("battery_phone_charging_local" if peer.charging else "battery_phone_connected_local"))
+                self._lbl_sub.setText(t("battery_phone_charging" if peer.charging else "battery_phone_connected"))
             elif peer.connected:
                 self.badge.set_state("reading", animated=animated)
                 self._lbl_sub.setText(t("battery_phone_reading"))
@@ -875,7 +876,7 @@ class PhoneBatteryCard(QFrame):
         title_row.setSpacing(BADGE_GAP)
         self._lbl_title = QLabel(t("battery_phone_title"))
         self._lbl_title.setStyleSheet("font-size: 13.5px; font-weight: 600;")
-        self.help_badge = HelpBadge(t("battery_phone_help"), self._theme, self)
+        self.help_badge = HelpBadge(t("battery_phone_help"), self._theme, self, key="battery_phone_help")
         title_row.addWidget(self._lbl_title)
         title_row.addWidget(self.help_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch()

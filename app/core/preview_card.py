@@ -23,6 +23,8 @@ from app.core.preview_registry import WidgetSpec, SkinSpec
 from app.core.typography import get_ui_font
 from app.hub.theme import HubTheme, THEME_DARK
 
+STATE_FADE_MS = 160   # troca de conteúdo da miniatura (ex.: outra cidade no Clima), mesma do PreviewStage
+
 
 class PreviewCard(QWidget):
     """
@@ -64,6 +66,11 @@ class PreviewCard(QWidget):
 
         self._cached_pixmap: QPixmap | None = None
         self._cache_key: tuple | None = None
+        self._card_pixmap: QPixmap | None = None
+        self._card_cache_key: tuple | None = None
+        self._fade_from: QPixmap | None = None   # miniatura antiga durante `fade_to_state`
+        self._fade_t = 1.0
+        self._fade_anim = None
         i18n.language_changed.connect(self._on_language_changed)
 
         self._available = getattr(spec, "available", True)
@@ -170,9 +177,61 @@ class PreviewCard(QWidget):
         self._invalidate_cache()
         self.update()
 
+    def spec(self):
+        return self._spec
+
     def set_state(self, state: Any):
         self._state = state
         self._invalidate_cache()
+        self.update()
+
+    def fade_to_state(self, state: Any) -> bool:
+        """Troca o conteúdo da miniatura dissolvendo a antiga na nova (160 ms). Só dissolve se o desenho MUDOU
+        (quem chama pode mandar o estado novo para todas as skins: as que não mostram aquilo ficam paradas); sem
+        animações (ou fora da tela), na hora. Devolve True se dissolveu."""
+        from app.core.widget_animator import animations_enabled
+
+        old = self._cached_pixmap
+        if old is None or old.isNull() or not self.isVisible() or not animations_enabled():
+            self._stop_fade()
+            self.set_state(state)
+            return False
+        self.set_state(state)
+        dpr = self.devicePixelRatioF() or 1.0
+        new = self._ensure_preview_pixmap(self._stage_rect(float(self.width()), float(self.height())), dpr)
+        if new is not None and new.toImage() == old.toImage():
+            return False   # nada visível mudou: sem dissolver (dois iguais meio transparentes "piscariam")
+        if self._fade_anim is None:
+            from PySide6.QtCore import QEasingCurve
+            from app.core.clock_animation import ClockAnimation
+
+            self._fade_anim = ClockAnimation(self)
+            self._fade_anim.setStartValue(0.0)
+            self._fade_anim.setEndValue(1.0)
+            self._fade_anim.setDuration(STATE_FADE_MS)
+            self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._fade_anim.valueChanged.connect(self._on_fade_step)
+            self._fade_anim.finished.connect(self._stop_fade)
+        self._fade_anim.stop()
+        self._fade_from = old
+        self._fade_t = 0.0
+        self._card_pixmap = None   # o cartão inteiro em cache tem a miniatura antiga
+        self._fade_anim.start()
+        self.update()
+        return True
+
+    def is_fading(self) -> bool:
+        return self._fade_from is not None
+
+    def _on_fade_step(self, value):
+        self._fade_t = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    def _stop_fade(self):
+        if self._fade_anim is not None:
+            self._fade_anim.stop()
+        self._fade_from = None
+        self._fade_t = 1.0
         self.update()
 
     def _on_language_changed(self, _lang: str):
@@ -181,6 +240,8 @@ class PreviewCard(QWidget):
     def _invalidate_cache(self):
         self._cached_pixmap = None
         self._cache_key = None
+        self._card_pixmap = None
+        self._card_cache_key = None
 
     def enterEvent(self, event):
         self._is_hovered = self._available
@@ -210,6 +271,28 @@ class PreviewCard(QWidget):
             sw_x = int(w - 12.0 - sw_w)
             sw_y = int(foot_y + (label_area_h - sw_h) / 2.0)
             self.toggle_switch.move(sw_x, sw_y)
+
+    @staticmethod
+    def _stage_rect(w: float, h: float) -> QRectF:
+        """Palco da miniatura dentro do cartão (acima do rodapé com o título)."""
+        label_area_h = 38.0
+        stage_margin = 6.0
+        return QRectF(stage_margin, stage_margin, w - stage_margin * 2.0, h - label_area_h - stage_margin)
+
+    def _ensure_preview_pixmap(self, stage_rect: QRectF, dpr: float) -> QPixmap | None:
+        """A miniatura do estado atual, do cache ou desenhada agora."""
+        cache_key = (
+            int(round(stage_rect.width())),
+            int(round(stage_rect.height())),
+            dpr,
+            self._theme.mode,
+            i18n.current_language,   # o texto dentro da miniatura é traduzido
+            id(self._state),
+        )
+        if self._cached_pixmap is None or self._cache_key != cache_key:
+            self._cached_pixmap = self._render_preview_pixmap(stage_rect.width(), stage_rect.height(), dpr)
+            self._cache_key = cache_key
+        return self._cached_pixmap
 
     def _render_preview_pixmap(self, stage_w: float, stage_h: float, dpr: float) -> QPixmap:
         """Gera o Pixmap da pré-visualização com anti-aliasing e escala perfeita."""
@@ -262,16 +345,76 @@ class PreviewCard(QWidget):
 
         return pixmap
 
+    def _full_cache_key(self, dpr: float) -> tuple:
+        t_obj = self._theme
+        return (
+            self.width(),
+            self.height(),
+            dpr,
+            t_obj.mode,
+            t_obj.panel2,
+            t_obj.line,
+            t_obj.accent,
+            t_obj.text,
+            t_obj.mute,
+            t_obj.widget_inset,
+            t_obj.ink,
+            self._is_selected,
+            self._is_hovered,
+            self._show_active_toggle,
+            self._show_badge,
+            self._is_active_in_menu,
+            self._available,
+            i18n.current_language,
+            id(self._state),
+            self._spec.id,
+            self._spec.title,
+        )
+
+    def warm_cache(self) -> bool:
+        """Pré-rasteriza o cartão em repouso fora da rolagem (evita stutter frio na 1ª rolagem da página)."""
+        w, h = float(self.width()), float(self.height())
+        if w < 1.0 or h < 1.0 or self._sel.is_animating() or self._fade_from is not None:
+            return False
+        dpr = self.devicePixelRatioF() or 1.0
+        full_key = self._full_cache_key(dpr)
+        if self._card_pixmap is not None and self._card_cache_key == full_key:
+            return False
+        pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        cp = QPainter(pm)
+        self._draw_card(cp, w, h, dpr)
+        cp.end()
+        self._card_pixmap = pm
+        self._card_cache_key = full_key
+        return True
+
     def paintEvent(self, event):
+        w = float(self.width())
+        h = float(self.height())
+        if w < 1.0 or h < 1.0:
+            return
+        dpr = self.devicePixelRatioF() or 1.0
+        if not self._sel.is_animating() and self._fade_from is None:
+            self.warm_cache()
+            if self._card_pixmap is not None:
+                p = QPainter(self)
+                p.drawPixmap(0, 0, self._card_pixmap)
+                p.end()
+                return
+
         p = QPainter(self)
+        self._draw_card(p, w, h, dpr)
+        p.end()
+
+    def _draw_card(self, p: QPainter, w: float, h: float, dpr: float):
         p.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.TextAntialiasing
             | QPainter.RenderHint.SmoothPixmapTransform
         )
 
-        w = float(self.width())
-        h = float(self.height())
         rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         card_radius = 10.0
 
@@ -298,45 +441,28 @@ class PreviewCard(QWidget):
         p.drawPath(path)
 
         # Região do Palco / Estágio visual (área onde o widget aparece)
-        label_area_h = 38.0
-        stage_margin = 6.0
-        stage_rect = QRectF(
-            stage_margin,
-            stage_margin,
-            w - stage_margin * 2.0,
-            h - label_area_h - stage_margin,
-        )
+        label_area_h = 38.0   # rodapé com o título (o mesmo de `_stage_rect`)
+        stage_rect = self._stage_rect(w, h)
 
         # Fundo sutil do palco para destacar o widget
         stage_path = QPainterPath()
         stage_path.addRoundedRect(stage_rect, card_radius - 2.0, card_radius - 2.0)
         p.fillPath(stage_path, QColor(self._theme.widget_inset))
 
-        # Obtenção / Atualização do Pixmap em Cache
-        dpr = self.devicePixelRatioF()
-        cache_key = (
-            int(round(stage_rect.width())),
-            int(round(stage_rect.height())),
-            dpr,
-            self._theme.mode,
-            i18n.current_language,   # o texto dentro da miniatura é traduzido
-            id(self._state),
-        )
-
-        if self._cached_pixmap is None or self._cache_key != cache_key:
-            self._cached_pixmap = self._render_preview_pixmap(
-                stage_rect.width(), stage_rect.height(), dpr
-            )
-            self._cache_key = cache_key
+        self._ensure_preview_pixmap(stage_rect, dpr)
 
         if self._cached_pixmap:
-            if self._show_active_toggle and not self._is_active_in_menu:
-                p.save()
-                p.setOpacity(0.38)
-                p.drawPixmap(QPointF(stage_rect.x(), stage_rect.y()), self._cached_pixmap)
-                p.restore()
+            base = 0.38 if (self._show_active_toggle and not self._is_active_in_menu) else 1.0
+            at = QPointF(stage_rect.x(), stage_rect.y())
+            p.save()
+            if self._fade_from is not None and self._fade_t < 1.0:
+                p.setOpacity(base * (1.0 - self._fade_t))
+                p.drawPixmap(at, self._fade_from)
+                p.setOpacity(base * self._fade_t)
             else:
-                p.drawPixmap(QPointF(stage_rect.x(), stage_rect.y()), self._cached_pixmap)
+                p.setOpacity(base)
+            p.drawPixmap(at, self._cached_pixmap)
+            p.restore()
 
         # Rodapé: Título e Indicador de Seleção
         foot_y = h - label_area_h

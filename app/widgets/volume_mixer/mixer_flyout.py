@@ -28,6 +28,7 @@ from app.widgets.volume_mixer.theme_shape import (
 from app.core.theme_crossfade import mode_crossfade
 from app.core.widget_animator import animations_enabled
 from app.widgets.volume_mixer.app_volume_row import AppVolumeRow, MasterDeviceDrawer
+from app.widgets.volume_mixer import type_skin
 from app.core.frame_clock import FrameTimer
 
 
@@ -61,6 +62,11 @@ class VolumeMixerFlyout(QWidget):
     ROW_PITCH = 34.5
     FIRST_ROW_OFFSET_Y = 70.5
     MAX_VISIBLE_ROWS = 6
+    LIST_BOTTOM_PAD = 14.0   # do fim da lista à base do card aberto
+    LIST_TAIL = 8.0          # o que a conta da área visível da lista desconta embaixo
+    # As medidas acima mudam com o `layout` do tema (ver _apply_layout_metrics); estas são as do desenho original
+    FLUENT_METRICS = {"HEADER_H": 48.5, "COLLAPSED_H": 50, "FIRST_ROW_OFFSET_Y": 70.5, "LIST_BOTTOM_PAD": 14.0,
+                      "LIST_TAIL": 8.0}
 
     SHADOW_MARGIN = 14
     SLIDE_TRAVEL_PX = 28
@@ -88,7 +94,7 @@ class VolumeMixerFlyout(QWidget):
         # Estado Master
         self.master_volume = 50
         self.master_muted = False
-        self.master_slider = FluentSlider(x_start=45.0, x_end=162.0, cy=24.5)
+        self.master_slider = FluentSlider(*DEFAULT_HEADER.slider, cy=24.5)
         self.master_slider.value = 50
         self.theme: MixerTheme = DEFAULT_THEME
         # Folga da janela transparente (esq., topo, dir., base) e quanto a arte passa do card em cima/embaixo;
@@ -105,6 +111,10 @@ class VolumeMixerFlyout(QWidget):
         # conteúdo antigo é tirada com o cartão e a arte omitidos.
         self._skin_tx: SkinTransition | None = None
         self._content_only = False
+        self._tx_from_h: float | None = None   # altura do card quando a troca começou (a altura vai na mola do card)
+        # Visual "Mínima" (layout "type", type_skin.py): movimentos pequenos e o arrasto para os lados em curso
+        self._type_fx = type_skin.TypeFx()
+        self._scrub: type_skin.Scrub | None = None
 
         # Âncora na tela e empilhamento com o Caps Lock no meio da tela: o mixer desce metade da altura do
         # Caps Lock (+ o espaço entre eles) para o PAR ficar centralizado; animado para os dois se afastarem juntos
@@ -208,7 +218,7 @@ class VolumeMixerFlyout(QWidget):
     def _target_expanded_height(self) -> float:
         """Calcula a altura ideal do container adaptando-se às linhas de apps e gavetas inline abertas."""
         total_rows_h = sum(r.get_target_height() for r in self._rows)
-        wanted = self.HEADER_H + self._master_drawer.target_extra_height() + total_rows_h + 14.0
+        wanted = self.HEADER_H + self._master_drawer.target_extra_height() + total_rows_h + self.LIST_BOTTOM_PAD
         return min(float(self.EXPANDED_MAX_H), max(self._collapsed_height(target=True), wanted))
 
     def _collapsed_height(self, target: bool = False) -> float:
@@ -234,14 +244,14 @@ class VolumeMixerFlyout(QWidget):
         current_h = (self._anim_card_h if self._anim_card_h > self._collapsed_height() + 0.5
                      else self._target_expanded_height())
         floor = 60.0 if self._master_drawer.extra_height() < 1.0 else 20.0
-        return max(floor, current_h - self._list_top() - 8.0)
+        return max(floor, current_h - self._list_top() - self.LIST_TAIL)
 
     def _target_visible_content_height(self) -> float:
         """Retorna a altura visível que o card terá ao final da transição."""
         target_h = self._target_expanded_height() if self.is_expanded else self._collapsed_height(target=True)
         extra = self._master_drawer.target_extra_height()
         floor = 60.0 if extra < 1.0 else 20.0
-        return max(floor, target_h - self.HEADER_H - extra - 8.0)
+        return max(floor, target_h - self.HEADER_H - extra - self.LIST_TAIL)
 
     # --- Gaveta de dispositivos do volume principal (botão direito no alto-falante) ---
 
@@ -467,12 +477,20 @@ class VolumeMixerFlyout(QWidget):
         if abs(self._stack_offset - self._stack_offset_target) > 0.3:
             self._start_anim_timer()
 
-    def _apply_theme(self, theme: MixerTheme, mode_switch: bool = False):
+    def _apply_theme(self, theme: MixerTheme, mode_switch: bool = False, showing: bool = False):
         """Propaga o tema ao cabeçalho e a todas as linhas. Não faz nada se o tema não mudou.
-        `mode_switch`: o Windows trocou de claro/escuro (visual "Windows"): dissolvência de modo em vez da de tema."""
+        `mode_switch`: o Windows trocou de claro/escuro (visual "Windows"): dissolvência de modo em vez da de tema.
+        `showing`: quem chama vai mostrar o flyout em seguida (`show_osd`), então uma saída em curso é desfeita e o
+        cartão ainda na tela conta como parado. Escolher um visual no Hub é um clique FORA do flyout: o monitor de
+        clique-fora (15 ms) às vezes via o aperto antes do pedido do Hub chegar e começava a esconder o flyout, e a
+        troca acontecia no corte, sem o "encolhe e salta" das figurinhas (de/para a Mínima, ao acaso)."""
         if theme is self.theme:
             return
-        settled = self.isVisible() and not self._is_hiding and self._slide_t >= 0.98   # já parado na tela
+        if showing:
+            on_screen = self._slide_t >= 0.5   # o mesmo limiar do clique-fora: abaixo disso o cartão já quase saiu
+        else:
+            on_screen = not self._is_hiding and self._slide_t >= 0.98   # já parado na tela
+        settled = self.isVisible() and on_screen
         if self.isVisible() and mode_switch:
             with mode_crossfade(self):
                 self._apply_theme_now(theme)
@@ -495,6 +513,7 @@ class VolumeMixerFlyout(QWidget):
         finally:
             self._content_only = False
         tx = SkinTransition(self.theme, theme, photo, self._card_rect().topLeft(), SKIN_SWITCH_MS)
+        self._tx_from_h = self._anim_card_h   # visuais de alturas diferentes: o card vai à nova na mola do cartão
 
         def relayout():
             self._skin_tx = tx
@@ -552,6 +571,7 @@ class VolumeMixerFlyout(QWidget):
             self.setUpdatesEnabled(False)
         try:
             self._skin_tx = None
+            self._tx_from_h = None
             self._update_margins()
             self._apply_window_canvas_size()
         finally:
@@ -560,7 +580,20 @@ class VolumeMixerFlyout(QWidget):
                 if self.isVisible():
                     self.repaint()
 
+    def _apply_layout_metrics(self, theme: MixerTheme):
+        """Altura do cabeçalho, do card fechado e onde a lista começa: dependem do desenho (`layout`) do tema."""
+        metrics = type_skin.METRICS if theme.layout == "type" else self.FLUENT_METRICS
+        for name, value in metrics.items():
+            setattr(self, name, value)
+        self._scrub = None
+        if theme.layout != "type":
+            self.unsetCursor()
+
+    def _settled_card_height(self) -> float:
+        return self._target_expanded_height() if self.is_expanded else self._collapsed_height(target=True)
+
     def _apply_theme_props(self, theme: MixerTheme):
+        self._apply_layout_metrics(theme)
         self.theme = theme
         self.master_slider.apply_colors(
             theme.accent, theme.thumb, theme.thumb_outer, theme.thumb_border, theme.track_inactive
@@ -574,6 +607,8 @@ class VolumeMixerFlyout(QWidget):
 
     def _apply_theme_now(self, theme: MixerTheme):
         self._apply_theme_props(theme)
+        if abs(self._expand_t - self._expand_target_t) <= 0.004:
+            self._anim_card_h = self._settled_card_height()   # outro desenho pode ter outra altura
         self._update_margins()
         # A janela SEMPRE acompanha as margens (mesmo com o flyout na tela, ex.: trocar de tema no Hub): o card
         # fica no mesmo ponto da tela por construção, então não há salto; sem isso o card sairia cortado.
@@ -636,6 +671,7 @@ class VolumeMixerFlyout(QWidget):
                 row.apply_theme(self.theme)
                 new_rows.append(row)
         self._rows = new_rows
+        self._type_fx.forget({r.app_id for r in new_rows})
         if self.isVisible() and any(r.slider.is_gliding() for r in new_rows):
             self._start_anim_timer()
         self._clamp_scroll()
@@ -731,7 +767,7 @@ class VolumeMixerFlyout(QWidget):
         Exibe o flyout animando de baixo para cima (estilo FluentFlyouts).
         Se já estiver visível, apenas atualiza os valores e renova o tempo de exposição.
         """
-        self._apply_theme(load_user_theme())  # relê só se algum arquivo do tema mudou
+        self._apply_theme(load_user_theme(), showing=True)  # relê só se algum arquivo do tema mudou
         # Quem pede para mostrar o flyout pode estar reagindo a um clique que ainda está apertado (o seletor de posição
         # do Hub age ao APERTAR). Esse aperto não é um "clique fora": sem isto, com o preview anterior ainda na tela
         # (o showEvent não roda), o monitor de clique-fora via o mesmo aperto e escondia o flyout recém-mostrado.
@@ -899,6 +935,13 @@ class VolumeMixerFlyout(QWidget):
                     self._anim_card_h = collapsed_h
                     needs_update = True
 
+        # 2.1 Troca de visual com outra altura (ex.: "Mínima"): o card vai à altura nova na mola do cartão
+        if (self._skin_tx is not None and self._tx_from_h is not None
+                and abs(self._expand_t - self._expand_target_t) <= 0.004):
+            goal = self._settled_card_height()
+            self._anim_card_h = self._tx_from_h + (goal - self._tx_from_h) * self._skin_tx.sample().morph
+            needs_update = True
+
         # 3. Interpolação suave de Scroll independente de FPS (rápida e fluida a 144 Hz)
         if abs(self._scroll_y - self._target_scroll_y) > 0.15:
             scroll_alpha = 1.0 - math.exp(-34.0 * dt)
@@ -922,6 +965,10 @@ class VolumeMixerFlyout(QWidget):
             needs_update = True
         else:
             self._scrollbar_opacity = self._scrollbar_target_opacity
+
+        # 5.0 Visual "Mínima": seta no hover, traço do mudo, cor do arrasto
+        if self.theme.layout == "type" and self._type_fx.busy(now):
+            needs_update = True
 
         # 5.1 Pulo do número em imagem (tema com `digits`)
         if self.theme.digits is not None and now - self._digits_pop_start < POP_DURATION_S:
@@ -1060,6 +1107,45 @@ class VolumeMixerFlyout(QWidget):
                 p.restore()
         p.setOpacity(base * content_a)
 
+        if th.layout == "type":
+            type_skin.paint(self, p, card_rect, bg_rect, radius, time.perf_counter(), animations_enabled())
+        else:
+            self._paint_fluent_content(p, th, card_rect, bg_rect, radius)
+
+        # 5. Figurinhas "above" (por cima de tudo, fora do recorte da lista)
+        if not self._content_only:
+            p.setOpacity(base)
+            for look, fx in art:
+                if look.stickers:
+                    paint_stickers(p, card_rect, look.stickers, above=True, fx=fx)
+            p.setOpacity(base * content_a)
+
+        # 6. Número do volume em imagem (tema com `digits`), com o pulo ao mudar
+        if th.digits is not None:
+            value = self.master_slider.value   # o pulo é por mudança de volume, não por número contado no deslize
+            now = time.perf_counter()
+            if value != self._digits_value:
+                if self._digits_value is not None and th.digits.pop:
+                    self._digits_pop_start = now
+                    self._start_anim_timer()
+                self._digits_value = value
+            paint_digits(p, card_rect, th.digits, self.master_slider.display_value(), self.master_muted,
+                         pop_amount(now - self._digits_pop_start))
+
+        # 7. Gaveta de dispositivos do volume principal, logo abaixo do cabeçalho. Por último, por cima da arte do
+        # tema: com `digits` o número em imagem pode descer do cabeçalho e cobriria os nomes dos dispositivos.
+        if self._master_drawer.extra_height() > 0.0:
+            p.save()
+            clip_path = QPainterPath()
+            clip_path.addRoundedRect(bg_rect, radius, radius)
+            p.setClipPath(clip_path)
+            self._master_drawer.draw_drawer(p, x0, y0 + self.HEADER_H)
+            p.restore()
+
+    def _paint_fluent_content(self, p: QPainter, th: MixerTheme, card_rect: QRectF, bg_rect: QRectF, radius: float):
+        """Cabeçalho (alto-falante, trilho, número, seta) e lista do desenho original."""
+        x0, y0 = card_rect.left(), card_rect.top()
+
         # 3. Cabeçalho: Controle Master (y0 .. y0 + 50)
         header_cy = y0 + 24.5
         self._draw_speaker_icon(p, x0 + 23.0, header_cy)
@@ -1071,7 +1157,8 @@ class VolumeMixerFlyout(QWidget):
         if th.digits is None:
             p.setFont(get_ui_font(14, QFont.Weight.Normal))
             p.setPen(th.muted_text if self.master_muted else th.text)
-            num_rect = QRectF(x0 + 167.0, header_cy - 11.0, 31.0, 22.0)
+            num_cx = x0 + self._header().number_center_x(FluentSlider.THUMB_OUTER_R)
+            num_rect = QRectF(num_cx - 15.5, header_cy - 11.0, 31.0, 22.0)
             p.drawText(
                 num_rect,
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
@@ -1106,36 +1193,6 @@ class VolumeMixerFlyout(QWidget):
 
             # Barra de rolagem lateral direita (x_rel = 232..235.5)
             self._draw_scrollbar(p, x0, y0, card_rect.height())
-            p.restore()
-
-        # 5. Figurinhas "above" (por cima de tudo, fora do recorte da lista)
-        if not self._content_only:
-            p.setOpacity(base)
-            for look, fx in art:
-                if look.stickers:
-                    paint_stickers(p, card_rect, look.stickers, above=True, fx=fx)
-            p.setOpacity(base * content_a)
-
-        # 6. Número do volume em imagem (tema com `digits`), com o pulo ao mudar
-        if th.digits is not None:
-            value = self.master_slider.value   # o pulo é por mudança de volume, não por número contado no deslize
-            now = time.perf_counter()
-            if value != self._digits_value:
-                if self._digits_value is not None and th.digits.pop:
-                    self._digits_pop_start = now
-                    self._start_anim_timer()
-                self._digits_value = value
-            paint_digits(p, card_rect, th.digits, self.master_slider.display_value(), self.master_muted,
-                         pop_amount(now - self._digits_pop_start))
-
-        # 7. Gaveta de dispositivos do volume principal, logo abaixo do cabeçalho. Por último, por cima da arte do
-        # tema: com `digits` o número em imagem pode descer do cabeçalho e cobriria os nomes dos dispositivos.
-        if self._master_drawer.extra_height() > 0.0:
-            p.save()
-            clip_path = QPainterPath()
-            clip_path.addRoundedRect(bg_rect, radius, radius)
-            p.setClipPath(clip_path)
-            self._master_drawer.draw_drawer(p, x0, y0 + self.HEADER_H)
             p.restore()
 
     def _paint_shadow(self, p: QPainter, card_rect: QRectF, th: MixerTheme, radius: float):
@@ -1310,7 +1367,7 @@ class VolumeMixerFlyout(QWidget):
         track_h = max(20.0, track_bottom - track_top)
         mx = self._max_scroll()
         total_rows_h = max(1.0, sum(r.get_total_height() for r in self._rows))
-        visible_h = max(60.0, card_h - self._list_top() - 8.0)
+        visible_h = max(60.0, card_h - self._list_top() - self.LIST_TAIL)
         ratio = min(1.0, visible_h / total_rows_h)
         thumb_h = max(28.0, track_h * ratio)
         scroll_ratio = max(0.0, min(1.0, self._scroll_y / mx)) if mx > 0.0 else 0.0
@@ -1347,6 +1404,8 @@ class VolumeMixerFlyout(QWidget):
         return QRectF(x0 + 11.0, y0 + 11.0, 25.0, 26.0)
 
     def _chevron_hit_rect(self, x0: float, y0: float) -> QRectF:
+        if self.theme.layout == "type":
+            return type_skin.chevron_rect(self._card_rect())
         return QRectF(x0 + self._header().chevron_x - 1.0, y0 + 10.0, 28.0, 28.0)
 
     def mousePressEvent(self, event):
@@ -1362,14 +1421,15 @@ class VolumeMixerFlyout(QWidget):
             self.toggle_master_drawer()
             return
 
+        if self.theme.layout == "type":
+            type_skin.press(self, event.button(), pt, card_rect)
+            return
+
         # Cliques dentro da gaveta de dispositivos do volume principal (✕, abas, dispositivos)
         md = self._master_drawer
         if md.is_routing_open and pt.y() > y0 + self.HEADER_H and pt.y() <= y0 + self._list_top():
             if event.button() == Qt.MouseButton.LeftButton and md.handle_drawer_press(pt, x0, y0 + self.HEADER_H):
-                self._clamp_scroll()
-                self._start_anim_timer()
-                self._notify_card_top()
-                self.update()
+                self._after_drawer_change()
             return
 
         # Interações de botão esquerdo no cabeçalho
@@ -1399,29 +1459,8 @@ class VolumeMixerFlyout(QWidget):
         # 4. Interação na gaveta do Mixer de Apps (quando expandida)
         if self._expand_t > 0.5 and pt.y() > y0 + self._list_top():
             # Scrollbar apenas no botão esquerdo
-            if event.button() == Qt.MouseButton.LeftButton and self._has_scrollable_content():
-                track_rect = self._scrollbar_track_rect(x0, y0, card_rect.height())
-                if track_rect.contains(pt):
-                    thumb_rect = self._scrollbar_thumb_rect(x0, y0, card_rect.height())
-                    self._dragging_scrollbar = True
-                    self._scrollbar_drag_start_y = pt.y()
-                    self._scrollbar_start_scroll = self._scroll_y
-                    self._scrollbar_target_opacity = 1.0
-                    self._scrollbar_fade_timer.stop()
-                    # Se clicou no track fora do thumb, centraliza o thumb na posição clicada
-                    if not thumb_rect.contains(pt):
-                        track_top = y0 + self._list_top() + 6.0
-                        track_bottom = y0 + card_rect.height() - 12.0
-                        track_h = max(20.0, track_bottom - track_top)
-                        thumb_h = thumb_rect.height()
-                        avail_travel = max(1.0, track_h - thumb_h)
-                        ratio = max(0.0, min(1.0, (pt.y() - track_top - thumb_h * 0.5) / avail_travel))
-                        self._target_scroll_y = ratio * self._max_scroll()
-                        self._scroll_y = self._target_scroll_y
-                        self._scrollbar_start_scroll = self._scroll_y
-                    self._start_anim_timer()
-                    self.update()
-                    return
+            if event.button() == Qt.MouseButton.LeftButton and self._press_scrollbar(pt, card_rect):
+                return
 
             curr_y = self._list_rows_top(y0)
             for idx, row in enumerate(self._rows):
@@ -1432,20 +1471,8 @@ class VolumeMixerFlyout(QWidget):
                     # A) Botão DIREITO: abre/fecha gaveta inline de roteamento (Opção B)
                     if event.button() == Qt.MouseButton.RightButton:
                         if row.icon_hit_rect(x0, cy).contains(pt):
-                            # Modo Accordion: fecha as outras para evitar poluição visual e excesso de rolagem
-                            for other in self._rows:
-                                if other is not row:
-                                    other.close_routing()
-                            if not row.is_routing_open:
-                                self._master_drawer.close_routing()
-                            row.handle_mouse_press(pt, Qt.MouseButton.RightButton, x0, curr_y)
-                            # Se a gaveta acabou de abrir, acomoda com auto-scroll e Guard Rail
-                            if row.is_routing_open:
-                                self._ensure_row_drawer_visible(row)
-                            else:
-                                self._clamp_scroll()
-                            self._start_anim_timer()
-                            self.update()
+                            row.last_x0, row.last_y_top = x0, curr_y
+                            self._toggle_row_routing(row)
                             return
 
                     # B) Botão ESQUERDO: mute no ícone, arrasto de volume ou cliques internos na gaveta
@@ -1470,21 +1497,80 @@ class VolumeMixerFlyout(QWidget):
 
                         # Cliques dentro da gaveta inline (botão ✕, abas de saída/entrada, pill switches)
                         if row.is_routing_open and row.handle_mouse_press(pt, Qt.MouseButton.LeftButton, x0, curr_y):
-                            if row.is_routing_open:
-                                self._ensure_row_drawer_visible(row)
-                            else:
-                                self._clamp_scroll()
-                            self._start_anim_timer()
-                            self.update()
+                            self._after_row_drawer_change(row)
                             return
 
                 curr_y += row_h
+
+    def _after_drawer_change(self):
+        """Clique na gaveta do volume principal mudou algo (aba, ✕, dispositivo): altura e lugar acompanham."""
+        self._clamp_scroll()
+        self._start_anim_timer()
+        self._notify_card_top()
+        self.update()
+
+    def _toggle_row_routing(self, row: AppVolumeRow):
+        """Abre/fecha a gaveta de dispositivos de um app (modo acordeão: fecha as outras, inclusive a do sistema)."""
+        for other in self._rows:
+            if other is not row:
+                other.close_routing()
+        if not row.is_routing_open:
+            self._master_drawer.close_routing()
+        row.toggle_routing()
+        # Se a gaveta acabou de abrir, acomoda com auto-scroll e Guard Rail
+        if row.is_routing_open:
+            self._ensure_row_drawer_visible(row)
+        else:
+            self._clamp_scroll()
+        self._start_anim_timer()
+        self.update()
+
+    def _after_row_drawer_change(self, row: AppVolumeRow):
+        if row.is_routing_open:
+            self._ensure_row_drawer_visible(row)
+        else:
+            self._clamp_scroll()
+        self._start_anim_timer()
+        self.update()
+
+    def _press_scrollbar(self, pt: QPointF, card_rect: QRectF) -> bool:
+        """Aperto na faixa da barra de rolagem: começa a arrastá-la (fora do polegar, pula para lá). Devolve se pegou."""
+        if not self._has_scrollable_content():
+            return False
+        x0, y0 = card_rect.left(), card_rect.top()
+        track_rect = self._scrollbar_track_rect(x0, y0, card_rect.height())
+        if not track_rect.contains(pt):
+            return False
+        thumb_rect = self._scrollbar_thumb_rect(x0, y0, card_rect.height())
+        self._dragging_scrollbar = True
+        self._scrollbar_drag_start_y = pt.y()
+        self._scrollbar_start_scroll = self._scroll_y
+        self._scrollbar_target_opacity = 1.0
+        self._scrollbar_fade_timer.stop()
+        # Se clicou no track fora do thumb, centraliza o thumb na posição clicada
+        if not thumb_rect.contains(pt):
+            track_top = y0 + self._list_top() + 6.0
+            track_bottom = y0 + card_rect.height() - 12.0
+            track_h = max(20.0, track_bottom - track_top)
+            thumb_h = thumb_rect.height()
+            avail_travel = max(1.0, track_h - thumb_h)
+            ratio = max(0.0, min(1.0, (pt.y() - track_top - thumb_h * 0.5) / avail_travel))
+            self._target_scroll_y = ratio * self._max_scroll()
+            self._scroll_y = self._target_scroll_y
+            self._scrollbar_start_scroll = self._scroll_y
+        self._start_anim_timer()
+        self.update()
+        return True
 
     def mouseMoveEvent(self, event):
         pt = self._card_point(event.position())
         card_rect = self._card_rect()
         x0, y0 = card_rect.left(), card_rect.top()
         self._restart_hide_timer()
+
+        if self.theme.layout == "type":
+            self._type_mouse_move(pt, card_rect)
+            return
 
         # 1. Arrastando Slider Master
         if self.master_slider.is_dragging:
@@ -1506,46 +1592,17 @@ class VolumeMixerFlyout(QWidget):
             return
 
         # 3. Arrastando Scrollbar
-        if self._dragging_scrollbar and self._has_scrollable_content():
-            track_top = y0 + self._list_top() + 6.0
-            track_bottom = y0 + card_rect.height() - 12.0
-            track_h = max(20.0, track_bottom - track_top)
-            thumb_rect = self._scrollbar_thumb_rect(x0, y0, card_rect.height())
-            thumb_h = max(28.0, thumb_rect.height())
-            avail_travel = max(1.0, track_h - thumb_h)
-            dy = pt.y() - self._scrollbar_drag_start_y
-            mx = self._max_scroll()
-            self._target_scroll_y = max(0.0, min(mx, self._scrollbar_start_scroll + (dy / avail_travel) * mx))
-            self._scroll_y = self._target_scroll_y
-            self.update()
+        if self._drag_scrollbar(pt, card_rect):
             return
 
         # 4. Atualização de estados de Hover e Tooltips
-        changed = False
         spk_hov = self._speaker_hit_rect(x0, y0).contains(pt)
         chv_hov = self._chevron_hit_rect(x0, y0).contains(pt)
         self.master_slider.set_geometry(*self._master_span(x0), y0 + 24.5)
         ms_hov = self.master_slider.contains(pt)
 
         # Hover na scrollbar
-        if self._has_scrollable_content() and self._expand_t > 0.5 and pt.y() > y0 + self._list_top():
-            track_rect = self._scrollbar_track_rect(x0, y0, card_rect.height())
-            sb_hov = track_rect.contains(pt)
-            if sb_hov != self._scrollbar_hovered:
-                self._scrollbar_hovered = sb_hov
-                changed = True
-                if sb_hov:
-                    self._scrollbar_target_opacity = 1.0
-                    self._scrollbar_fade_timer.stop()
-                else:
-                    if not self._dragging_scrollbar:
-                        self._scrollbar_fade_timer.start(800)
-        else:
-            if self._scrollbar_hovered:
-                self._scrollbar_hovered = False
-                changed = True
-                if not self._dragging_scrollbar:
-                    self._scrollbar_fade_timer.start(800)
+        changed = self._update_scrollbar_hover(pt, card_rect)
 
         changed = (
             changed
@@ -1590,6 +1647,59 @@ class VolumeMixerFlyout(QWidget):
             self._start_anim_timer()
             self.update()
 
+    def _type_mouse_move(self, pt: QPointF, card_rect: QRectF):
+        """Mouse no visual "Mínima": arrasto para os lados, barra de rolagem, seta e gavetas."""
+        if type_skin.drag(self, pt) or self._drag_scrollbar(pt, card_rect):
+            return
+        changed = self._update_scrollbar_hover(pt, card_rect)
+        if type_skin.hover(self, pt, card_rect, time.perf_counter(), animations_enabled()):
+            changed = True
+        if changed:
+            self._start_anim_timer()
+            self.update()
+
+    def _drag_scrollbar(self, pt: QPointF, card_rect: QRectF) -> bool:
+        """Arrastando a barra de rolagem: rola a lista. Devolve se havia arrasto."""
+        if not (self._dragging_scrollbar and self._has_scrollable_content()):
+            return False
+        x0, y0 = card_rect.left(), card_rect.top()
+        track_top = y0 + self._list_top() + 6.0
+        track_bottom = y0 + card_rect.height() - 12.0
+        track_h = max(20.0, track_bottom - track_top)
+        thumb_rect = self._scrollbar_thumb_rect(x0, y0, card_rect.height())
+        thumb_h = max(28.0, thumb_rect.height())
+        avail_travel = max(1.0, track_h - thumb_h)
+        dy = pt.y() - self._scrollbar_drag_start_y
+        mx = self._max_scroll()
+        self._target_scroll_y = max(0.0, min(mx, self._scrollbar_start_scroll + (dy / avail_travel) * mx))
+        self._scroll_y = self._target_scroll_y
+        self.update()
+        return True
+
+    def _update_scrollbar_hover(self, pt: QPointF, card_rect: QRectF) -> bool:
+        """Mouse sobre a faixa da barra de rolagem: ela aparece; ao sair, some depois de um tempo. Devolve se mudou."""
+        x0, y0 = card_rect.left(), card_rect.top()
+        changed = False
+        if self._has_scrollable_content() and self._expand_t > 0.5 and pt.y() > y0 + self._list_top():
+            track_rect = self._scrollbar_track_rect(x0, y0, card_rect.height())
+            sb_hov = track_rect.contains(pt)
+            if sb_hov != self._scrollbar_hovered:
+                self._scrollbar_hovered = sb_hov
+                changed = True
+                if sb_hov:
+                    self._scrollbar_target_opacity = 1.0
+                    self._scrollbar_fade_timer.stop()
+                else:
+                    if not self._dragging_scrollbar:
+                        self._scrollbar_fade_timer.start(800)
+        else:
+            if self._scrollbar_hovered:
+                self._scrollbar_hovered = False
+                changed = True
+                if not self._dragging_scrollbar:
+                    self._scrollbar_fade_timer.start(800)
+        return changed
+
     TOOLTIP_HIDE_DELAY_MS = 150
 
     def _hide_app_tooltip(self):
@@ -1612,6 +1722,9 @@ class VolumeMixerFlyout(QWidget):
         pt = self._card_point(event.position())
         card_rect = self._card_rect()
         x0, y0 = card_rect.left(), card_rect.top()
+
+        if self.theme.layout == "type":
+            type_skin.release(self)
 
         if self._chevron_pressed:
             self._chevron_pressed = False
@@ -1651,6 +1764,11 @@ class VolumeMixerFlyout(QWidget):
             row.slider.is_hovered = False
         far = QPointF(-1e5, -1e5)
         self._master_drawer.handle_drawer_move(far, 0.0, 0.0)   # limpa o hover da gaveta do volume principal
+        if self.theme.layout == "type":
+            now, animate = time.perf_counter(), animations_enabled()
+            self._type_fx.hover.set(0.0, now, animate)
+            self._type_fx.chevron.set(0.0, now, animate)
+            self.unsetCursor()
         self._start_anim_timer()
         self._restart_hide_timer()
         self.update()
@@ -1693,7 +1811,10 @@ class VolumeMixerFlyout(QWidget):
             return
 
         # Sobre o slider de um app: ajusta o volume dele (+-2%, como o Master). Fora dos sliders a roda rola a lista.
-        row = self._row_slider_at(pt, card_rect)
+        if self.theme.layout == "type":
+            row = type_skin.row_at(self, pt, card_rect)
+        else:
+            row = self._row_slider_at(pt, card_rect)
         if row is not None:
             step = 2 if delta > 0 else -2
             new_val = max(0, min(100, row.slider.value + step))

@@ -15,7 +15,8 @@ meio na foto (um anel de cor cortado pela margem do seletor mostraria só um arc
 chegar). Sem "Efeitos de animação" do Windows, quem chama aplica a cor direto e nem usa esta camada.
 """
 
-from PySide6.QtCore import QEasingCurve, QEvent, QRect, QRectF, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QRect, QRectF, Qt
+from app.core.clock_animation import ClockAnimation
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
@@ -32,7 +33,7 @@ class AccentWipe(QWidget):
         self._snapshot: QPixmap | None = None
         self._progress = 0.0
         self._exclude = QRegion()
-        self._anim = QVariantAnimation(self)
+        self._anim = ClockAnimation(self)
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
         self._anim.setDuration(DURATION_MS)

@@ -8,7 +8,7 @@ Diretrizes Impeccable (Operate/Tool Mode):
 """
 
 import ctypes
-from PySide6.QtCore import Qt, Signal, QSize, QRectF, QEasingCurve, QVariantAnimation
+from PySide6.QtCore import Qt, Signal, QSize, QRectF, QEasingCurve
 from PySide6.QtGui import (
     QKeyEvent,
     QFont,
@@ -16,6 +16,7 @@ from PySide6.QtGui import (
     QPainter,
     QColor,
     QPainterPath,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QWidget,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
+from app.core.clock_animation import ClockAnimation
 from app.core.i18n import t
 from app.core.typography import get_ui_font
 from app.core.widget_animator import animations_enabled
@@ -53,6 +55,8 @@ class KeyBadge(QWidget):
         self._text = text
         self._theme = theme
         self._font = get_ui_font(12, QFont.Weight.DemiBold)
+        self._pm: QPixmap | None = None
+        self._pm_key: tuple | None = None
         self.setFont(self._font)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
@@ -70,25 +74,33 @@ class KeyBadge(QWidget):
         self.update()
 
     def paintEvent(self, event):
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        dpr = self.devicePixelRatioF() or 1.0
+        key = (w, h, dpr, self._text, self._theme.panel2, self._theme.line, self._theme.text)
+        if self._pm is None or self._pm_key != key:
+            pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.GlobalColor.transparent)
+            qp = QPainter(pm)
+            qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            qp.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+            path = QPainterPath()
+            path.addRoundedRect(rect, 5.0, 5.0)
+            qp.fillPath(path, QColor(self._theme.panel2))
+            qp.setPen(QColor(self._theme.line))
+            qp.drawPath(path)
+            qp.setPen(QColor(self._theme.text))
+            qp.setFont(self._font)
+            qp.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._text)
+            qp.end()
+            self._pm = pm
+            self._pm_key = key
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-
-        # Fundo do keycap com cantos arredondados
-        path = QPainterPath()
-        path.addRoundedRect(rect, 5.0, 5.0)
-        p.fillPath(path, QColor(self._theme.panel2))
-
-        # Borda sutil de tecla física (leve realce na base)
-        p.setPen(QColor(self._theme.line))
-        p.drawPath(path)
-
-        # Texto centrado e nítido
-        p.setPen(QColor(self._theme.text))
-        p.setFont(self._font)
-        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._text)
+        p.drawPixmap(0, 0, self._pm)
+        p.end()
 
 
 class RecordingBadge(QWidget):
@@ -151,7 +163,7 @@ class ShortcutPicker(QWidget):
         self._theme = theme
         self._is_recording = False
         self._pending: str | None = None     # atalho que o Windows já usa, esperando o "Substituir"
-        self._rows_anim: QVariantAnimation | None = None
+        self._rows_anim: ClockAnimation | None = None
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
@@ -363,7 +375,7 @@ class ShortcutPicker(QWidget):
             self.fold_hint.set_open(hint)
             self.fold_warn.set_open(warn)
             return
-        anim = QVariantAnimation(self)
+        anim = ClockAnimation(self)
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
         anim.setDuration(ROWS_MS)

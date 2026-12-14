@@ -48,7 +48,7 @@ class LockKeysPage(BaseHubPage):
         title_row = QHBoxLayout()
         title_row.setSpacing(6)
         title_row.addWidget(self.t_title)
-        self.oem_help = HelpBadge(t("keys_oem_osd_help"), theme=self._theme)
+        self.oem_help = HelpBadge(t("keys_oem_osd_help"), theme=self._theme, key="keys_oem_osd_help")
         title_row.addWidget(self.oem_help, alignment=Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch()
         t_info.addLayout(title_row)

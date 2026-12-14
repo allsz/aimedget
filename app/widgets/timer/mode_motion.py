@@ -5,9 +5,17 @@ e o rótulo troca como os textos do Clima. Puro (sem Qt): a skin pergunta o esta
 Regra (variação "Como no Clima", escolhida no protótipo `mockups/timer-mode-digits.html`): compara o tempo mostrado
 antes e depois da troca; do primeiro caractere diferente até o fim, cada número novo sobe `DIGIT_DISTANCE` px e
 aparece (`EASE_DIGIT`, 500 ms, passa um pouco e volta). Os dois últimos números começam 70 e 140 ms depois.
-Só a troca de MODO anima: a contagem correndo segundo a segundo não pula nada.
+Só a troca de MODO anima: a contagem correndo segundo a segundo não pula nada. Um rótulo que muda sem trocar de modo
+(o Temporizador acabando, outro horário no Alarme armado) usa só a troca do rótulo (`ModeChange.start_label`).
+
+Armar e desarmar o Alarme ("Voo do horário", escolhido em `mockups/shinra-alarm-arm-label.html`, estilo 04): é
+`ArmFlight`. Ao armar, as horas e os minutos dos números grandes voam até o lugar do nome na mola SLIDE (420/34),
+encolhendo, enquanto "Alarme" some e a contagem regressiva entra por baixo; desarmar faz o caminho de volta.
 """
 
+from dataclasses import dataclass
+
+from app.core import motion_curves as mc
 from app.widgets.timer.time_layout import COLON_KEYS, slot_texts
 from app.widgets.weather import motion as mo
 
@@ -56,6 +64,11 @@ class ModeChange:
         if old_label != new_label:
             self.label_old, self.label_new, self.label_t0 = old_label, new_label, now
 
+    def start_label(self, old_label: str, new_label: str, now: float):
+        """Só o rótulo troca (o modo é o mesmo): o antigo sai para cima, o novo entra de baixo."""
+        if old_label != new_label:
+            self.label_old, self.label_new, self.label_t0 = old_label, new_label, now
+
     def char_state(self, key: str, i: int, now: float) -> tuple:
         """(deslocamento y em px do cartão no tamanho padrão, opacidade) do caractere i do campo `key`."""
         row = self.starts.get(key)
@@ -82,3 +95,91 @@ class ModeChange:
     def clear(self):
         self.starts = {}
         self.label_t0 = PAST
+
+
+# --- Armar / desarmar o Alarme -------------------------------------------------------------------------------------------
+
+ARM_SPRING = mc.SLIDE        # o voo do horário (sem passar do ponto de forma visível)
+ARM_WORD_DY = 3.0            # "Alarme" sobe/desce isso (px do tamanho padrão) ao sair/voltar
+ARM_COUNT_DY = 6.0           # a contagem entra de / sai para baixo isso
+
+
+@dataclass(frozen=True)
+class ArmFx:
+    """Um quadro do voo. `k` = onde está o horário que voa: 0 nos números grandes, 1 no lugar do nome."""
+    k: float
+    word: str             # o nome desarmado ("ALARME"), saindo ou voltando
+    time_text: str        # o horário no canto ("07:30")
+    idle_seconds: float   # o que os números mostram desarmados (o horário)
+    count_seconds: float | None   # a contagem que sai ao desarmar (None: a de agora)
+    word_op: float
+    word_dy: float
+    rest_op: float        # os segundos do horário (":00"), que não voam
+    count_op: float
+    count_dy: float
+    src_op: float         # o horário com o desenho dos números grandes
+    dst_op: float         # o horário com o desenho do nome (os dois cruzam no meio do voo)
+
+
+FLIGHT_KEYS = ("hours", "colon1", "minutes")   # o que voa: HH:MM
+REST_KEYS = ("colon2", "seconds")                # o que fica e some/volta
+
+
+class ArmFlight:
+    """Estado do voo em curso (puro, sem Qt). `direction` 1 = armando, -1 = desarmando."""
+
+    def __init__(self):
+        self.t0 = PAST
+        self.direction = 1
+        self.word = ""
+        self.time_text = ""
+        self.idle_seconds = 0.0
+        self.count_seconds: float | None = None
+
+    @staticmethod
+    def duration() -> float:
+        return mc.spring_duration(ARM_SPRING)
+
+    def start(self, direction: int, word: str, time_text: str, idle_seconds: float, count_seconds: float | None,
+              now: float):
+        current = self.fx(now) if self.busy(now) else None
+        if current is not None and direction != self.direction:
+            # meia-volta no meio do voo: o horário continua de onde está, no sentido novo (a mola não é linear, então
+            # procura o ponto da curva nova que tem a mesma posição)
+            want = current.k if direction > 0 else 1.0 - current.k
+            u = next((i / 400.0 for i in range(401) if mc.spring(i / 400.0, ARM_SPRING) >= want), 1.0)
+            self.t0 = now - u * self.duration()
+        else:
+            self.t0 = now
+        self.direction = 1 if direction > 0 else -1
+        self.word, self.time_text = word, time_text
+        self.idle_seconds, self.count_seconds = float(idle_seconds), count_seconds
+
+    def busy(self, now: float) -> bool:
+        return now < self.t0 + self.duration()
+
+    def clear(self):
+        self.t0 = PAST
+
+    def fx(self, now: float) -> ArmFx | None:
+        if not self.busy(now):
+            return None
+        p = mc.spring(mc.clamp((now - self.t0) / self.duration()), ARM_SPRING)
+        if self.direction > 0:
+            out = mc.span(p, 0.0, 0.3)
+            word_op, word_dy = 1.0 - out, -ARM_WORD_DY * out
+            rest_op = 1.0 - mc.span(p, 0.0, 0.25)
+            q = mc.ease_out(mc.span(p, 0.35, 1.0))
+            count_op, count_dy = q, ARM_COUNT_DY * (1.0 - q)
+            k = p
+        else:
+            q = mc.ease_in(mc.span(p, 0.0, 0.4))
+            count_op, count_dy = 1.0 - q, ARM_COUNT_DY * q
+            rest_op = mc.span(p, 0.75, 1.0)
+            back = mc.span(p, 0.7, 1.0)
+            word_op, word_dy = back, ARM_WORD_DY * (1.0 - back)
+            k = 1.0 - p
+        return ArmFx(k=k, word=self.word, time_text=self.time_text, idle_seconds=self.idle_seconds,
+                     count_seconds=self.count_seconds, word_op=word_op, word_dy=word_dy, rest_op=rest_op,
+                     count_op=count_op, count_dy=count_dy,
+                     src_op=1.0 - mc.span(k, 0.45, 0.85), dst_op=mc.span(k, 0.25, 0.65))

@@ -12,25 +12,24 @@ por `ADAPT_TO_BACKDROP`.
 
 - Janela ultraleve: sem moldura, sem foco, sempre no topo e transparente a cliques
   (nunca rouba o scroll nem o clique do widget abaixo).
-- Sem timers de animação contínuos: fades via QPropertyAnimation e valor da barra via
-  QVariantAnimation curta. Em repouso a janela está oculta e não consome CPU.
+- Sem timers de animação contínuos: fade e valor da barra são `ClockAnimation` curtas (no vblank do monitor). Em
+  repouso a janela está oculta e não consome CPU.
 """
 
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QPoint,
-    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
     Qt,
     QTimer,
-    QVariantAnimation,
 )
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from app.core.clock_animation import ClockAnimation
 from app.core.contrast import image_luminance
 from app.core.osd_anchor import (
     EDGE_GAP,
@@ -131,12 +130,13 @@ class MusicVolumeOSD(QWidget):
         self._on_light = False    # fundo claro => variante grafite (só com ADAPT_TO_BACKDROP)
         self._shown_value = 0.0   # valor animado (0..100)
 
-        self._value_anim = QVariantAnimation(self)
+        self._value_anim = ClockAnimation(self)
         self._value_anim.setDuration(VALUE_ANIM_MS)
         self._value_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._value_anim.valueChanged.connect(self._on_value_anim)
 
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade = ClockAnimation(self)
+        self._fade.valueChanged.connect(self.setWindowOpacity)
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.finished.connect(self._on_fade_finished)
         self._fading_out = False

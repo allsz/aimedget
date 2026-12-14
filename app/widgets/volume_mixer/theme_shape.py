@@ -48,8 +48,13 @@ NUMBER_CY = 24.5
 @dataclass(frozen=True)
 class Header:
     """Onde ficam, no cabeçalho do card (x em px do card), a faixa do volume principal e o botão da seta."""
-    slider: tuple[float, float] = (45.0, 162.0)
+    slider: tuple[float, float] = (45.0, 156.0)
     chevron_x: float = 203.0
+
+    def number_center_x(self, thumb_r: float) -> float:
+        """Centro do número do volume: no meio do vão entre o botão do slider em 100% e a seta, com folga igual
+        dos dois lados (o botão passa `thumb_r` do fim da faixa)."""
+        return (self.slider[1] + thumb_r + self.chevron_x) / 2.0
 
 
 DEFAULT_HEADER = Header()

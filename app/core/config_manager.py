@@ -1,6 +1,9 @@
+import atexit
 import json
 import logging
 import os
+import threading
+import weakref
 from typing import Any, Optional, Tuple
 
 from app.core.paths import get_app_data_dir
@@ -10,6 +13,36 @@ from app.core.screen_metrics import (
 )
 
 logger = logging.getLogger(__name__)
+
+_SAVE_COALESCE_S = 0.12
+_PENDING_WRITERS: "dict[str, weakref.ReferenceType[ConfigManager]]" = {}
+_PENDING_LOCK = threading.Lock()
+# Testes ligam (tests/conftest.py): grava na hora, na thread que chamou. Com a thread de disco, um teste lia o arquivo
+# antes da gravação, ou ela caía depois que a pasta temporária já era de outro teste (estado vazando entre testes).
+SYNC_WRITES = False
+
+
+def _norm_path(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _flush_pending_writer(path: str) -> None:
+    with _PENDING_LOCK:
+        ref = _PENDING_WRITERS.get(_norm_path(path))
+    owner = ref() if ref is not None else None
+    if owner is not None:
+        owner.flush_save()
+
+
+@atexit.register
+def flush_all_pending() -> None:
+    """Conclui toda gravação pendente (saída do app). Um só registro: atexit por instância prendia cada uma."""
+    with _PENDING_LOCK:
+        refs = list(_PENDING_WRITERS.values())
+    for ref in refs:
+        owner = ref()
+        if owner is not None:
+            owner.flush_save()
 
 
 class ConfigManager:
@@ -22,9 +55,21 @@ class ConfigManager:
     def __init__(self, filename: str = "settings.json"):
         self.config_dir = get_app_data_dir()
         self.config_path = os.path.join(self.config_dir, filename)
+        self._save_lock = threading.Lock()
+        self._write_io_lock = threading.Lock()
+        self._save_event = threading.Event()
+        self._save_done = threading.Event()
+        self._save_done.set()
+        self._pending_payload: Optional[tuple[str, str, str]] = None
+        self._writer_thread: Optional[threading.Thread] = None
+        # Outro gerenciador do mesmo arquivo com gravação pendente: conclui antes de ler (e de decidir se é nova)
+        _flush_pending_writer(self.config_path)
+        # Sem configurações ao abrir = primeira instalação (as Novidades da versão não aparecem nela)
+        self.fresh_install = not os.path.exists(self.config_path)
         self._data: dict[str, Any] = self._load()
 
     def _load(self) -> dict[str, Any]:
+        _flush_pending_writer(self.config_path)
         if os.path.exists(self.config_path):
             try:
                 with open(self.config_path, "r", encoding="utf-8") as f:
@@ -79,18 +124,71 @@ class ConfigManager:
             }
         }
 
-    def _save(self):
+    @staticmethod
+    def _write_disk(config_dir: str, config_path: str, raw_json: str):
+        """Grava no disco. Quem chama segura `_write_io_lock`."""
         try:
-            os.makedirs(self.config_dir, exist_ok=True)
-            tmp_path = self.config_path + ".tmp"
+            os.makedirs(config_dir, exist_ok=True)
+            # Formata legível (indent=2) apenas fora da thread GUI
+            formatted = json.dumps(json.loads(raw_json), indent=2, ensure_ascii=False)
+            tmp_path = config_path + ".tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, indent=2, ensure_ascii=False)
-            if os.path.exists(self.config_path):
-                os.replace(tmp_path, self.config_path)
+                f.write(formatted)
+            if os.path.exists(config_path):
+                os.replace(tmp_path, config_path)
             else:
-                os.rename(tmp_path, self.config_path)
+                os.rename(tmp_path, config_path)
         except Exception as e:
-            logger.error("Erro ao salvar configurações em %s: %s", self.config_path, e)
+            logger.error("Erro ao salvar configurações em %s: %s", config_path, e)
+
+    def _drain(self):
+        """Grava o pendente, se houver. A trava de disco vem ANTES de pegar o pendente: assim, quem chama depois de
+        outra thread já ter pego o conteúdo espera a gravação dela terminar, em vez de voltar com o disco velho."""
+        with self._write_io_lock:
+            with self._save_lock:
+                payload = self._pending_payload
+                self._pending_payload = None
+            if payload is not None:
+                self._write_disk(*payload)
+            with self._save_lock:
+                if self._pending_payload is None:
+                    self._save_done.set()
+
+    def _writer_loop(self):
+        while True:
+            self._save_event.wait()
+            # Agrupa múltiplas gravações seguidas (ex.: arrastar/redimensionar) sem travar a thread GUI
+            self._save_event.clear()
+            self._save_event.wait(timeout=_SAVE_COALESCE_S)
+            self._save_event.clear()
+            self._drain()
+
+    def flush_save(self):
+        """Conclui no disco, agora, qualquer gravação pendente ou em curso."""
+        self._drain()
+
+    def _save(self):
+        # json.dumps sem indent usa a extensão C (_json) do Python: ~0,3 ms na thread GUI (vs ~43 ms de deepcopy!)
+        raw_json = json.dumps(self._data, ensure_ascii=False)
+        cfg_dir = os.path.dirname(self.config_path) or self.config_dir
+        cfg_path = self.config_path
+        if SYNC_WRITES:
+            with self._write_io_lock:
+                with self._save_lock:
+                    self._pending_payload = None
+                self._write_disk(cfg_dir, cfg_path, raw_json)
+            return
+        with _PENDING_LOCK:
+            _PENDING_WRITERS[_norm_path(cfg_path)] = weakref.ref(self)
+        with self._save_lock:
+            self._pending_payload = (cfg_dir, cfg_path, raw_json)
+            self._save_done.clear()
+            if self._writer_thread is None or not self._writer_thread.is_alive():
+                self._writer_thread = threading.Thread(
+                    target=self._writer_loop, name="Aimedget-ConfigWriter", daemon=True
+                )
+                self._writer_thread.start()
+        self._save_event.set()
 
     def get(self, key: str, default: Any = None) -> Any:
         return self._data.get(key, default)
@@ -98,6 +196,16 @@ class ConfigManager:
     def set(self, key: str, value: Any):
         self._data[key] = value
         self._save()
+
+    # --- Novidades (modal depois de uma atualização) ---
+
+    def get_whats_new_seen(self) -> Optional[str]:
+        """A versão ("maior.menor") cujas novidades o usuário já viu; None = nunca registrada."""
+        val = self._data.get("whats_new_seen")
+        return str(val) if val else None
+
+    def set_whats_new_seen(self, key: str):
+        self.set("whats_new_seen", str(key))
 
     # --- Helpers de Configuração: Music Widget ---
 
@@ -180,12 +288,24 @@ class ConfigManager:
         music_cfg[key] = None if shape is None else [round(float(shape[0]), 1), round(float(shape[1]), 1)]
         self._save()
 
-    def get_music_group_side(self) -> Optional[Tuple[str, float]]:
+    # --- APIs genéricas de skins / tamanho / grupo por widget (reuso entre Music, Timer e futuros widgets) ---
+
+    def get_widget_active_skin(self, section: str, default: str) -> str:
+        return str(self._data.get(section, {}).get("active_skin", default))
+
+    def set_widget_active_skin(self, section: str, skin_name: str):
+        cfg = self._data.setdefault(section, {})
+        if cfg.get("active_skin") == str(skin_name):
+            return   # evita reescrever o arquivo inteiro se nada mudou
+        cfg["active_skin"] = str(skin_name)
+        self._save()
+
+    def get_widget_group_side(self, section: str) -> Optional[Tuple[str, float]]:
         """
-        O lado que o "Igualar tamanho" da ancoragem deu ao Music: ("w" | "h", px de tela). Vale para qualquer skin
-        enquanto o Music está num grupo, sem mexer no tamanho lembrado de cada uma.
+        Lado imposto por uma stack ancorada com "Igualar tamanho": ("w" | "h", px de tela do cartão).
+        Vale enquanto o widget está num grupo, sem alterar o tamanho lembrado de cada skin.
         """
-        val = self._data.get("music_widget", {}).get("group_side")
+        val = self._data.get(section, {}).get("group_side")
         if isinstance(val, (list, tuple)) and len(val) >= 2 and val[0] in ("w", "h"):
             try:
                 return str(val[0]), float(val[1])
@@ -193,25 +313,60 @@ class ConfigManager:
                 return None
         return None
 
-    def set_music_group_side(self, side: Optional[Tuple[str, float]]):
-        music_cfg = self._data.setdefault("music_widget", {})
-        music_cfg["group_side"] = None if side is None else [str(side[0]), round(float(side[1]), 1)]
+    def set_widget_group_side(self, section: str, side: Optional[Tuple[str, float]]):
+        cfg = self._data.setdefault(section, {})
+        new_val = None if side is None else [str(side[0]), round(float(side[1]), 1)]
+        if cfg.get("group_side") == new_val:
+            return
+        cfg["group_side"] = new_val
         self._save()
+
+    def get_widget_skin_size(self, section: str, skin_id: str, default_skin: str = "windows") -> Optional[Tuple[int, int]]:
+        """Tamanho salvo individualmente para `skin_id` em `section["skin_sizes"]` (com fallback legado único)."""
+        cfg = self._data.get(section, {})
+        skin_sizes = cfg.get("skin_sizes")
+        if isinstance(skin_sizes, dict):
+            val = skin_sizes.get(str(skin_id))
+            if isinstance(val, (list, tuple)) and len(val) >= 2:
+                try:
+                    return (int(val[0]), int(val[1]))
+                except (ValueError, TypeError):
+                    pass
+        if not skin_sizes and str(skin_id) == str(cfg.get("active_skin", default_skin)):
+            legacy = cfg.get("size")
+            if isinstance(legacy, (list, tuple)) and len(legacy) >= 2:
+                try:
+                    return (int(legacy[0]), int(legacy[1]))
+                except (ValueError, TypeError):
+                    pass
+        return None
+
+    def save_widget_skin_size(self, section: str, w: int, h: int, skin_id: Optional[str] = None):
+        cfg = self._data.setdefault(section, {})
+        pair = [int(w), int(h)]
+        cfg["size"] = pair
+        if skin_id is not None:
+            skin_sizes = cfg.setdefault("skin_sizes", {})
+            if not isinstance(skin_sizes, dict):
+                skin_sizes = cfg["skin_sizes"] = {}
+            skin_sizes[str(skin_id)] = list(pair)
+        self._save()
+
+    def get_music_group_side(self) -> Optional[Tuple[str, float]]:
+        return self.get_widget_group_side("music_widget")
+
+    def set_music_group_side(self, side: Optional[Tuple[str, float]]):
+        self.set_widget_group_side("music_widget", side)
 
     def is_music_scale_auto(self) -> bool:
         """Indica se a escala do Music Widget está no modo de detecção automática."""
         return self.get_music_scale() is None
 
     def get_active_skin(self, default: str = "vinyl") -> str:
-        music_cfg = self._data.get("music_widget", {})
-        return str(music_cfg.get("active_skin", default))
+        return self.get_widget_active_skin("music_widget", default)
 
     def set_active_skin(self, skin_name: str):
-        music_cfg = self._data.setdefault("music_widget", {})
-        if music_cfg.get("active_skin") == str(skin_name):
-            return   # a partida re-grava a skin atual: não reescreve o arquivo inteiro à toa
-        music_cfg["active_skin"] = str(skin_name)
-        self._save()
+        self.set_widget_active_skin("music_widget", skin_name)
 
     def get_active_widget_skins(self) -> list[str]:
         """
@@ -397,9 +552,12 @@ class ConfigManager:
         timer_cfg["position"] = [int(x), int(y)]
         self._save()
 
-    def get_timer_saved_size(self, screen=None) -> Tuple[int, int]:
-        timer_cfg = self._data.get("timer_widget", {})
-        size = timer_cfg.get("size")
+    def get_timer_saved_size(self, screen=None, skin_id: Optional[str] = None) -> Tuple[int, int]:
+        if skin_id is not None:
+            saved = self.get_widget_skin_size("timer_widget", skin_id, default_skin="windows")
+            return saved if saved is not None else get_auto_timer_size(screen=screen)
+
+        size = self._data.get("timer_widget", {}).get("size")
         if isinstance(size, (list, tuple)) and len(size) >= 2:
             try:
                 return (int(size[0]), int(size[1]))
@@ -407,10 +565,14 @@ class ConfigManager:
                 pass
         return get_auto_timer_size(screen=screen)
 
-    def save_timer_size(self, w: int, h: int):
-        timer_cfg = self._data.setdefault("timer_widget", {})
-        timer_cfg["size"] = [int(w), int(h)]
-        self._save()
+    def save_timer_size(self, w: int, h: int, skin_id: Optional[str] = None):
+        self.save_widget_skin_size("timer_widget", w, h, skin_id=skin_id)
+
+    def get_timer_group_side(self) -> Optional[Tuple[str, float]]:
+        return self.get_widget_group_side("timer_widget")
+
+    def set_timer_group_side(self, side: Optional[Tuple[str, float]]):
+        self.set_widget_group_side("timer_widget", side)
 
     def is_timer_size_auto(self) -> bool:
         return bool(self._data.get("timer_widget", {}).get("size_auto", False))
@@ -462,15 +624,10 @@ class ConfigManager:
         self._save()
 
     def get_timer_active_skin(self, default: str = "windows") -> str:
-        timer_cfg = self._data.get("timer_widget", {})
-        return str(timer_cfg.get("active_skin", default))
+        return self.get_widget_active_skin("timer_widget", default)
 
     def set_timer_active_skin(self, skin_name: str):
-        timer_cfg = self._data.setdefault("timer_widget", {})
-        if timer_cfg.get("active_skin") == str(skin_name):
-            return
-        timer_cfg["active_skin"] = str(skin_name)
-        self._save()
+        self.set_widget_active_skin("timer_widget", skin_name)
 
     def is_timer_alarm_sound_enabled(self) -> bool:
         timer_cfg = self._data.get("timer_widget", {})

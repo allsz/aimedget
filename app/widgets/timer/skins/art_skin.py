@@ -29,13 +29,14 @@ import unicodedata
 
 from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import (
-    QBitmap, QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPaintEvent, QPen, QPixmap, QRegion,
-    QTransform,
+    QBitmap, QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPaintEvent, QPen,
+    QPixmap, QRegion, QTransform,
 )
 
 from app.core.config_manager import config_manager
 from app.core.skin_packs import SkinPack
 from app.core.theme_art import presample
+from app.widgets.timer.skins.arm_flight_paint import paint_arm_flight
 from app.widgets.timer.skins.skin import TimerState, _paint_select_sweep, mode_label
 from app.widgets.timer.time_layout import SLOT_KEYS, cell_advance, layout_slots, morph_target, slot_texts, slot_visibility
 from app.widgets.timer.skins.windows_skin import WindowsTimerSkin
@@ -69,6 +70,7 @@ class ArtLook:
         data = pack.data
         sub = lambda key: data.get(key) if isinstance(data.get(key), dict) else {}   # noqa: E731
         art, label, digits, buttons, colors = sub("art"), sub("label"), sub("digits"), sub("buttons"), sub("colors")
+        progress = sub("progress")
 
         units = max(1.0, _num(art.get("units"), 1000.0))
         k = self.k = SIDE / units                                        # px do cartão por unidade da arte
@@ -81,6 +83,9 @@ class ArtLook:
 
         self.letters_dir = pack.path(str(label.get("letters_dir", "letters")))
         self.letters_meta_file = pack.path(str(label.get("letters_meta", "letters.json")))
+        align = str(label.get("align", "center")).lower()
+        self.label_align = align if align in ("left", "center", "right") else "center"
+        self.label_x = _num(label.get("x"), units * 0.5) * k
         self.label_cy = _num(label.get("cy"), units * 0.15) * k
         self.label_unit = _num(label.get("unit"), 0.4) * k               # px do cartão por px do PNG das letras
         self.label_max_w = _num(label.get("max_width"), units * 0.4) * k   # nomes mais longos que isso encolhem
@@ -89,6 +94,15 @@ class ArtLook:
         self.digits_font_px = _num(digits.get("font_px"), units * 0.12) * k
         self.digit_families = _fonts(digits.get("fonts"), ["Segoe UI"])
         self.fallback_families = _fonts(data.get("fallback_fonts"), ["Georgia"])
+
+        self.has_progress = bool(progress)
+        self.progress_cy = _num(progress.get("cy"), units * 0.59) * k
+        self.progress_w = _num(progress.get("width"), units * 0.42) * k
+        self.progress_h = _num(progress.get("height"), units * 0.014) * k
+        self.progress_track = _color(progress.get("track"), "#220406")
+        self.progress_border = _color(progress.get("border"), "#f6ee3a")
+        self.progress_start = _color(progress.get("start"), "#f58a1f")
+        self.progress_end = _color(progress.get("end"), "#f6ee3a")
 
         self.buttons_cy = _num(buttons.get("cy"), units * 0.65) * k
         self.button_diam = _num(buttons.get("diameter"), units * 0.14) * k
@@ -100,6 +114,10 @@ class ArtLook:
         self.ink = _color(colors.get("ink"), "#222222")
         self.button = _color(colors.get("button"), "#bbbbbb")
         self.digits = _color(colors.get("digits"), "#ffffff")
+        colon_raw = colors.get("colon")
+        colon_col = QColor(colon_raw) if isinstance(colon_raw, str) else QColor()
+        self.colon = colon_col if colon_col.isValid() else None
+        self.alarm_halo = bool(colors.get("alarm_halo", False))
         self.label_accent = _color(colors.get("label_accent"), "#f58a1f")
         self.highlight = _color(colors.get("highlight"), "#f6ee3a")
         self.reset_fill = _color(colors.get("reset_fill"), "#555555")
@@ -269,15 +287,36 @@ def _layout_label(text: str, look: ArtLook) -> tuple[list[dict], float]:
     return items, width
 
 
-def paint_label(p: QPainter, cx: float, cy: float, text: str, scale: float, look: ArtLook):
+def _label_unit_x0(anchor_x: float, width: float, scale: float, look: ArtLook) -> tuple[float, float]:
+    """(px do cartão por px do PNG, x inicial) do nome: encolhe para caber em `max_width` e segue o alinhamento."""
+    unit = min(look.label_unit * scale, look.label_max_w * scale / width)
+    if look.label_align == "right":
+        return unit, anchor_x - width * unit
+    if look.label_align == "left":
+        return unit, anchor_x
+    return unit, anchor_x - width * unit / 2.0
+
+
+def label_box(anchor_x: float, cy: float, text: str, scale: float, look: ArtLook) -> QRectF:
+    """Caixa da maiúscula do nome (para o voo do horário): da linha de base até o topo da letra mais alta."""
+    items, width = _layout_label(text, look)
+    if not items or width <= 0:
+        return QRectF()
+    unit, x0 = _label_unit_x0(anchor_x, width, scale, look)
+    cap = max(it["base"] if it["kind"] == "img" else QFontMetricsF(it["font"]).capHeight() for it in items)
+    baseline = cy + 109.0 * unit
+    return QRectF(x0, baseline - cap * unit, width * unit, cap * unit)
+
+
+def paint_label(p: QPainter, anchor_x: float, cy: float, text: str, scale: float, look: ArtLook):
     items, width = _layout_label(text, look)
     if not items or width <= 0:
         return
-    unit = min(look.label_unit * scale, look.label_max_w * scale / width)
+    unit, x0 = _label_unit_x0(anchor_x, width, scale, look)
     p.save()
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.translate(cx - width * unit / 2.0, cy + 109.0 * unit)   # linha de base: a caixa das letras fica centrada em cy
+    p.translate(x0, cy + 109.0 * unit)   # linha de base: a caixa das letras fica centrada em cy
     p.scale(unit, unit)
     for it in items:
         if it["kind"] == "img":
@@ -352,7 +391,16 @@ class _SweepTheme:
     is_dark = True
 
 
-def paint_digits(p: QPainter, card: QRectF, scale: float, state: TimerState, look: ArtLook):
+def digits_box(card: QRectF, scale: float, state: TimerState, look: ArtLook) -> QRectF:
+    """Caixa da maiúscula de HH:MM nos números grandes (de onde o horário voa)."""
+    rects, _texts, font, baseline, _cell = digits_layout(card, scale, state.current_seconds, look, state.mode, 1.0)
+    cap = QFontMetricsF(font).capHeight()
+    h, m = rects["hours"], rects["minutes"]
+    return QRectF(h.left(), baseline - cap, m.right() - h.left(), cap)
+
+
+def paint_digits(p: QPainter, card: QRectF, scale: float, state: TimerState, look: ArtLook, slot_fx=None):
+    """`slot_fx(campo) -> (dy, opacidade)` move/apaga um campo inteiro (o voo do Alarme)."""
     morph = state.time_morph if state.time_morph is not None else morph_target(state.mode, state.current_seconds)
     rects, texts, font, baseline, cell = digits_layout(card, scale, state.current_seconds, look, state.mode, morph)
     vis = slot_visibility(morph)
@@ -362,9 +410,15 @@ def paint_digits(p: QPainter, card: QRectF, scale: float, state: TimerState, loo
         key_vis = vis[key]
         if key_vis <= 0.004:
             continue   # campo recolhido (horas ou milissegundos que não estão no formato de agora)
+        slot_dy, slot_op = slot_fx(key) if slot_fx is not None else (0.0, 1.0)
+        if slot_op <= 0.003:
+            continue
         hovered = (state.is_smart_hover_enabled and not state.is_running and state.mode != "stopwatch"
                    and state.hovered_time_segment == key)
         p.save()
+        if slot_fx is not None:
+            p.translate(0.0, slot_dy * scale)
+            p.setOpacity(p.opacity() * slot_op)
         if key_vis < 0.999:   # entrando/saindo: aparece junto com a largura, sem vazar para o vizinho
             p.setClipRect(r.adjusted(-4.0 * scale, -r.height(), 4.0 * scale, r.height()))
             p.setOpacity(p.opacity() * key_vis)
@@ -380,9 +434,13 @@ def paint_digits(p: QPainter, card: QRectF, scale: float, state: TimerState, loo
             fill = look.highlight
         text = texts[key]
         if key.startswith("colon"):
+            colon_fill = look.highlight if state.is_alarm_pulsing else (look.colon or fill)
             path = QPainterPath()
             path.addText(r.left() + (r.width() - fm.horizontalAdvance(":")) / 2.0, baseline, font, ":")
-            _paint_text_path(p, path, fill, scale, look)
+            if state.is_running and look.colon is not None and not state.is_alarm_pulsing:
+                pulse = 0.72 + 0.28 * math.cos(state.current_seconds * math.pi)
+                p.setOpacity(p.opacity() * pulse)
+            _paint_text_path(p, path, colon_fill, scale, look)
         else:
             x0 = r.left() + (r.width() - len(text) * cell) / 2.0
             for i, ch in enumerate(text):
@@ -477,6 +535,62 @@ def paint_buttons(p: QPainter, card: QRectF, scale: float, state: TimerState, lo
 
 # --- Cartão ---------------------------------------------------------------------------------------------------------------
 
+def paint_progress(p: QPainter, card: QRectF, scale: float, state: TimerState, look: ArtLook):
+    """Filete fino de progresso opcional entre os dígitos e os botões."""
+    if not look.has_progress:
+        return
+    w = look.progress_w * scale
+    h = max(2.0, look.progress_h * scale)
+    r = h / 2.0
+    bar = QRectF(card.center().x() - w / 2.0, card.top() + look.progress_cy * scale - h / 2.0, w, h)
+
+    if state.mode == "stopwatch":
+        ratio = (state.current_seconds % 60.0) / 60.0 if state.current_seconds > 0 else 0.0
+    elif state.target_duration > 0:
+        ratio = max(0.0, min(1.0, state.current_seconds / state.target_duration))
+    else:
+        ratio = 0.0
+
+    p.save()
+    track = QColor(look.progress_track)
+    track.setAlpha(190)
+    border = QColor(look.progress_border)
+    border.setAlpha(105)
+    p.setPen(QPen(border, max(0.7, 0.75 * scale)))
+    p.setBrush(QBrush(track))
+    p.drawRoundedRect(bar, r, r)
+
+    fill_w = bar.width() * ratio
+    if fill_w > 0.5:
+        fill_rect = QRectF(bar.left(), bar.top(), max(h, fill_w), bar.height())
+        grad = QLinearGradient(bar.left(), bar.top(), bar.right(), bar.top())
+        grad.setColorAt(0.0, look.progress_start)
+        grad.setColorAt(1.0, look.progress_end)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(grad))
+        p.drawRoundedRect(fill_rect, r, r)
+    p.restore()
+
+
+def _paint_alarm_halo(p: QPainter, target: QRectF, scale: float, look: ArtLook):
+    """Halo luminoso seguindo o contorno da arte quando o alarme está pulsando."""
+    outline = look.outline()
+    if outline is None:
+        return
+    mapped = QTransform.fromTranslate(target.x(), target.y()).scale(target.width(), target.height()).map(outline)
+    p.save()
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    outer = QColor(look.highlight)
+    outer.setAlpha(85)
+    inner = QColor(look.highlight)
+    inner.setAlpha(215)
+    p.setPen(QPen(outer, 4.4 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawPath(mapped)
+    p.setPen(QPen(inner, 1.5 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawPath(mapped)
+    p.restore()
+
+
 def paint_art_timer(p: QPainter, rect: QRectF, state: TimerState | None = None, theme=None, art=None, *,
                     pack: SkinPack):
     """`rect` é o quadrado do widget (cartão + 8 px de folga). `theme` e `art` existem só para ter a mesma assinatura
@@ -501,15 +615,32 @@ def paint_art_timer(p: QPainter, rect: QRectF, state: TimerState | None = None, 
     else:   # arte ausente (pasta incompleta): fundo liso
         p.fillRect(card, look.fallback)
 
-    if state.label_fx is not None:   # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
-        label, label_dy, label_op = state.label_fx
-        p.save()
-        p.setOpacity(p.opacity() * label_op)
-        paint_label(p, card.center().x(), card.top() + (look.label_cy + label_dy) * scale, label, scale, look)
-        p.restore()
+    if state.is_alarm_pulsing and look.alarm_halo:
+        _paint_alarm_halo(p, target, scale, look)
+
+    label_x = card.left() + look.label_x * scale
+    label_cy = card.top() + look.label_cy * scale
+
+    def label_part(q: QPainter, text: str, dy: float = 0.0, op: float = 1.0):
+        q.save()
+        q.setOpacity(q.opacity() * op)
+        paint_label(q, label_x, label_cy + dy * scale, text, scale, look)
+        q.restore()
+
+    if state.arm_fx is not None:   # armando/desarmando o Alarme: o horário voa entre os números e o nome
+        paint_arm_flight(
+            p, state, state.arm_fx,
+            paint_label=label_part,
+            paint_digits=lambda q, st, slot_fx: paint_digits(q, card, scale, st, look, slot_fx),
+            label_box=lambda text: label_box(label_x, label_cy, text, scale, look),
+            digits_box=lambda st: digits_box(card, scale, st, look),
+        )
     else:
-        paint_label(p, card.center().x(), card.top() + look.label_cy * scale, mode_label(state), scale, look)
-    paint_digits(p, card, scale, state, look)
+        # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
+        label, label_dy, label_op = state.label_fx if state.label_fx is not None else (mode_label(state), 0.0, 1.0)
+        label_part(p, label, label_dy, label_op)
+        paint_digits(p, card, scale, state, look)
+    paint_progress(p, card, scale, state, look)
     paint_buttons(p, card, scale, state, look)
 
     if state.close_opacity > 0.01:
@@ -616,6 +747,7 @@ class ArtTimerSkin(WindowsTimerSkin):
             time_morph=self.time_morph,
             digit_fx=digit_fx,
             label_fx=label_fx,
+            arm_fx=self.arm_change_fx(),
         )
         m = float(self.art_margin)
         paint_art_timer(p, QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m), state, pack=self.pack)

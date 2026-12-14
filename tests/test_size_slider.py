@@ -79,6 +79,8 @@ class TimerSizeTests(_TempConfig):
         self.assertEqual(c.skin.square_side(), c._clamp_side(get_auto_timer_size(widget=c.skin)[0]))
         c.skin.size_committed.emit(200)                                # soltou a alça do canto
         self.assertFalse(c.is_scale_auto())
+        # e o lado vira o lembrado da skin atual (cada skin tem o seu)
+        self.assertEqual(config_manager.get_timer_saved_size(skin_id=c.active_skin_name), (200, 200))
 
     def test_menu_default_size_goes_through_the_controller(self):
         c = self._controller(animated=False)

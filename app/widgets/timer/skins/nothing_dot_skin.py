@@ -21,6 +21,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetricsF,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -34,6 +35,7 @@ from app.core.widget_animator import animations_enabled
 from app.hub.theme import HubTheme, THEME_DARK
 from app.ui_components.dot_matrix import GLYPHS, NOTHING_RED
 from app.widgets.timer import theme as timer_theme
+from app.widgets.timer.skins.arm_flight_paint import paint_arm_flight
 from app.widgets.timer.skins.base_skin import BaseTimerSkin
 from app.widgets.timer.skins.skin import (
     CORNER_RADIUS,
@@ -207,6 +209,41 @@ def digit_layout(screen: QRectF, state: TimerState):
     return rects, texts, vis, step
 
 
+def _label_font(scale: float) -> QFont:
+    return get_ui_font(max(6, int(round(7.2 * scale))), QFont.Weight.DemiBold)
+
+
+def _label_rect(screen: QRectF, scale: float, dy: float = 0.0) -> QRectF:
+    return QRectF(screen.left() + screen.width() * 0.075, screen.top() + screen.height() * 0.11 + dy * scale,
+                  screen.width() * 0.72, 12.0 * scale)
+
+
+def _paint_label(p: QPainter, screen: QRectF, scale: float, colors: dict[str, QColor], text: str, dy: float = 0.0,
+                 op: float = 1.0):
+    """Rótulo do modo no canto da tela; `dy` (px do tamanho padrão) e `op` vêm das trocas animadas."""
+    p.save()
+    p.setFont(_label_font(scale))
+    p.setPen(colors["muted"])
+    p.setOpacity(p.opacity() * op)
+    p.drawText(_label_rect(screen, scale, dy), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+    p.restore()
+
+
+def _label_box(screen: QRectF, scale: float, text: str) -> QRectF:
+    """Caixa da maiúscula do rótulo (para o voo do horário)."""
+    fm = QFontMetricsF(_label_font(scale))
+    r = _label_rect(screen, scale)
+    baseline = r.center().y() + (fm.ascent() - fm.descent()) / 2.0
+    return QRectF(r.left(), baseline - fm.capHeight(), fm.horizontalAdvance(text), fm.capHeight())
+
+
+def _digits_box(screen: QRectF, state: TimerState) -> QRectF:
+    """HH:MM na matriz de pontos (as 7 linhas acesas), de onde o horário voa."""
+    rects, _texts, _vis, step = digit_layout(screen, state)
+    h, m = rects["hours"], rects["minutes"]
+    return QRectF(h.left(), h.top(), m.right() - h.left(), 7.0 * step)
+
+
 def _paint_screen_digits(
     p: QPainter,
     screen: QRectF,
@@ -216,7 +253,12 @@ def _paint_screen_digits(
     blink_off: bool,
     alarm_pulse: bool,
     scale: float = 1.0,
+    slot_fx=None,
+    grid_only: bool = False,
 ):
+    """`slot_fx(campo) -> (dy, opacidade)` move/apaga um campo inteiro (o voo do Alarme); os pontos apagados de um
+    campo movido somem junto, para não ficarem dois fundos de pontos durante o voo. `grid_only`: só os pontos apagados de
+    todas as células (o fundo parado por baixo do voo)."""
     rects, texts, vis, step = digit_layout(screen, state)
     dot_r = step * 0.37
     dot_off = colors["dot_off"]
@@ -229,7 +271,13 @@ def _paint_screen_digits(
         if seg_vis <= 0.004:
             continue   # campo recolhido (horas ou centésimos fora do formato de agora)
         r = rects[key]
+        slot_dy, slot_op = slot_fx(key) if slot_fx is not None else (0.0, 1.0)
+        if slot_op <= 0.003:
+            continue
         p.save()
+        if slot_fx is not None:
+            p.translate(0.0, slot_dy * scale)
+            p.setOpacity(p.opacity() * slot_op)
         if seg_vis < 0.999:   # entrando/saindo: aparece junto com a largura, sem vazar para o vizinho
             p.setClipRect(r.adjusted(0.0, -r.height(), 0.0, r.height()))
             p.setOpacity(p.opacity() * seg_vis)
@@ -245,7 +293,11 @@ def _paint_screen_digits(
                 for col_i, bit in enumerate(row_bits):
                     cx = x + col_i * step + step * 0.5
                     cy = r.top() + row_i * step + step * 0.5
-                    if bit == "1":
+                    if grid_only:
+                        if ch != ":":
+                            p.setBrush(dot_off)
+                            p.drawEllipse(QPointF(cx, cy), dot_r * 0.82, dot_r * 0.82)
+                    elif bit == "1":
                         if ch == ":" and blink_off:
                             col = colon_dim
                         elif ch == ":" or alarm_pulse or key == hovered:
@@ -257,11 +309,11 @@ def _paint_screen_digits(
                             col.setAlphaF(col.alphaF() * op)
                         p.setBrush(col)
                         p.drawEllipse(QPointF(cx, cy + dy), dot_r, dot_r)
-                    elif ch != ":":
+                    elif ch != ":" and slot_fx is None:
                         p.setBrush(dot_off)
                         p.drawEllipse(QPointF(cx, cy), dot_r * 0.82, dot_r * 0.82)
             x += (len(bmp[0]) + CHAR_GAP) * step
-        if state.select_segment == key and 0.0 < state.select_progress < 1.0:   # clique no número: volta de luz
+        if not grid_only and state.select_segment == key and 0.0 < state.select_progress < 1.0:   # volta de luz
             pad = step * 0.9
             _paint_select_sweep(p, r.adjusted(-pad * 0.4, -pad, pad * 0.4, pad), step * 1.6, step / 2.6, state,
                                 theme)
@@ -333,21 +385,13 @@ def paint_nothing_dot_timer(
     p.drawRoundedRect(screen, scr_r, scr_r)
 
     # Cabeçalho dentro da tela: rótulo do modo + LED de status
-    lbl_font = get_ui_font(max(6, int(round(7.2 * scale))), QFont.Weight.DemiBold)
-    p.setFont(lbl_font)
-    p.setPen(colors["muted"])
     top_pad_x = screen.width() * 0.075
     top_pad_y = screen.height() * 0.11
-    label, label_dy, label_op = state.label_fx if state.label_fx is not None else (mode_label(state), 0.0, 1.0)
-    p.save()
-    p.setOpacity(p.opacity() * label_op)   # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
-    p.drawText(
-        QRectF(screen.left() + top_pad_x, screen.top() + top_pad_y + label_dy * scale, screen.width() * 0.72,
-               12.0 * scale),
-        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        label,
-    )
-    p.restore()
+    alarm_pulse = state.is_alarm_pulsing and (int(alarm_phase * 2.5) % 2 == 0)
+    if state.arm_fx is None:
+        # troca de modo: o rótulo velho sai para cima, o novo entra de baixo
+        label, label_dy, label_op = state.label_fx if state.label_fx is not None else (mode_label(state), 0.0, 1.0)
+        _paint_label(p, screen, scale, colors, label, label_dy, label_op)
 
     led_r = max(1.8, 2.2 * scale)
     led_c = QPointF(screen.right() - top_pad_x - led_r, screen.top() + top_pad_y + 5.5 * scale)
@@ -363,8 +407,19 @@ def paint_nothing_dot_timer(
     p.drawEllipse(led_c, led_r, led_r)
 
     # Dígitos em matriz de pontos 5x7
-    alarm_pulse = state.is_alarm_pulsing and (int(alarm_phase * 2.5) % 2 == 0)
-    _paint_screen_digits(p, screen, state, theme, colors, state.is_running and blink_off, alarm_pulse, scale)
+    if state.arm_fx is not None:   # armando/desarmando o Alarme: o horário voa entre os números e o rótulo
+        # o fundo de pontos apagados fica parado por baixo (HH:MM:SS nos dois lados, as mesmas células)
+        _paint_screen_digits(p, screen, state, theme, colors, False, False, scale, grid_only=True)
+        paint_arm_flight(
+            p, state, state.arm_fx,
+            paint_label=lambda q, text, dy, op: _paint_label(q, screen, scale, colors, text, dy, op),
+            paint_digits=lambda q, st, slot_fx: _paint_screen_digits(
+                q, screen, st, theme, colors, False, alarm_pulse, scale, slot_fx=slot_fx),
+            label_box=lambda text: _label_box(screen, scale, text),
+            digits_box=lambda st: _digits_box(screen, st),
+        )
+    else:
+        _paint_screen_digits(p, screen, state, theme, colors, state.is_running and blink_off, alarm_pulse, scale)
 
     # 4. Botão grande Play / Pause à esquerda (cor de destaque)
     p.save()
@@ -627,6 +682,7 @@ class NothingDotTimerSkin(WindowsTimerSkin):
             time_morph=self.time_morph,
             digit_fx=digit_fx,
             label_fx=label_fx,
+            arm_fx=self.arm_change_fx(),
         )
         m = float(self.art_margin)
         rect = QRectF(m, m, self.width() - 2.0 * m, self.height() - 2.0 * m)
