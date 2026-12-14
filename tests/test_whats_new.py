@@ -79,7 +79,8 @@ class GatingTests(unittest.TestCase):
 class TextTests(unittest.TestCase):
     def test_every_release_key_is_translated(self):
         keys = {"wn_title", "wn_version", "wn_continue", "wn_all_changes", "wn_back", "wn_all_title", "wn_also",
-                "wn_close", "wn_open_btn", "wn_tips_count", "wn_stage_weather", "wn_stage_performance"}
+                "wn_close", "wn_open_btn", "wn_tips_count", "wn_stage_weather", "wn_stage_performance",
+                "wn_stage_mixer"}
         for rel in notes.RELEASES:
             keys.add(rel.date_key)
             for h in rel.highlights:
@@ -381,6 +382,70 @@ class IconTests(unittest.TestCase):
         p.end()
         # (9, 12) no viewBox fica longe do contorno: só tem tinta se o raio for cheio
         self.assertGreater(img.pixelColor(18, 24).alpha(), 240)
+
+    def test_phone_is_filled_with_a_hollow_button(self):
+        img = QImage(48, 48, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        wm.paint_icon(p, "phone", QRectF(0, 0, 48, 48), QColor("#ffffff"), QColor("#ff9900"), hole=QColor("#000000"))
+        p.end()
+        self.assertEqual(img.pixelColor(24, 20).name(), "#ffffff")   # meio da tela: cheio
+        self.assertLess(img.pixelColor(24, 36).lightness(), 40)       # botão: na cor do quadradinho
+
+
+class MixerDemoTests(unittest.TestCase):
+    def _shot(self, demo, now):
+        img = QImage(240, 220, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        demo.paint(p, QRectF(0, 0, *demo.shape), now, THEME_DARK)
+        p.end()
+        return img
+
+    def test_three_skins_make_a_carousel_and_the_mixer_waits_its_turn(self):
+        st = ws.SkinsStage(THEME_DARK, animated=True)
+        self.assertTrue(st.carousel)
+        mixer = st.demos[2]
+        self.assertIsInstance(mixer, ws.MixerDemo)
+        self.assertTrue(mixer.parked)
+        st.set_live(True)
+        t = 0.0
+        while t < ws.CAROUSEL_S * 2 + 0.1:      # weather → perf → mixer
+            t += FRAME
+            st.advance(t)
+        self.assertFalse(mixer.parked)
+        self.assertAlmostEqual(mixer.t0, ws.CAROUSEL_S * 2, delta=FRAME * 2)
+
+    def test_script_scrubs_then_mutes_and_ends_clean(self):
+        d = ws.MixerDemo(animated=True)
+        d.on_front(0.0)
+        seen, muted_at = set(), None
+        t = 0.0
+        while t < ws.MIX_LEAVE[1] + 0.6:
+            t += FRAME
+            d.tick(t)
+            self._shot(d, t)
+            seen.add(d.value)
+            if d.muted and muted_at is None:
+                muted_at = t
+        self.assertIn(40, seen)
+        self.assertIn(72, seen)
+        self.assertGreater(len(seen), 10)                     # o número anda, não pula
+        self.assertAlmostEqual(muted_at, ws.MIX_MUTE_AT, delta=FRAME * 2)
+        mid = d.fx.strike("__master__", True, ws.MIX_MUTE_AT + 0.1, True)
+        self.assertGreater(mid, 0.0)
+        self.assertFalse(d.muted)
+        self.assertIsNone(d.cursor)
+        self.assertFalse(d.fx.busy(t))
+        self.assertIsNone(d.frame_interval(t, 1.0))           # depois do roteiro: sem quadros
+
+    def test_without_animations_is_still(self):
+        d = ws.MixerDemo(animated=False)
+        d.tick(2.0)
+        self.assertIsNone(d.cursor)
+        self.assertIsNone(d.frame_interval(2.0, 1.0))
+        self.assertTrue(d.apps[1][2])                          # um app mudo mostra o traço no quadro final
 
 
 if __name__ == "__main__":

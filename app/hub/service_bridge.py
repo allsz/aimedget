@@ -223,6 +223,11 @@ class HubServiceBridge(QObject):
         if controller.is_shown():
             controller.hide(by_user=True)
         else:
+            if not getattr(controller, "is_enabled", True):
+                if hasattr(self, "set_music_widget_enabled"):
+                    self.set_music_widget_enabled(True)
+                else:
+                    controller.is_enabled = True
             if not controller.is_hiding():  # apertar de novo no meio da saída apenas reverte
                 controller.restore_or_center_position()
             controller.show(is_manual=True)
@@ -865,6 +870,12 @@ class HubServiceBridge(QObject):
 
 # Instância singleton global do bridge
 service_bridge: Optional[HubServiceBridge] = None
+
+
+def set_service_bridge(bridge) -> None:
+    """Injeta uma implementação alternativa de bridge (ex.: `RemoteServiceBridge` no Processo 2 do Hub)."""
+    global service_bridge
+    service_bridge = bridge
 
 
 def get_service_bridge() -> HubServiceBridge:

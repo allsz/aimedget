@@ -486,20 +486,22 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
 
     def apply_skin_shape(self):
         """
-        A skin mudou: o cartão vai ao formato dela. Fixa: na hora (o efeito da troca anima os dois tamanhos, e a janela
-        guarda lugar para o antigo até o fim). Livre, trocando na tela: "Live settle", como no Music: nasce do tamanho
-        da antiga (o efeito não estica foto nem corta o cartão) e, quando o efeito acaba, vai ao dela na mola.
+        A skin mudou: o cartão vai ao formato dela. Na tela com animações ligadas ("Live settle", como no Music):
+        troca primeiro a skin no tamanho da antiga (o efeito não estica/corta a foto nem faz vizinhos na stack
+        pularem de uma vez) e, quando o efeito acaba, anima o formato passo a passo até o tamanho da skin nova.
         """
         if self._shape_anim is not None:
             self._shape_anim.stop()
         w, h = self.wanted_card_shape()
         if self.free_shape_active():
             w, h = self.screen_fit_shape(w, h)
-            if self._skin_switch_running() and self._skin_swap_old is not None:
-                (ow, oh), _radius = self._skin_swap_old
-                s = self._render_scale() or 1.0
-                self.set_card_shape(ow / s, oh / s)
-                self._skin_swap_after = self._settle_free_shape
+        if self._skin_switch_running() and self._skin_swap_old is not None:
+            (ow, oh), _radius = self._skin_swap_old
+            s = self._render_scale() or 1.0
+            start_w, start_h = ow / s, oh / s
+            if abs(start_w - w) >= 1.0 or abs(start_h - h) >= 1.0:
+                self.set_card_shape(start_w, start_h)
+                self._skin_swap_after = self._settle_skin_shape
                 return
         self.set_card_shape(w, h)
         if self.isVisible():
@@ -509,10 +511,15 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
         return (self.isVisible() and self._skin_swap_effect is not None and self._skin_swap_prev is not None
                 and self._skin_swap_progress(self.now()) is not None)
 
-    def _settle_free_shape(self):
-        """Fim do "Live settle": a skin livre vai do tamanho da antiga ao lembrado dela."""
+    def _settle_skin_shape(self):
+        """Fim do "Live settle": a skin nova vai passo a passo do tamanho da antiga até o formato dela."""
+        w, h = self.wanted_card_shape()
         if self.free_shape_active():
-            self.animate_shape_to(*self.screen_fit_shape(*self.wanted_card_shape()), save=False)
+            w, h = self.screen_fit_shape(w, h)
+        self.animate_shape_to(w, h, save=False)
+
+    # Alias retrocompatível para eventuais chamadas/testes antigos
+    _settle_free_shape = _settle_skin_shape
 
     def _end_skin_swap(self):
         """O efeito da troca acabou (ou o cartão sumiu): a janela solta o lugar do antigo e o depois roda."""

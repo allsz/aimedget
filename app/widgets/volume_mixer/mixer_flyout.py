@@ -477,12 +477,20 @@ class VolumeMixerFlyout(QWidget):
         if abs(self._stack_offset - self._stack_offset_target) > 0.3:
             self._start_anim_timer()
 
-    def _apply_theme(self, theme: MixerTheme, mode_switch: bool = False):
+    def _apply_theme(self, theme: MixerTheme, mode_switch: bool = False, showing: bool = False):
         """Propaga o tema ao cabeçalho e a todas as linhas. Não faz nada se o tema não mudou.
-        `mode_switch`: o Windows trocou de claro/escuro (visual "Windows"): dissolvência de modo em vez da de tema."""
+        `mode_switch`: o Windows trocou de claro/escuro (visual "Windows"): dissolvência de modo em vez da de tema.
+        `showing`: quem chama vai mostrar o flyout em seguida (`show_osd`), então uma saída em curso é desfeita e o
+        cartão ainda na tela conta como parado. Escolher um visual no Hub é um clique FORA do flyout: o monitor de
+        clique-fora (15 ms) às vezes via o aperto antes do pedido do Hub chegar e começava a esconder o flyout, e a
+        troca acontecia no corte, sem o "encolhe e salta" das figurinhas (de/para a Mínima, ao acaso)."""
         if theme is self.theme:
             return
-        settled = self.isVisible() and not self._is_hiding and self._slide_t >= 0.98   # já parado na tela
+        if showing:
+            on_screen = self._slide_t >= 0.5   # o mesmo limiar do clique-fora: abaixo disso o cartão já quase saiu
+        else:
+            on_screen = not self._is_hiding and self._slide_t >= 0.98   # já parado na tela
+        settled = self.isVisible() and on_screen
         if self.isVisible() and mode_switch:
             with mode_crossfade(self):
                 self._apply_theme_now(theme)
@@ -759,7 +767,7 @@ class VolumeMixerFlyout(QWidget):
         Exibe o flyout animando de baixo para cima (estilo FluentFlyouts).
         Se já estiver visível, apenas atualiza os valores e renova o tempo de exposição.
         """
-        self._apply_theme(load_user_theme())  # relê só se algum arquivo do tema mudou
+        self._apply_theme(load_user_theme(), showing=True)  # relê só se algum arquivo do tema mudou
         # Quem pede para mostrar o flyout pode estar reagindo a um clique que ainda está apertado (o seletor de posição
         # do Hub age ao APERTAR). Esse aperto não é um "clique fora": sem isto, com o preview anterior ainda na tela
         # (o showEvent não roda), o monitor de clique-fora via o mesmo aperto e escondia o flyout recém-mostrado.

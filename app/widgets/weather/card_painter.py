@@ -99,7 +99,9 @@ def paint_card(
         paint_minimal_card(p, rect, shape or DEFAULT_SHAPE, state, now,
                            hub_theme if hub_theme is not None else live_hub_theme())
         return
-    s = rect.width() / CARD_W
+    sx = rect.width() / CARD_W
+    sy = rect.height() / CARD_H
+    s = min(sx, sy)
     dpr = p.device().devicePixelRatioF() if p.device() is not None else 1.0
     # Canto do cartão num pixel inteiro da tela: o pixmap de textos é colado sem reamostrar (nítido e sem deslocar)
     origin = p.transform().map(rect.topLeft())
@@ -110,7 +112,7 @@ def paint_card(
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     p.translate(rect.topLeft())
-    p.scale(s, s)
+    p.scale(sx, sy)
     p.setClipPath(card_path())
 
     if font_skins.is_nothing_skin(state.skin_id):

@@ -66,6 +66,38 @@ def _make_skin_paint(skin_id: str, skin_class_loader):
     return paint_fn
 
 
+STACKED_SIZE = QSizeF(490, 240)
+
+
+def _stacked_state():
+    """O tema da Capa Empilhada em uso (None = o visual padrão, "cores da capa"). Trocar de tema = estado novo: a
+    miniatura redesenha e dissolve (app/hub/components/skin_previews.py)."""
+    from app.core.theme_loader import DEFAULT_ID
+    from app.widgets.music.skins import stack_theme
+
+    return stack_theme.load_user_theme() if stack_theme.loader.active_id() != DEFAULT_ID else None
+
+
+def _make_stacked_paint(skin_class_loader):
+    plain = _make_skin_paint("capa_empilhada", skin_class_loader)
+
+    def paint_fn(p, rect, state, theme):
+        if state is None:
+            plain(p, rect, state, theme)
+            return
+        from app.widgets.music.skins.stack_theme_specs import _paint
+        with still_preview(theme):
+            _paint(p, rect, state)   # a mesma miniatura da galeria de temas (margem das figurinhas inclusa)
+    return paint_fn
+
+
+def _stacked_natural(state) -> QSizeF:
+    if state is None:
+        return STACKED_SIZE
+    from app.widgets.music.skins.stack_theme_specs import _natural
+    return _natural(state)
+
+
 def init_music_skin_specs() -> list[SkinSpec]:
     """Inicializa e registra as especificações visuais das 4 skins de música."""
     existing = get_skins_for_widget("music")
@@ -124,9 +156,9 @@ def init_music_skin_specs() -> list[SkinSpec]:
             widget_id="music",
             title=t("skin_stacked_title"),
             subtitle=t("skin_stacked_sub"),
-            natural_size=QSizeF(490, 240),
-            paint=_make_skin_paint("capa_empilhada", load_capa_empilhada),
-            mock_state=lambda: None,
+            natural_size=_stacked_natural,
+            paint=_make_stacked_paint(load_capa_empilhada),
+            mock_state=_stacked_state,
         ),
     ]
 

@@ -131,7 +131,9 @@ def cover_layout(W: float, H: float, skin: str, shuffle: bool = True, repeat: bo
     else:
         bar_y = H - pad - (36.0, 18.0, 0.0)[i]
         title_px, artist_px = (38, 34, 27)[i], (23, 20, 17)[i]
-        d_title, d_artist = (200.0, 104.0, 72.0)[i], (155.0, 66.0, 42.0)[i]
+        # Texto logo acima da fileira de controles, como no Ecos. Antes, no folgado, o título ficava na altura do play
+        # (y 248 em 960x540) e sobrava um vão grande até a barra.
+        d_title, d_artist = (128.0, 104.0, 72.0)[i], (83.0, 66.0, 42.0)[i]
         r = (49.0, 42.0, 36.0)[i]
         play_x = W - pad - 13.0 - r
         logo_on = tier != "compact"

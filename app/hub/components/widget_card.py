@@ -6,6 +6,7 @@ Suporta pré-visualizações vetoriais puras via PreviewStage e especificações
 
 from typing import Optional
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -17,9 +18,57 @@ from PySide6.QtWidgets import (
 
 from app.core.i18n import t
 from app.core.preview_registry import WidgetSpec, SkinSpec
+from app.core.typography import get_ui_font
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.preview_stage import PreviewStage
 from app.hub.theme import HubTheme, THEME_LIGHT
+
+
+class _ConfigureButton(QPushButton):
+    """Botão de link 'Configurar' sem QSS inline: evita QStyleSheetStyle em cada frame de rolagem."""
+
+    def __init__(self, text: str, theme: HubTheme, parent=None):
+        super().__init__(text, parent)
+        self._theme = theme
+        self._hovered = False
+        self.setFlat(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFont(get_ui_font(12.5, QFont.Weight.Medium))
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setContentsMargins(0, 2, 0, 2)
+
+    def set_theme(self, theme: HubTheme):
+        self._theme = theme
+        self.update()
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        return fm.size(Qt.TextFlag.TextSingleLine, self.text()).grownBy(
+            self.contentsMargins()
+        )
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setPen(QColor(self._theme.text if self._hovered else self._theme.mute))
+        p.setFont(self.font())
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        p.end()
+
+
+def _set_label_color(lbl: QLabel, hex_color: str):
+    pal = lbl.palette()
+    pal.setColor(QPalette.ColorRole.WindowText, QColor(hex_color))
+    lbl.setPalette(pal)
 
 
 class WidgetCard(QFrame):
@@ -63,11 +112,13 @@ class WidgetCard(QFrame):
         info_box.setSpacing(2)
 
         self.lbl_title = QLabel(self.widget_name)
-        self.lbl_title.setStyleSheet(f"color: {self._theme.text}; font-size: 14.5px; font-weight: 600;")
+        self.lbl_title.setFont(get_ui_font(14.5, QFont.Weight.DemiBold))
+        _set_label_color(self.lbl_title, self._theme.text)
         info_box.addWidget(self.lbl_title)
 
         self.lbl_subtitle = QLabel(f"{self.category} · {self.skin_label}")
-        self.lbl_subtitle.setStyleSheet(f"color: {self._theme.mute}; font-size: 12px; font-weight: 400;")
+        self.lbl_subtitle.setFont(get_ui_font(12.0, QFont.Weight.Normal))
+        _set_label_color(self.lbl_subtitle, self._theme.mute)
         info_box.addWidget(self.lbl_subtitle)
 
         header.addLayout(info_box, stretch=1)
@@ -97,26 +148,9 @@ class WidgetCard(QFrame):
 
         main_layout.addWidget(self.stage)
 
-        # Rodapé: Botão Configurar
+        # Rodapé: Botão Configurar (sem QSS inline)
         footer = QHBoxLayout()
-        self.btn_customize = QPushButton(t("card_configure"), self)
-        self.btn_customize.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_customize.setStyleSheet(
-            f"""
-            QPushButton {{
-                background: none;
-                border: none;
-                color: {self._theme.mute};
-                font-weight: 500;
-                font-size: 12.5px;
-                text-align: left;
-                padding: 2px 0px;
-            }}
-            QPushButton:hover {{
-                color: {self._theme.text};
-            }}
-            """
-        )
+        self.btn_customize = _ConfigureButton(t("card_configure"), self._theme, self)
         self.btn_customize.clicked.connect(lambda: self.customize.emit(self.widget_id))
         footer.addWidget(self.btn_customize)
         footer.addStretch()
@@ -140,6 +174,7 @@ class WidgetCard(QFrame):
             self.skin_label = skin_label
         self.lbl_subtitle.setText(f"{self.category} · {self.skin_label}")
         self.btn_customize.setText(t("card_configure"))
+        self.btn_customize.updateGeometry()
 
     def _on_switch_toggled(self, checked: bool):
         self.is_active = checked
@@ -150,21 +185,6 @@ class WidgetCard(QFrame):
         self.switch.set_theme(theme)
         if hasattr(self, "stage_preview"):
             self.stage_preview.set_theme(theme)
-        self.lbl_title.setStyleSheet(f"color: {self._theme.text}; font-size: 14.5px; font-weight: 600;")
-        self.lbl_subtitle.setStyleSheet(f"color: {self._theme.mute}; font-size: 12px; font-weight: 400;")
-        self.btn_customize.setStyleSheet(
-            f"""
-            QPushButton {{
-                background: none;
-                border: none;
-                color: {self._theme.mute};
-                font-weight: 500;
-                font-size: 12.5px;
-                text-align: left;
-                padding: 2px 0px;
-            }}
-            QPushButton:hover {{
-                color: {self._theme.text};
-            }}
-            """
-        )
+        _set_label_color(self.lbl_title, self._theme.text)
+        _set_label_color(self.lbl_subtitle, self._theme.mute)
+        self.btn_customize.set_theme(theme)

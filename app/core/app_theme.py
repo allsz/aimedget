@@ -94,7 +94,7 @@ def minimal_mixer_theme_from_hub(hub: HubTheme) -> MixerTheme:
         layout="type",
         radius=RADIUS,
         card_bg=_c(hub.widget_bg),
-        border=_c(hub.text, 26) if black else QColor(0, 0, 0, 0),
+        border=_c(hub.text, 56) if black else QColor(0, 0, 0, 0),
     )
 
 

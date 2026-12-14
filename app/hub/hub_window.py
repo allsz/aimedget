@@ -75,8 +75,9 @@ class _HubShell(QWidget):
 class AimedgetHubWindow(QMainWindow):
     """Janela Shell principal do Aimedget Hub."""
 
-    def __init__(self, parent=None, defer_ui: bool = False):
-        """`defer_ui=True`: não monta sidebar e páginas agora (ver app/core/idle_gate.py); `_ensure_ui()` monta."""
+    def __init__(self, parent=None, defer_ui: bool = False, create_tray: bool = True):
+        """`defer_ui=True`: não monta sidebar e páginas agora (ver app/core/idle_gate.py); `_ensure_ui()` monta.
+        `create_tray=False`: usado no Processo 2 (`--hub-process`), onde a bandeja vive no Processo 1 (daemon)."""
         super().__init__(parent)
         self._ui_built = False
         self.setWindowTitle("Aimedget")   # aparece no preview da taskbar; na janela fica invisível (texto da barra pintado com a cor do fundo, ver _apply_theme)
@@ -117,18 +118,22 @@ class AimedgetHubWindow(QMainWindow):
         self._reveal_timer.setInterval(16)
         self._reveal_timer.timeout.connect(self._start_reveal_anim)
 
-        # Inicializar Tray Icon
+        # Inicializar Tray Icon (no modo 2 processos a bandeja vive no Processo 1 / daemon)
         self._quitting = False
-        self.tray_icon = AimedgetTrayIcon(on_open_hub=self.show_and_activate, on_quit=self.quit_app, parent=self)
-        self.tray_icon.show()
         self._offered_update = None      # versão nova encontrada, à espera da resposta do usuário
         self._offering_update = False
-        self.tray_icon.messageClicked.connect(self._on_tray_message_clicked)
+        if create_tray:
+            self.tray_icon = AimedgetTrayIcon(on_open_hub=self.show_and_activate, on_quit=self.quit_app, parent=self)
+            self.tray_icon.show()
+            self.tray_icon.messageClicked.connect(self._on_tray_message_clicked)
+        else:
+            self.tray_icon = None
 
         if defer_ui:
             # Só a bandeja já precisa do tema e do idioma
-            self.tray_icon.update_theme(self._current_theme)
-            self.tray_icon.retranslate_ui()
+            if self.tray_icon is not None:
+                self.tray_icon.update_theme(self._current_theme)
+                self.tray_icon.retranslate_ui()
         else:
             self._ensure_ui()
 
@@ -270,6 +275,14 @@ class AimedgetHubWindow(QMainWindow):
                 )
             except Exception:
                 pass
+        else:
+            bridge = get_service_bridge()
+            if hasattr(bridge, "show_tray_message"):
+                bridge.show_tray_message(
+                    t("update_toast_title"),
+                    t("update_toast_text").format(version=info.latest_version),
+                    8000,
+                )
 
     def _offer_update(self):
         """Pergunta se quer atualizar para a versão encontrada. Sim abre Geral e começa; Agora não lembra a versão."""
@@ -441,7 +454,13 @@ class AimedgetHubWindow(QMainWindow):
         if self.isVisible() and not self.isMaximized() and not self.isMinimized():
             geo = self.geometry()
             config_manager.save_hub_geometry(geo.x(), geo.y(), geo.width(), geo.height())
-        QApplication.exit(0)   # aboutToQuit continua disparando: os serviços são encerrados por cleanup_all
+        bridge = get_service_bridge()
+        if self.tray_icon is None and hasattr(bridge, "quit_daemon"):
+            bridge.quit_daemon()
+        from app.core.quit_motion import leave_then
+        # Com os widgets neste processo (modo de 1 processo), eles voltam para a barra antes; no processo do Hub não
+        # há widgets e sai na hora. aboutToQuit continua disparando: os serviços são encerrados por cleanup_all.
+        leave_then(lambda: QApplication.exit(0))
 
     def closeEvent(self, event: QCloseEvent):
         """X da janela: com "Manter na bandeja" só esconde o Hub; sem ele, encerra o app inteiro (widgets juntos)."""
@@ -698,6 +717,10 @@ class AimedgetHubWindow(QMainWindow):
             page.retranslate_ui()
         if hasattr(self, "tray_icon") and self.tray_icon:
             self.tray_icon.retranslate_ui()
+        else:
+            bridge = get_service_bridge()
+            if hasattr(bridge, "retranslate_tray"):
+                bridge.retranslate_tray()
 
     def _change_theme_mode(self, mode: str):
         self._stop_wipe()
@@ -760,7 +783,8 @@ class AimedgetHubWindow(QMainWindow):
                 resolved = resolve_theme("system")
                 if resolved != self._current_theme:
                     self._current_theme = self._current_theme_before_mode = resolved
-                    self.tray_icon.update_theme(resolved)
+                    if self.tray_icon is not None:
+                        self.tray_icon.update_theme(resolved)
                     get_service_bridge().on_theme_changed(resolved)
             get_service_bridge().on_windows_mode_changed()
             return
@@ -898,7 +922,8 @@ class AimedgetHubWindow(QMainWindow):
         icon = create_aimedget_clean_icon(64)
         self.setWindowIcon(icon)
         QApplication.instance().setWindowIcon(icon)
-        self.tray_icon.setIcon(create_aimedget_icon(32))
+        if self.tray_icon is not None:
+            self.tray_icon.setIcon(create_aimedget_icon(32))
         self._apply_asymmetric_windows_icons()
 
     def _apply_theme(self, theme: HubTheme, titlebar: bool = True):

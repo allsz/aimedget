@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton
 
 from app.hub.theme import HubTheme, THEME_LIGHT
@@ -24,6 +24,8 @@ class HelpBadge(QAbstractButton):
         self._text = ""
         self._key = key
         self._popover = None
+        self._pm: QPixmap | None = None
+        self._pm_key: tuple | None = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setFixedSize(self.SIZE, self.SIZE)
@@ -89,15 +91,29 @@ class HelpBadge(QAbstractButton):
         return QSize(self.SIZE, self.SIZE)
 
     def paintEvent(self, _event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         active = self.underMouse() or self.hasFocus() or self._popover is not None
-        color = QColor(self._theme.accent if active else self._theme.mute)
-        p.setPen(QPen(color, 1.2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QRectF(0.6, 0.6, self.SIZE - 1.2, self.SIZE - 1.2))
-        f = QFont(self.font())
-        f.setPixelSize(10)
-        f.setWeight(QFont.Weight.DemiBold)
-        p.setFont(f)
-        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "?")
+        color_hex = self._theme.accent if active else self._theme.mute
+        dpr = self.devicePixelRatioF() or 1.0
+        key = (dpr, color_hex, self.font().family())
+        if self._pm is None or self._pm_key != key:
+            px = max(1, round(self.SIZE * dpr))
+            pm = QPixmap(px, px)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.GlobalColor.transparent)
+            qp = QPainter(pm)
+            qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            color = QColor(color_hex)
+            qp.setPen(QPen(color, 1.2))
+            qp.setBrush(Qt.BrushStyle.NoBrush)
+            qp.drawEllipse(QRectF(0.6, 0.6, self.SIZE - 1.2, self.SIZE - 1.2))
+            f = QFont(self.font())
+            f.setPixelSize(10)
+            f.setWeight(QFont.Weight.DemiBold)
+            qp.setFont(f)
+            qp.drawText(QRectF(0.0, 0.0, float(self.SIZE), float(self.SIZE)), Qt.AlignmentFlag.AlignCenter, "?")
+            qp.end()
+            self._pm = pm
+            self._pm_key = key
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._pm)
+        p.end()

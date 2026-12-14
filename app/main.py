@@ -41,6 +41,11 @@ def main():
     app = QApplication(sys.argv)
     startup_trace.mark("qapplication")
 
+    # Processo 2 dedicado ao Hub UI (isolado em seu próprio núcleo da CPU, sem competir com os widgets)
+    if "--hub-process" in sys.argv:
+        from app.hub.ipc.supervisor import run_hub_process
+        sys.exit(run_hub_process(app, sys.argv))
+
     # Se chamado com --minimized ou --tray (ex: arranque do Windows), mantém o Hub na bandeja
     start_minimized = (
         "--minimized" in sys.argv
@@ -58,7 +63,6 @@ def main():
     # O resto dos módulos do app só é importado agora (a cópia que encerra acima nunca os carrega)
     from app.core.typography import init_app_font, get_ui_font
     from app.hub.hub_icon import create_aimedget_icon
-    from app.hub.hub_window import AimedgetHubWindow
     from app.hub.service_bridge import get_service_bridge
     startup_trace.mark("app_imported")
 
@@ -76,28 +80,88 @@ def main():
     # Inicializa todos os serviços integrados (Música, Lock Keys e Mixer)
     bridge = get_service_bridge()
     startup_trace.mark("bridge_created")
+    # Os widgets que abrem agora esperam invisíveis e entram juntos quando o app já desenha liso (startup_reveal.py)
+    from app.core.startup_reveal import startup_reveal
+    startup_reveal().begin()
     bridge.start_all()
-    app.aboutToQuit.connect(bridge.cleanup_all)
     startup_trace.mark("widgets_started")
 
-    # Janela Hub Central com System Tray. Minimizado (arranque do Windows): o Hub não é montado agora, só a bandeja;
-    # as páginas sobem quando o Hub abre pela primeira vez, ou sozinhas quando a CPU já se acalmou.
-    hub_window = AimedgetHubWindow(defer_ui=start_minimized)
-    bridge.manage_music_skins_requested.connect(hub_window.show_music_skins)
-    bridge.manage_weather_cities_requested.connect(hub_window.show_weather_cities)
-    bridge.configure_widget_requested.connect(hub_window.show_widget_page)
-
-    instance.show_requested.connect(hub_window.show_and_activate)
-    if start_minimized:
-        # Monta o Hub escondido só quando a CPU do sistema acalmar (no logon o Windows ainda está subindo tudo)
-        from app.core.idle_gate import IdleGate
-        hub_window._idle_gate = IdleGate(hub_window.prebuild_ui, parent=hub_window)
-        hub_window._idle_gate.start()
+    if os.environ.get("AIMEDGET_SINGLE_PROCESS") == "1":
+        # Modo legado 1-processo (fallback de diagnóstico)
+        from app.hub.hub_window import AimedgetHubWindow
+        app.aboutToQuit.connect(bridge.cleanup_all)
+        hub_window = AimedgetHubWindow(defer_ui=start_minimized)
+        bridge.manage_music_skins_requested.connect(hub_window.show_music_skins)
+        bridge.manage_weather_cities_requested.connect(hub_window.show_weather_cities)
+        bridge.configure_widget_requested.connect(hub_window.show_widget_page)
+        instance.show_requested.connect(hub_window.show_and_activate)
+        if start_minimized:
+            from app.core.idle_gate import IdleGate
+            hub_window._idle_gate = IdleGate(hub_window.prebuild_ui, parent=hub_window)
+            hub_window._idle_gate.start()
+        else:
+            hub_window.show_and_activate()
     else:
-        hub_window.show_and_activate()
+        # Arquitetura 2-processos: Processo 1 (este) roda os widgets, serviços, hotkeys e a bandeja;
+        # Processo 2 (`--hub-process`) roda a janela do Hub isolada em outro núcleo da CPU.
+        from app.core.config_manager import config_manager
+        from app.hub.hub_icon import set_icon_accent
+        from app.hub.ipc.supervisor import HubProcessSupervisor
+        from app.hub.theme import icon_accent, resolve_theme
+        from app.hub.tray_manager import AimedgetTrayIcon
+
+        theme_pref = config_manager.get_hub_theme("system")
+        cur_theme = resolve_theme(theme_pref)
+        set_icon_accent(icon_accent(resolve_theme(theme_pref, None), config_manager.get_hub_accent()))
+
+        # Mantém o processo daemon vivo mesmo sem nenhuma janela aberta (só bandeja + widgets)
+        app.setQuitOnLastWindowClosed(False)
+
+        supervisor_holder = {}
+
+        def _quit_all():
+            def _exit():
+                sup = supervisor_holder.get("sup")
+                if sup is not None:
+                    sup.shutdown()
+                QApplication.exit(0)
+
+            from app.core.quit_motion import leave_then
+            leave_then(_exit)   # os widgets voltam para a barra de tarefas antes de o app sair
+
+        tray_icon = AimedgetTrayIcon(
+            on_open_hub=lambda: supervisor_holder["sup"].show_hub(),
+            on_quit=_quit_all,
+            parent=app,
+        )
+        tray_icon.update_theme(cur_theme)
+        tray_icon.retranslate_ui()
+        tray_icon.show()
+
+        supervisor = HubProcessSupervisor(bridge, tray_icon=tray_icon, parent=app)
+        supervisor_holder["sup"] = supervisor
+        supervisor.start_server()
+        tray_icon.messageClicked.connect(supervisor.on_tray_message_clicked)
+        instance.show_requested.connect(supervisor.show_hub)
+
+        # Modo "Sistema" no Processo 1: widgets + bandeja acompanham claro/escuro do Windows mesmo com o Hub fechado!
+        hints = QApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            def _on_sys_scheme(_scheme=None):
+                if config_manager.get_hub_theme("system") == "system":
+                    resolved = resolve_theme("system")
+                    tray_icon.update_theme(resolved)
+                    bridge.on_theme_changed(resolved)
+                bridge.on_windows_mode_changed()
+            hints.colorSchemeChanged.connect(_on_sys_scheme)
+
+        app.aboutToQuit.connect(lambda: (supervisor.shutdown(), bridge.cleanup_all()))
+        if not start_minimized:
+            supervisor.show_hub()
 
     startup_trace.mark("ready")
     startup_trace.finish("minimized" if start_minimized else "normal")
+    startup_reveal().release_when_settled()
     sys.exit(app.exec())
 
 

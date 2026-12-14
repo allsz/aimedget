@@ -469,13 +469,27 @@ def _mix(a: QColor, b: QColor, t: float) -> QColor:
 
 # --- Pintura ---
 
+_ascent_cache: dict[float, float] = {}
+_label_cache: dict = {}     # rótulos estáticos (CPU/GPU/RAM/VRAM + valor) em QPixmap pequeno (~23 KB/célula)
+_LABEL_STRIP_H = LABEL_BASE + 12.0
+
+
+def _cell_font_px(r: QRectF) -> float:
+    return round(clamp(lerp(11.5, 12.5, (r.width() - 130.0) / 120.0), 11.5, 12.5), 2)
+
+
 def cell_font(r: QRectF):
-    return min_font(round(clamp(lerp(11.5, 12.5, (r.width() - 130.0) / 120.0), 11.5, 12.5), 2), 600, tabular=True)
+    return min_font(_cell_font_px(r), 600, tabular=True)
 
 
 def label_gap(r: QRectF) -> float:
     """Vão simétrico: o nome fica tão longe do topo da célula quanto o topo da linha em 100% fica do pé do nome."""
-    return LABEL_BASE - cell_font(r).ink_ascent("H")
+    px = _cell_font_px(r)
+    asc = _ascent_cache.get(px)
+    if asc is None:
+        asc = min_font(px, 600, tabular=True).ink_ascent("H")
+        _ascent_cache[px] = asc
+    return LABEL_BASE - asc
 
 
 def y_full(r: QRectF) -> float:
@@ -532,21 +546,22 @@ def _box_blur(ys: list, r: int) -> list:
 
 def _render_gradient_field(vals: list, color: QColor, fade_len: float, step: float, span_y: float,
                            sx: float, sy: float, y_sub: float = 0.0) -> tuple[QPixmap, float, int]:
-    """Pré-renderiza a faixa completa do gráfico (degradê suavizado + recorte da área + linha antialiasing) para
-    todos os N pontos. Reaproveitada em 1 único drawPixmap durante os quadros de deslize horizontal entre amostras.
-    `y_sub` preserva a fase vertical subpixel para evitar qualquer borramento vertical mesmo em DPI fracionário."""
+    """Pré-renderiza o degradê suavizado já recortado sob a curva (para todos os N pontos).
+    A linha em si continua sendo desenhada ao vivo via `drawPolyline` (vetor subpixel a 60 Hz),
+    porque `QPainter.drawPixmap` em translação pura arredonda X para pixel inteiro — o que travaria
+    a linha de 2 px em passos de 1 px (~5–9 Hz), enquanto o degradê borrado (±0,5 px coberto pela
+    linha de 2 px) fica 100% liso sem precisar de `setClipPath(area)` a cada quadro."""
     n_pts = len(vals)
     step_dev = max(1e-3, step * sx)
-    pad_x_dev = float(int(math.ceil(LINE_W * sx)) + 2)
+    pad_x_dev = 2.0
     pm_w = max(2, int(math.ceil(pad_x_dev * 2.0 + (n_pts - 1) * step_dev)) + 2)
     y_over = max(0.0, max(vals, default=1.0) - 1.0) * span_y
     y_under = max(0.0, -min(vals, default=0.0)) * span_y
-    pad_top_int = int(math.ceil(max((y_over + STRIP_PAD) * sy, (y_over + LINE_W) * sy + 2.0)))
+    pad_top_int = int(math.ceil((y_over + STRIP_PAD) * sy))
     pad_top_dev = float(pad_top_int) + y_sub
     img = _strip(color, fade_len, sy)
     h_img = img.height()
-    tail_h = max(h_img, int(math.ceil(LINE_W * sy)) + 4)
-    pm_h = max(tail_h + 2, int(math.ceil(pad_top_dev + (span_y + y_under) * sy + tail_h)) + 2)
+    pm_h = max(h_img + 2, int(math.ceil(pad_top_dev + (span_y + y_under) * sy + h_img)) + 2)
 
     col_w = 2
     xs = list(range(0, pm_w, col_w))
@@ -563,7 +578,6 @@ def _render_gradient_field(vals: list, color: QColor, fade_len: float, step: flo
         ys.append(pad_top_dev + (1.0 - v) * span_y * sy)
     ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
 
-    pts_local = [QPointF(i * step, (1.0 - v) * span_y) for i, v in enumerate(vals)]
     pts_dev = [QPointF(pad_x_dev + i * step_dev, pad_top_dev + (1.0 - v) * span_y * sy) for i, v in enumerate(vals)]
 
     pm = QPixmap(pm_w, pm_h)
@@ -571,32 +585,17 @@ def _render_gradient_field(vals: list, color: QColor, fade_len: float, step: flo
     q = QPainter(pm)
     q.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-    # 1. Degradê recortado exatamente sob a polilinha
+    # Recorta o degradê sob a polilinha uma única vez (elimina setClipPath(area) nos quadros de deslize)
     area_local = QPainterPath()
     area_local.addPolygon(QPolygonF(pts_dev + [
         QPointF(pts_dev[-1].x(), float(pm_h) + 10.0),
         QPointF(pts_dev[0].x(), float(pm_h) + 10.0),
     ]))
     area_local.closeSubpath()
-    q.save()
     q.setClipPath(area_local, Qt.ClipOperation.IntersectClip)
     pad_dev = STRIP_PAD * sy
     for x, y in zip(xs, ys):
         q.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
-    q.restore()
-
-    # 2. Linha em cor cheia no mesmo pixmap (elimina setClipPath(area) + drawPolyline nos quadros seguintes)
-    q.save()
-    q.translate(pad_x_dev, pad_top_dev)
-    q.scale(sx, sy)
-    pen = QPen(color, LINE_W)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    q.setPen(pen)
-    q.setBrush(Qt.BrushStyle.NoBrush)
-    q.drawPolyline(QPolygonF(pts_local))
-    q.restore()
-
     q.end()
     return pm, pad_x_dev, pad_top_int
 
@@ -609,6 +608,9 @@ def draw_graph(p: QPainter, vals: list, frac: float, color: QColor, alpha: float
     if t1 - t0 < 4.0:
         return
     step = r.width() / (N - 3)
+    x0_pt = r.x() - (1.0 + frac) * step
+    span_neg = t0 - t1
+    pts = [QPointF(x0_pt + i * step, t1 + span_neg * v) for i, v in enumerate(vals)]
     fade_len = round(min(FADE_LEN, max(16.0, t1 - t0 + 6.0)))
     p.save()
     p.setClipRect(r, Qt.ClipOperation.IntersectClip)
@@ -617,58 +619,61 @@ def draw_graph(p: QPainter, vals: list, frac: float, color: QColor, alpha: float
     tf = p.worldTransform()
     sx, sy = tf.m11(), tf.m22()
     axis_aligned = abs(tf.m12()) < 1e-6 and abs(tf.m21()) < 1e-6 and sx > 0.0 and sy > 0.0 and len(vals) >= 2
+    used_cache = False
     if axis_aligned:
         span_y = t1 - t0
-        origin = tf.map(QPointF(r.x() + (-1.0 - frac) * step, t0))
+        origin = tf.map(QPointF(x0_pt, t0))
         y_floor = math.floor(origin.y())
-        y_sub = round(origin.y() - y_floor, 2)
-        key = (tuple(round(v, 4) for v in vals), color.rgb(), fade_len,
+        y_sub = round(origin.y() - y_floor, 3)
+        key = (tuple(vals), color.rgb(), fade_len,
                round(r.width(), 1), round(span_y, 1), round(sx, 3), round(sy, 3), y_sub)
         cached = _grad_cache.get(key)
         if cached is None and key in _grad_seen:
             if len(_grad_cache) >= 12:
-                _grad_cache.clear()
+                _grad_cache.pop(next(iter(_grad_cache)))
             cached = _grad_cache[key] = _render_gradient_field(vals, color, fade_len, step, span_y, sx, sy, y_sub)
         if cached is not None:
             pm, pad_x_dev, pad_top_int = cached
+            p.save()
             p.resetTransform()
             p.drawPixmap(QPointF(origin.x() - pad_x_dev, float(y_floor - pad_top_int)), pm)
             p.restore()
-            return
-        if len(_grad_seen) >= 24:
-            _grad_seen.clear()
-        _grad_seen.add(key)
+            used_cache = True
+        else:
+            if len(_grad_seen) >= 24:
+                _grad_seen.clear()
+            _grad_seen.add(key)
 
-    # Caminho direto (1º frame da amostra ou transformações rotacionadas/não-alinhadas)
-    pts = [QPointF(r.x() + (i - 1 - frac) * step, lerp(t1, t0, v)) for i, v in enumerate(vals)]
-    area = QPainterPath()
-    area.addPolygon(QPolygonF(pts + [QPointF(pts[-1].x(), t1 + 600.0), QPointF(pts[0].x(), t1 + 600.0)]))
-    area.closeSubpath()
-    p.save()
-    p.setClipPath(area, Qt.ClipOperation.IntersectClip)
-    img = _strip(color, fade_len, sy)
-    p.resetTransform()
-    x0 = int(math.floor(tf.map(QPointF(r.x(), 0)).x()))
-    x1 = int(math.ceil(tf.map(QPointF(r.x() + r.width(), 0)).x()))
-    col_w = 2
-    xs = list(range(x0, x1 + 1, col_w))
-    ys = []
-    j = 0
-    dev = [tf.map(pt) for pt in pts]
-    for x in xs:
-        cx = x + col_w / 2.0
-        while j < len(dev) - 2 and dev[j + 1].x() < cx:
-            j += 1
-        a, b = dev[j], dev[j + 1]
-        span = (b.x() - a.x()) or 1.0
-        ys.append(lerp(a.y(), b.y(), clamp((cx - a.x()) / span, 0.0, 1.0)))
-    ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
-    pad_dev = STRIP_PAD * sy
-    h_img = img.height()
-    for x, y in zip(xs, ys):
-        p.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
-    p.restore()
-    # Linha em cor cheia
+    if not used_cache:
+        area = QPainterPath()
+        area.addPolygon(QPolygonF(pts + [QPointF(pts[-1].x(), t1 + 600.0), QPointF(pts[0].x(), t1 + 600.0)]))
+        area.closeSubpath()
+        p.save()
+        p.setClipPath(area, Qt.ClipOperation.IntersectClip)
+        img = _strip(color, fade_len, sy)
+        p.resetTransform()
+        x0 = int(math.floor(tf.map(QPointF(r.x(), 0)).x()))
+        x1 = int(math.ceil(tf.map(QPointF(r.x() + r.width(), 0)).x()))
+        col_w = 2
+        xs = list(range(x0, x1 + 1, col_w))
+        ys = []
+        j = 0
+        dev = [tf.map(pt) for pt in pts]
+        for x in xs:
+            cx = x + col_w / 2.0
+            while j < len(dev) - 2 and dev[j + 1].x() < cx:
+                j += 1
+            a, b = dev[j], dev[j + 1]
+            span = (b.x() - a.x()) or 1.0
+            ys.append(lerp(a.y(), b.y(), clamp((cx - a.x()) / span, 0.0, 1.0)))
+        ys = _box_blur(ys, int(round(SMOOTH_R * sx / col_w)))
+        pad_dev = STRIP_PAD * sy
+        h_img = img.height()
+        for x, y in zip(xs, ys):
+            p.drawImage(QRect(x, int(round(y - pad_dev)), col_w, h_img), img)
+        p.restore()
+
+    # Linha em cor cheia desenhada ao vivo (vetor antialiasing subpixel a 60 Hz: 0 passos inteiros!)
     pen = QPen(color, LINE_W)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -682,9 +687,7 @@ def draw_label(p: QPainter, view: MinimalPerfView, m: str, dy: float, alpha: flo
                ink: QColor, state, frac: float):
     if alpha <= 0.005:
         return
-    f = cell_font(r)
     pad = clamp(r.width() * 0.07, 14.0, 20.0)
-    base = r.y() + LABEL_BASE + dy
     pad_l = pad_r = pad
     w = view.size[0]
     if view.fps_reserve > 0 and r.y() < CELL_GAP + 1.0:
@@ -693,6 +696,47 @@ def draw_label(p: QPainter, view: MinimalPerfView, m: str, dy: float, alpha: flo
             pad_r = max(pad, (mid - (r.x() + r.width())) + view.fps_reserve)
         if abs(r.x() - mid) <= CELL_GAP + 1.0:
             pad_l = max(pad, (r.x() - mid) + view.fps_reserve)
+
+    # Caminho rápido em regime estacionário: texto/valor mudam no máx. ~1 Hz, então cacheamos o cabeçalho da célula
+    if d.meas >= 0.999 and abs(dy) < 0.01:
+        tf = p.worldTransform()
+        sx, sy = tf.m11(), tf.m22()
+        if abs(tf.m12()) < 1e-6 and abs(tf.m21()) < 1e-6 and sx > 0.0 and sy > 0.0:
+            text = d.num if d.num is not None else value_text(m, edge_value(d.vals, frac), state, view.tracks[m].ceil)
+            origin = tf.map(QPointF(r.x(), r.y()))
+            ox, oy = math.floor(origin.x()), math.floor(origin.y())
+            x_sub, y_sub = round(origin.x() - ox, 2), round(origin.y() - oy, 2)
+            key = (m, text, ink.rgba(), round(alpha, 3), round(r.width(), 1), round(pad_l, 1), round(pad_r, 1),
+                   round(sx, 3), round(sy, 3), x_sub, y_sub)
+            pm = _label_cache.get(key)
+            if pm is None:
+                pm_w = max(2, int(math.ceil(r.width() * sx)) + 2)
+                pm_h = max(2, int(math.ceil(_LABEL_STRIP_H * sy)) + 2)
+                pm = QPixmap(pm_w, pm_h)
+                pm.fill(Qt.GlobalColor.transparent)
+                q = QPainter(pm)
+                q.setRenderHint(QPainter.RenderHint.Antialiasing)
+                q.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+                q.translate(x_sub, y_sub)
+                q.scale(sx, sy)
+                f = cell_font(r)
+                q.setPen(ink)
+                set_text_opacity(q, alpha * NAME_A)
+                f.draw(q, LABELS[m], pad_l, LABEL_BASE)
+                set_text_opacity(q, alpha * VALUE_A)
+                f.draw(q, text, r.width() - pad_r - f.width(text), LABEL_BASE)
+                q.end()
+                if len(_label_cache) >= 24:
+                    _label_cache.pop(next(iter(_label_cache)))
+                _label_cache[key] = pm
+            p.save()
+            p.resetTransform()
+            p.drawPixmap(ox, oy, pm)
+            p.restore()
+            return
+
+    f = cell_font(r)
+    base = r.y() + LABEL_BASE + dy
     p.setPen(ink)
     set_text_opacity(p, alpha * NAME_A)
     f.draw(p, LABELS[m], r.x() + pad_l, base)

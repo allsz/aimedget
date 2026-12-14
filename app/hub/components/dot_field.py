@@ -18,10 +18,12 @@ multiplicação por eixo, o que importa porque são centenas de pontos por quadr
 """
 
 import math
+import os
+import threading
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPixmap, QRegion, QTransform
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion, QTransform
 from PySide6.QtWidgets import QFrame, QLabel, QWidget
 
 from app.core import widget_animator
@@ -43,9 +45,12 @@ HEAT_STEPS = 16
 STILL_PX = 0.2          # deslocado menos que isto (e quase sem calor), o ponto fica na imagem pronta
 STILL_HEAT = 0.03
 OVERSCAN_PX = 192       # sobra da grade do Hub além da janela: arrastar a borda reaproveita a imagem pronta
-SETTLE_MS = 150         # depois do arrasto, os tons são refeitos para a altura final
-SCROLL_CACHE_TTL_MS = 1500   # libera o pixmap de rolagem após 1,5 s ocioso (0 MB em repouso)
-MAX_SCROLL_CACHE_H = 3800    # limite de altura da página para o cache de rolagem (~12 MB máx.)
+SETTLE_MS = 120         # depois do arrasto, os tons são refeitos em background para a altura final
+TILE_COLS = 56          # múltiplo de 4: TILE_W * dpr é inteiro exato em 1.0/1.25/1.5/1.75/2.0
+TILE_W = TILE_COLS * CELL   # 728 px — período exato da ondulação `ridge(x)`
+
+_W1 = 2.0 * math.pi / TILE_W
+_W2 = 6.0 * math.pi / TILE_W
 
 _OMEGA = 5.2 / DURATION_S
 _ZETA = 0.55
@@ -67,8 +72,8 @@ def spring_step(dt: float) -> tuple[float, float, float, float]:
 
 
 def ridge(x: float) -> float:
-    """Ondulação suave para o crescimento dos pontos não formar um horizonte reto."""
-    return 0.035 * math.sin(x / 118.0 + 0.6) + 0.022 * math.sin(x / 47.0 + 2.0)
+    """Ondulação suave periódica em `TILE_W` (728 px): permite ladrilhar horizontalmente sem emenda até 4K+."""
+    return 0.035 * math.sin(x * _W1 + 0.6) + 0.022 * math.sin(x * _W2 + 2.0)
 
 
 # Um losango é um quadrado girado 45°: com o pintor girado, cada cor sai num só drawRects (bem mais rápido que
@@ -80,6 +85,125 @@ def _diamond(x: float, y: float, r: float) -> QRectF:
     """O losango de raio `r` como quadrado no sistema girado 45°."""
     side = r * 2.0 * _SQ
     return QRectF((x + y - r) * _SQ, (y - x - r) * _SQ, side, side)
+
+
+def _pos_for_height(y: float, h: float, nav_safe: bool) -> float:
+    h = max(1.0, float(h))
+    if nav_safe and NAV_SAFE_PX < h and NAV_SAFE_PX / h > NAV_SAFE_POS:
+        if y <= NAV_SAFE_PX:
+            return max(0.0, y / NAV_SAFE_PX * NAV_SAFE_POS)
+        return min(1.0, NAV_SAFE_POS + (y - NAV_SAFE_PX) / (h - NAV_SAFE_PX) * (1.0 - NAV_SAFE_POS))
+    return max(0.0, min(1.0, y / h))
+
+
+def _render_grid_images(
+    built_h: int,
+    tile_w: int,
+    grid_h: int,
+    dpr: float,
+    cell: float,
+    nav_safe: bool,
+    bg_rgbs: tuple[tuple[int, int, int], ...],
+    dot_rgbs: tuple[tuple[int, int, int], ...],
+    radii: tuple[float, ...],
+    dim_rect: tuple[float, float, float, float] | None,
+) -> tuple[QImage, QImage, QImage | None, QRectF]:
+    """Rasteriza em `QImage` (100% thread-safe fora da GUI thread):
+    - `plain_img`: faixa vertical 1×H do degradê (5 KB em vez de 10 MB!)
+    - `tile_img`: ladrilho horizontal `tile_w × grid_h` (728 px no Hub: 3,4x menos losangos em 1080p!)
+    - `dim_img`: recorte pequeno atrás dos rótulos da barra lateral (quando `dim_rect` não é vazio).
+    """
+    h = max(1, int(built_h))
+    gh = max(1, int(grid_h))
+    tw = max(1, int(tile_w))
+    top = STEPS - 1
+
+    grad = QLinearGradient(0.0, 0.0, 0.0, float(h))
+    for i in range(33):
+        frac = i / 32.0
+        r, g, b = bg_rgbs[round(_pos_for_height(frac * h, h, nav_safe) * top)]
+        grad.setColorAt(frac, QColor(r, g, b))
+
+    # 1. Faixa vertical 1D do degradê (usada ao apagar células ativas em _paint_active)
+    plain_img = QImage(max(1, round(dpr)), max(1, round(gh * dpr)), QImage.Format.Format_ARGB32_Premultiplied)
+    plain_img.setDevicePixelRatio(dpr)
+    p = QPainter(plain_img)
+    p.fillRect(QRectF(0.0, 0.0, 1.0, float(gh)), grad)
+    p.end()
+
+    # 2. Ladrilho principal sem dim (ladrilhado horizontalmente em qualquer largura)
+    tile_cols = max(1, int(math.ceil(tw / cell)))
+    tile_rows = max(1, int(math.ceil(gh / cell)))
+    tile_img = QImage(max(1, round(tw * dpr)), max(1, round(gh * dpr)), QImage.Format.Format_ARGB32_Premultiplied)
+    tile_img.setDevicePixelRatio(dpr)
+    p = QPainter(tile_img)
+    p.fillRect(QRectF(0.0, 0.0, float(tw), float(gh)), grad)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.rotate(45.0)
+
+    xs = [(col + 0.5) * cell for col in range(tile_cols)]
+    ridges = [ridge(x) for x in xs]
+    bins: dict[int, list[QRectF]] = {}
+    for row in range(tile_rows):
+        y = (row + 0.5) * cell
+        pos = _pos_for_height(y, h, nav_safe)
+        lift = min(1.0, pos * 1.6)
+        for col, x in enumerate(xs):
+            tone = round((pos + ridges[col] * lift) * top)
+            tone = 0 if tone < 0 else top if tone > top else tone
+            bins.setdefault(tone, []).append(_diamond(x, y, radii[tone]))
+    for tone, rects in bins.items():
+        dr, dg, db = dot_rgbs[tone]
+        col_c = QColor(dr, dg, db)
+        col_c.setAlphaF(0.82)
+        p.setBrush(col_c)
+        p.drawRects(rects)
+    p.end()
+
+    # 3. Recorte atenuado atrás dos rótulos da barra lateral (tipicamente ~200x400 px)
+    dim_img: QImage | None = None
+    dim_clip = QRectF()
+    if dim_rect is not None:
+        dx0, dy0, dw, dh = dim_rect
+        if dw > 0.0 and dh > 0.0:
+            c0 = max(0, int(math.floor(dx0 / cell)) - 1)
+            r0 = max(0, int(math.floor(dy0 / cell)) - 1)
+            c1 = int(math.ceil((dx0 + dw) / cell)) + 1
+            r1 = min(tile_rows, int(math.ceil((dy0 + dh) / cell)) + 1)
+            cx0, cy0 = c0 * cell, r0 * cell
+            cw, ch = max(cell, (c1 - c0) * cell), max(cell, (r1 - r0) * cell)
+            dim_clip = QRectF(cx0, cy0, cw, ch)
+            dim_img = QImage(max(1, round(cw * dpr)), max(1, round(ch * dpr)), QImage.Format.Format_ARGB32_Premultiplied)
+            dim_img.setDevicePixelRatio(dpr)
+            p = QPainter(dim_img)
+            p.translate(-cx0, -cy0)
+            p.fillRect(dim_clip, grad)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.rotate(45.0)
+            dx1, dy1 = dx0 + dw, dy0 + dh
+            dbins: dict[tuple[int, bool], list[QRectF]] = {}
+            for row in range(r0, r1):
+                y = (row + 0.5) * cell
+                pos = _pos_for_height(y, h, nav_safe)
+                lift = min(1.0, pos * 1.6)
+                in_y = dy0 <= y <= dy1
+                for col in range(c0, c1):
+                    x = (col + 0.5) * cell
+                    tone = round((pos + ridge(x) * lift) * top)
+                    tone = 0 if tone < 0 else top if tone > top else tone
+                    is_dim = in_y and (dx0 <= x <= dx1)
+                    dbins.setdefault((tone, is_dim), []).append(_diamond(x, y, radii[tone]))
+            for (tone, is_dim), rects in dbins.items():
+                dr, dg, db = dot_rgbs[tone]
+                col_c = QColor(dr, dg, db)
+                col_c.setAlphaF(0.22 if is_dim else 0.82)
+                p.setBrush(col_c)
+                p.drawRects(rects)
+            p.end()
+
+    return plain_img, tile_img, dim_img, dim_clip
 
 
 class DotGrid:
@@ -104,6 +228,9 @@ class DotGrid:
         self._card_bg: list[QColor] = []
         self._bg_stops: list[tuple[float, QColor]] = []
         self._card_stops: list[tuple[float, QColor]] = []
+        self._bg_grad: QLinearGradient | None = None
+        self._card_grad: QLinearGradient | None = None
+        self._full_brush: QBrush | None = None
         self._dots: list[tuple] = []
         self._radii: list[float] = []
         self._hot: tuple = (255, 255, 255)
@@ -111,9 +238,15 @@ class DotGrid:
         self._brushes: dict[tuple, QColor] = {}
         self._plain: QPixmap | None = None
         self._full: QPixmap | None = None
+        self._dim_strip: QPixmap | None = None
+        self._dim_clip: QRectF = QRectF()
+        self._dim_built = False
+        self._tile_w: int = 0
+        self._full_h: int = 0
         self._dpr = 1.0
         self.pointer: tuple[float, float] | None = None
         self.active: dict[int, list[float]] = {}   # índice -> [x, y, vx, vy, calor]
+        self._dirty_cache: QRect | None = None
 
     # --- Configuração ---
 
@@ -125,12 +258,16 @@ class DotGrid:
         if ramp is self._ramp:
             return
         self._ramp = ramp
-        self._plain = self._full = None
+        self._plain = self._full = self._dim_strip = None
+        self._dim_built = False
+        self._full_brush = None
         self._bg_stops = []
         self._card_stops = []
+        self._bg_grad = self._card_grad = None
         self._brushes.clear()
         if ramp is None:
             self.active.clear()
+            self._dirty_cache = None
             return
         ks = [self._y0 + (1.0 - self._y0) * i / (STEPS - 1) for i in range(STEPS)]
         self._bg = [QColor(*(round(v) for v in sample_color(ramp.bg, k))) for k in ks]
@@ -148,14 +285,36 @@ class DotGrid:
         self._hot = rgb(ramp.hot)
 
     def set_size(self, size: QSize):
-        """Com sobra (`overscan`), um tamanho que cabe na grade já pronta não refaz nada: a largura não muda o tom de
-        nenhum ponto, e a altura muda só um pouco (fica para `refresh`). Refazer tudo a cada passo do arrasto custava
-        a maior parte de cada quadro do redimensionamento do Hub."""
+        """Com ladrilho horizontal periódico (`TILE_W = 728 px`) e sobra (`overscan`):
+        - Mudar a LARGURA nunca invalida `_full` nem `_plain` (0 ms de reconstrução até 4K+).
+        - Mudar a ALTURA marca `_stale = True` mantendo `_full` pronto durante o arrasto; o rebuild nítido
+          roda em background no fim do arrasto (`_settle_size`), sem travar a GUI thread."""
         if size == self._size:
             return
         self._size = QSize(size)
         ov = self._overscan
         gw, gh = self._grid_size.width(), self._grid_size.height()
+        if ov and self._full is not None:
+            # Ladrilho horizontal periódico: alargar/estreitar só atualiza `_cols`/`_grid_size` se saiu da sobra
+            need_w = not (size.width() <= gw <= size.width() + 3 * ov)
+            need_h = not (size.height() <= gh <= size.height() + 3 * ov)
+            if need_w or need_h:
+                new_gw = (size.width() + ov) if need_w else gw
+                new_gh = (size.height() + ov) if need_h else gh
+                self._grid_size = QSize(new_gw, new_gh)
+                new_cols = int(math.ceil(new_gw / self.cell))
+                new_rows = int(math.ceil(new_gh / self.cell))
+                if new_cols != self._cols:
+                    self._cols = new_cols
+                    self._cells = []
+                    self.active.clear()
+                    self._dirty_cache = None
+                if new_rows != self._rows:
+                    self._rows = new_rows
+                    self._cells = []
+            if size.height() != self._built_h or size.height() > self._full_h:
+                self._stale = True
+            return
         if ov and size.width() <= gw <= size.width() + 3 * ov and size.height() <= gh <= size.height() + 3 * ov:
             if size.height() != self._built_h:
                 self._stale = True
@@ -165,11 +324,15 @@ class DotGrid:
         self._rows = int(math.ceil(self._grid_size.height() / self.cell))
         self._built_h = size.height()
         self._stale = False
-        self._plain = self._full = None
+        self._plain = self._full = self._dim_strip = None
+        self._dim_built = False
+        self._full_brush = None
         self._bg_stops = []
         self._card_stops = []
+        self._bg_grad = self._card_grad = None
         self._cells = []
         self.active.clear()   # o índice dos pontos muda com o número de colunas
+        self._dirty_cache = None
 
     def is_stale(self) -> bool:
         return self._stale
@@ -180,16 +343,26 @@ class DotGrid:
             return False
         self._stale = False
         self._built_h = self._size.height()
-        self._plain = self._full = None
+        ov = self._overscan
+        if ov:
+            gh = self._size.height() + ov
+            if gh != self._grid_size.height():
+                self._grid_size = QSize(self._grid_size.width(), gh)
+                self._rows = int(math.ceil(gh / self.cell))
+        self._plain = self._full = self._dim_strip = None
+        self._dim_built = False
+        self._full_brush = None
         self._bg_stops = []
         self._card_stops = []
+        self._bg_grad = self._card_grad = None
         self._cells = []   # mesmas colunas: os pontos animados seguem válidos
         return True
 
     def set_dim(self, rect: QRectF):
         if rect != self._dim:
             self._dim = QRectF(rect)
-            self._full = None
+            self._dim_strip = None
+            self._dim_built = False
             self._cells = []
 
     # --- Geometria ---
@@ -237,12 +410,32 @@ class DotGrid:
         """Retângulo de tudo o que está fora do repouso (com a folga do maior deslocamento)."""
         if not self.active:
             return QRect()
-        cols = [i % self._cols for i in self.active]
-        rows = [i // self._cols for i in self.active]
+        cached = self._dirty_cache
+        if cached is not None:
+            return cached
+        cols_n = self._cols
+        min_c = max_c = min_r = max_r = None
+        for i in self.active:
+            col = i % cols_n
+            row = i // cols_n
+            if min_c is None:
+                min_c = max_c = col
+                min_r = max_r = row
+            else:
+                if col < min_c:
+                    min_c = col
+                elif col > max_c:
+                    max_c = col
+                if row < min_r:
+                    min_r = row
+                elif row > max_r:
+                    max_r = row
         c = self.cell
         pad = self.reach * 0.22 + c
-        return QRectF(min(cols) * c - pad, min(rows) * c - pad, (max(cols) - min(cols) + 1) * c + 2 * pad,
-                      (max(rows) - min(rows) + 1) * c + 2 * pad).toAlignedRect()
+        res = QRectF(min_c * c - pad, min_r * c - pad, (max_c - min_c + 1) * c + 2 * pad,
+                     (max_r - min_r + 1) * c + 2 * pad).toAlignedRect()
+        self._dirty_cache = res
+        return res
 
     # --- Física ---
 
@@ -265,38 +458,81 @@ class DotGrid:
             return
         px, py = self.pointer
         c, r = self.cell, self.reach
+        r2 = r * r
+        cols_n = self._cols
+        active = self.active
+        added = False
         for row in range(max(0, int((py - r) / c)), min(self._rows, int((py + r) / c) + 1)):
-            for col in range(max(0, int((px - r) / c)), min(self._cols, int((px + r) / c) + 1)):
-                idx = row * self._cols + col
-                if idx not in self.active and math.hypot((col + 0.5) * c - px, (row + 0.5) * c - py) < r:
-                    self.active[idx] = [0.0, 0.0, 0.0, 0.0, 0.0]
+            dy = (row + 0.5) * c - py
+            dy2 = dy * dy
+            row_base = row * cols_n
+            for col in range(max(0, int((px - r) / c)), min(cols_n, int((px + r) / c) + 1)):
+                idx = row_base + col
+                if idx not in active:
+                    dx = (col + 0.5) * c - px
+                    if dx * dx + dy2 < r2:
+                        active[idx] = [0.0, 0.0, 0.0, 0.0, 0.0]
+                        added = True
+        if added:
+            self._dirty_cache = None
 
     def step(self, dt: float) -> bool:
         """Um quadro. Devolve True enquanto algo ainda se move."""
         self.wake()
+        if not self.active:
+            self._dirty_cache = None
+            return False
         moving = False
         xx, xv, vx, vv = spring_step(dt)
         rise, fall = 1.0 - math.exp(-dt / _RISE_S), 1.0 - math.exp(-dt / _FALL_S)
         gone = []
         cells = self.cells()
+        ptr = self.pointer
+        px = ptr[0] if ptr is not None else 0.0
+        py = ptr[1] if ptr is not None else 0.0
+        has_ptr = ptr is not None
+        reach = self.reach
+        reach_sq = reach * reach
+        inv_reach = 1.0 / reach
+        reach_k = reach * 0.217
+        sqrt = math.sqrt
         for idx, s in self.active.items():
             x, y, _tone, dim = cells[idx]
-            tx, ty, th = self._target(x, y, dim)
+            tx = ty = th = 0.0
+            if has_ptr:
+                dx = x - px
+                dy = y - py
+                d2 = dx * dx + dy * dy
+                if d2 < reach_sq:
+                    d = sqrt(d2)
+                    q = 1.0 - d * inv_reach
+                    u = q * q * (3.0 - 2.0 * q)
+                    m = DIM if dim else 1.0
+                    k = u * u * reach_k / (d + 1.0) * m
+                    tx = dx * k
+                    ty = dy * k
+                    th = u * 0.45 * m
             ox, oy, sx, sy, heat = s
-            ex, ey = ox - tx, oy - ty
-            s[0], s[2] = tx + xx * ex + xv * sx, vx * ex + vv * sx
-            s[1], s[3] = ty + xx * ey + xv * sy, vx * ey + vv * sy
-            s[4] = heat + (th - heat) * (rise if th > heat else fall)
-            rest = (abs(s[0] - tx) < 0.05 and abs(s[1] - ty) < 0.05 and abs(s[2]) < 1.0 and abs(s[3]) < 1.0
-                    and abs(s[4] - th) < 0.004)
-            if not rest:
-                moving = True
-            else:
+            ex = ox - tx
+            ey = oy - ty
+            nx = tx + xx * ex + xv * sx
+            nsx = vx * ex + vv * sx
+            ny = ty + xx * ey + xv * sy
+            nsy = vx * ey + vv * sy
+            nh = heat + (th - heat) * (rise if th > heat else fall)
+            if (abs(nx - tx) < 0.05 and abs(ny - ty) < 0.05 and abs(nsx) < 1.0 and abs(nsy) < 1.0
+                    and abs(nh - th) < 0.004):
                 s[0], s[1], s[2], s[3], s[4] = tx, ty, 0.0, 0.0, th
                 if tx == 0.0 and ty == 0.0 and th == 0.0:
                     gone.append(idx)
-        for idx in gone:
-            del self.active[idx]
+            else:
+                s[0], s[1], s[2], s[3], s[4] = nx, ny, nsx, nsy, nh
+                moving = True
+        if gone:
+            active = self.active
+            for idx in gone:
+                del active[idx]
+            self._dirty_cache = None
         return moving
 
     def snap(self):
@@ -309,44 +545,99 @@ class DotGrid:
                 del self.active[idx]
             else:
                 self.active[idx][:] = [0.0, 0.0, 0.0, 0.0, th]
+        self._dirty_cache = None
 
     # --- Desenho ---
+
+    def tile_width(self) -> int:
+        return self._tile_w or (int(TILE_W) if self._overscan > 0 else max(1, self._grid_size.width()))
+
+    def full_height(self) -> int:
+        return self._full_h
+
+    def build_spec(self, dpr: float, target_h: int | None = None) -> tuple | None:
+        """Snapshot imutável para rasterizar `_plain`/`_full`/`_dim_strip` (seguro para worker thread)."""
+        if self._ramp is None or self._size.isEmpty() or not self._bg:
+            return None
+        h = self._size.height() if target_h is None else int(target_h)
+        gh = max(h + self._overscan, 1)
+        tw = int(TILE_W) if self._overscan > 0 else max(1, self._grid_size.width())
+        bg_rgbs = tuple((c.red(), c.green(), c.blue()) for c in self._bg)
+        dot_rgbs = tuple((round(d[0]), round(d[1]), round(d[2])) for d in self._dots)
+        radii = tuple(self._radii)
+        dim_t = (
+            (self._dim.x(), self._dim.y(), self._dim.width(), self._dim.height())
+            if not self._dim.isEmpty()
+            else None
+        )
+        return (h, tw, gh, float(dpr), float(self.cell), bool(self._nav_safe), bg_rgbs, dot_rgbs, radii, dim_t)
+
+    def commit_images(
+        self,
+        built_h: int,
+        tile_w: int,
+        grid_h: int,
+        dpr: float,
+        plain_img: QImage,
+        tile_img: QImage,
+        dim_img: QImage | None,
+        dim_clip: QRectF,
+    ):
+        """Aplica na GUI thread as imagens já rasterizadas (custa ~1,5 ms em vez de 56–99 ms!)."""
+        self._dpr = dpr
+        self._built_h = built_h
+        self._tile_w = tile_w
+        self._full_h = grid_h
+        if self._grid_size.height() != grid_h:
+            self._grid_size = QSize(self._grid_size.width(), grid_h)
+            self._rows = int(math.ceil(grid_h / self.cell))
+        self._plain = QPixmap.fromImage(plain_img)
+        self._plain.setDevicePixelRatio(dpr)
+        self._full = QPixmap.fromImage(tile_img)
+        self._full.setDevicePixelRatio(dpr)
+        if dim_img is not None:
+            self._dim_strip = QPixmap.fromImage(dim_img)
+            self._dim_strip.setDevicePixelRatio(dpr)
+            self._dim_clip = dim_clip
+        else:
+            self._dim_strip = None
+            self._dim_clip = QRectF()
+        self._dim_built = True
+        self._full_brush = None
+        self._bg_stops = []
+        self._card_stops = []
+        self._bg_grad = self._card_grad = None
+        self._cells = []
+        self._stale = (self._size.height() != self._built_h)
 
     def _ensure(self, dpr: float):
         if self._ramp is None or self._size.isEmpty():
             return
         if dpr != self._dpr:
             self._dpr = dpr
-            self._plain = self._full = None
-        h = self._built_h   # tons e degradê da altura para a qual a grade foi feita
-        w, gh = self._grid_size.width(), self._grid_size.height()
-        px = QSize(max(1, round(w * dpr)), max(1, round(gh * dpr)))
-        if self._plain is None:
-            pm = QPixmap(px)
-            pm.setDevicePixelRatio(dpr)
-            p = QPainter(pm)
-            grad = QLinearGradient(0, 0, 0, h)
-            for i in range(33):
-                y = i / 32.0
-                grad.setColorAt(y, self._bg[round(self.position(y * h) * (STEPS - 1))])
-            p.fillRect(QRectF(0, 0, w, gh), grad)   # abaixo da altura, a última cor (sobra)
-            p.end()
-            self._plain = pm
-            self._full = None
-        if self._full is None:
-            pm = QPixmap(self._plain)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.rotate(45.0)
-            bins: dict[tuple, list[QRectF]] = {}
-            for x, y, tone, dim in self.cells():
-                bins.setdefault((tone, dim), []).append(_diamond(x, y, self._radii[tone]))
-            for (tone, dim), rects in bins.items():
-                p.setBrush(self._color(tone, 0, dim))
-                p.drawRects(rects)
-            p.end()
-            self._full = pm
+            self._plain = self._full = self._dim_strip = None
+            self._dim_built = False
+            self._full_brush = None
+        if self._plain is None or self._full is None:
+            spec = self.build_spec(dpr, target_h=self._built_h or self._size.height())
+            if spec is None:
+                return
+            plain_img, tile_img, dim_img, dim_clip = _render_grid_images(*spec)
+            self.commit_images(spec[0], spec[1], spec[2], spec[3], plain_img, tile_img, dim_img, dim_clip)
+        elif not self._dim_built:
+            # Só o retângulo de dim mudou (ex.: _fit): reconstrói só a faixa pequena da barra lateral (~1,5 ms)
+            if self._dim.isEmpty():
+                self._dim_strip = None
+                self._dim_clip = QRectF()
+            else:
+                spec = self.build_spec(dpr, target_h=self._built_h or self._size.height())
+                if spec is not None:
+                    _, _, dim_img, dim_clip = _render_grid_images(*spec)
+                    if dim_img is not None:
+                        self._dim_strip = QPixmap.fromImage(dim_img)
+                        self._dim_strip.setDevicePixelRatio(dpr)
+                        self._dim_clip = dim_clip
+            self._dim_built = True
 
     def _color(self, tone: int, heat: int, dim: bool) -> QColor:
         key = (tone, heat, dim)
@@ -360,36 +651,66 @@ class DotGrid:
 
     def plain_pixmap(self, dpr: float) -> QPixmap | None:
         self._ensure(dpr)
-        return self._plain
+        if self._plain is None:
+            return None
+        w = max(1, self._grid_size.width())
+        gh = max(1, self._full_h or self._grid_size.height())
+        if self._plain.width() >= round(w * dpr):
+            return self._plain
+        pm = QPixmap(max(1, round(w * dpr)), max(1, round(gh * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        p = QPainter(pm)
+        p.drawPixmap(QRectF(0.0, 0.0, float(w), float(gh)), self._plain,
+                     QRectF(0.0, 0.0, float(self._plain.width()), float(self._plain.height())))
+        p.end()
+        return pm
+
+    def full_brush(self, dpr: float) -> QBrush | None:
+        """QBrush cacheado da grade inteira pronta (evita recriar QBrush + QTransform em cada StageCard)."""
+        self._ensure(dpr)
+        if self._full is None:
+            return None
+        if self._full_brush is None:
+            br = QBrush(self._full)
+            if dpr != 1.0:
+                br.setTransform(QTransform.fromScale(1.0 / dpr, 1.0 / dpr))
+            self._full_brush = br
+        return self._full_brush
 
     def card_gradient(self, origin_y: float) -> QLinearGradient | None:
-        """Degradê vertical opaco com fundo + película do cartão pré-misturados: 1 passada rápida em vez de
-        QBrush(pixmap) + alpha-blending em CPU a cada quadro de rolagem."""
+        """Degradê vertical opaco com fundo + película do cartão pré-misturados: reaproveita o mesmo
+        QLinearGradient (0 alocações e 0 cópia das 33 paradas por cartão/quadro)."""
         if self._ramp is None or self._built_h <= 0 or not self._card_bg:
             return None
-        if not self._card_stops:
+        if self._card_grad is None:
             h = self._built_h
             self._card_stops = [
                 (i / 32.0, self._card_bg[round(self.position(i / 32.0 * h) * (STEPS - 1))])
                 for i in range(33)
             ]
-        grad = QLinearGradient(0.0, -origin_y, 0.0, self._built_h - origin_y)
-        grad.setStops(self._card_stops)
-        return grad
+            grad = QLinearGradient(0.0, 0.0, 0.0, float(h))
+            grad.setStops(self._card_stops)
+            self._card_grad = grad
+        self._card_grad.setStart(0.0, -origin_y)
+        self._card_grad.setFinalStop(0.0, self._built_h - origin_y)
+        return self._card_grad
 
     def plain_gradient(self, origin_y: float) -> QLinearGradient | None:
         """Degradê vertical opaco do fundo sem pontos (rótulos diretos sobre o campo)."""
         if self._ramp is None or self._built_h <= 0 or not self._bg:
             return None
-        if not self._bg_stops:
+        if self._bg_grad is None:
             h = self._built_h
             self._bg_stops = [
                 (i / 32.0, self._bg[round(self.position(i / 32.0 * h) * (STEPS - 1))])
                 for i in range(33)
             ]
-        grad = QLinearGradient(0.0, -origin_y, 0.0, self._built_h - origin_y)
-        grad.setStops(self._bg_stops)
-        return grad
+            grad = QLinearGradient(0.0, 0.0, 0.0, float(h))
+            grad.setStops(self._bg_stops)
+            self._bg_grad = grad
+        self._bg_grad.setStart(0.0, -origin_y)
+        self._bg_grad.setFinalStop(0.0, self._built_h - origin_y)
+        return self._bg_grad
 
     def paint(self, p: QPainter, clip: QRectF, dpr: float, holes: list[QRectF] | None = None):
         """Degradê + pontos da área `clip` (coordenadas da grade). `holes`: o que está coberto (não vale desenhar)."""
@@ -398,17 +719,34 @@ class DotGrid:
             return
         p.save()
         p.setClipRect(clip, Qt.ClipOperation.IntersectClip)
-        src = QRectF(clip.x() * dpr, clip.y() * dpr, clip.width() * dpr, clip.height() * dpr)
-        p.drawPixmap(clip, self._full, src)
+        tw = self.tile_width()
+        fh = max(1, self._full_h)
+        if self._size.height() > fh:
+            # Arrasto vertical além da sobra: estica suavemente o ladrilho pronto (0,3 ms) até o worker terminar
+            sy = self._size.height() / float(fh)
+            p.save()
+            p.scale(1.0, sy)
+            scaled_clip = QRectF(clip.x(), clip.y() / sy, clip.width(), clip.height() / sy)
+            p.drawTiledPixmap(scaled_clip, self._full, QPointF(scaled_clip.x() % tw, scaled_clip.y()))
+            if self._dim_strip is not None and scaled_clip.intersects(self._dim_clip):
+                p.drawPixmap(self._dim_clip.topLeft(), self._dim_strip)
+            p.restore()
+        else:
+            p.drawTiledPixmap(clip, self._full, QPointF(clip.x() % tw, clip.y()))
+            if self._dim_strip is not None and clip.intersects(self._dim_clip):
+                p.drawPixmap(self._dim_clip.topLeft(), self._dim_strip)
         if self.active:
             self._paint_active(p, clip, dpr, holes or [])
         p.restore()
 
     def _paint_active(self, p: QPainter, clip: QRectF, dpr: float, holes: list[QRectF]):
+        dirty = self.dirty_rect()
+        if dirty.isEmpty() or not clip.intersects(QRectF(dirty)):
+            return
         c = self.cell
         cells = self.cells()
-        x0, y0, x1, y1 = clip.left() - 40, clip.top() - 40, clip.right() + 40, clip.bottom() + 40
-        covered = [(h.left() + 30, h.top() + 30, h.right() - 30, h.bottom() - 30) for h in holes]
+        x0, y0, x1, y1 = clip.left() - 24, clip.top() - 24, clip.right() + 24, clip.bottom() + 24
+        covered = [(h.left() + 18, h.top() + 18, h.right() - 18, h.bottom() - 18) for h in holes]
         shown = []
         for i, st in self.active.items():
             if abs(st[0]) < STILL_PX and abs(st[1]) < STILL_PX and st[4] < STILL_HEAT:
@@ -419,10 +757,11 @@ class DotGrid:
         if not shown:
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        # 1. Apaga os pontos parados dessas células (uma faixa por linha contínua de células)
+        # 1. Apaga os pontos parados dessas células usando a faixa vertical 1D `_plain` (1 px de largura)
+        pw = float(self._plain.width())
         for x, y, n in _runs([i for i, _s in shown], self._cols):
             r = QRectF(x * c, y * c, n * c, c)
-            p.drawPixmap(r, self._plain, QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr))
+            p.drawPixmap(r, self._plain, QRectF(0.0, r.y() * dpr, pw, r.height() * dpr))
         # 2. Desenha cada um onde está agora
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setPen(Qt.PenStyle.NoPen)
@@ -453,147 +792,10 @@ def _runs(indices: list[int], cols: int):
         yield start % cols, start // cols, prev - start + 1
 
 
-class _AutumnScrollLayer(QWidget):
-    """
-    Camada opaca temporária sobre `scroll.viewport()` apenas durante a rolagem suave no tema Outono.
-
-    No tema Outono o QScrollArea é transparente sobre o DotField, impedindo o BitBlt nativo de scroll do Qt e
-    forçando repintura de ~140 widgets a cada frame (~26 ms). Aqui pintamos:
-      1) DotField vivo (losangos + degradê),
-      2) placas de rótulos e gradientes dinâmicos `card_gradient(y)` de cada HubCard,
-      3) janelas vivas de cada StageCard,
-      4) 1 único blit do pixmap transparente com o miolo dos widgets (bordas, textos, switches, miniaturas).
-    Resultado: 0% de diferença visual e ~4,3× menos tempo por frame (~6 ms).
-    """
-
-    def __init__(self, field: "DotField", viewport: QWidget):
-        super().__init__(viewport)
-        self._field = field
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._fg: QPixmap | None = None
-        self._cards: list[QRectF] = []
-        self._stages: list[QRectF] = []
-        self._labels: list[QRectF] = []
-        self._scroll_y: int = 0
-        self.hide()
-
-    def configure(self, fg: QPixmap, cards: list[QRectF], stages: list[QRectF], labels: list[QRectF], scroll_y: int):
-        self._fg = fg
-        self._cards = cards
-        self._stages = stages
-        self._labels = labels
-        self._scroll_y = int(scroll_y)
-
-    def set_scroll(self, y: int):
-        y = int(y)
-        if y != self._scroll_y:
-            self._scroll_y = y
-            if self.isVisible():
-                self.update()
-
-    def clear_cache(self):
-        self._fg = None
-        self._cards = []
-        self._stages = []
-        self._labels = []
-        if self.isVisible():
-            self.hide()
-
-    def paintEvent(self, event):
-        fg = self._fg
-        grid = self._field._grid
-        if fg is None or grid.ramp is None:
-            return
-        vp = self.parentWidget()
-        shell = self._field.parentWidget()
-        if vp is None or shell is None:
-            return
-        vp_in_shell = vp.mapTo(shell, QPoint(0, 0))
-        dpr = self.devicePixelRatioF() or 1.0
-        sy = float(self._scroll_y)
-        vh = float(self.height())
-        p = QPainter(self)
-        p.setClipRegion(event.region())
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        # 1. Fundo vivo do DotField (losangos + degradê), pulando pontos cobertos pelos cartões visíveis
-        vis_cards_shell = [
-            QRectF(cr.left() + vp_in_shell.x(), cr.top() - sy + vp_in_shell.y(), cr.width(), cr.height())
-            for cr in self._cards if cr.bottom() - sy >= 0.0 and cr.top() - sy <= vh
-        ]
-        p.save()
-        p.translate(-vp_in_shell)
-        dirty_shell = QRectF(event.region().boundingRect().translated(vp_in_shell))
-        grid.paint(p, dirty_shell, dpr, vis_cards_shell)
-        p.restore()
-
-        # 2. Placas limpas atrás de rótulos soltos no fundo
-        c = grid.cell
-        if self._labels:
-            p.save()
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            p.setPen(Qt.PenStyle.NoPen)
-            for lr in self._labels:
-                top_vp = lr.top() - sy
-                bot_vp = lr.bottom() - sy
-                if bot_vp < 0.0 or top_vp > vh:
-                    continue
-                origin_y = vp_in_shell.y() + top_vp
-                grad = grid.plain_gradient(origin_y)
-                if grad is None:
-                    continue
-                p.save()
-                p.translate(lr.left(), top_vp)
-                p.setBrush(grad)
-                x_sh = vp_in_shell.x() + lr.left()
-                y_sh = origin_y
-                x0 = math.floor(x_sh / c) * c
-                y0 = math.floor(y_sh / c) * c
-                x1 = math.ceil((x_sh + lr.width()) / c) * c
-                y1 = math.ceil((y_sh + lr.height()) / c) * c
-                p.drawRect(QRectF(x0 - x_sh, y0 - y_sh, x1 - x0, y1 - y0))
-                p.restore()
-            p.restore()
-
-        # 3. Gradiente dinâmico exato de cada HubCard na altura atual da rolagem
-        p.setPen(Qt.PenStyle.NoPen)
-        for cr in self._cards:
-            top_vp = cr.top() - sy
-            if cr.bottom() - sy < 0.0 or top_vp > vh:
-                continue
-            grad = grid.card_gradient(vp_in_shell.y() + top_vp)
-            if grad is None:
-                continue
-            p.save()
-            p.translate(cr.left(), top_vp)
-            p.setBrush(grad)
-            p.drawRoundedRect(QRectF(0.0, 0.0, cr.width(), cr.height()).adjusted(0.5, 0.5, -0.5, -0.5),
-                              CARD_RADIUS, CARD_RADIUS)
-            p.restore()
-
-        # 4. Janelas vivas de StageCard (losangos aparecendo por dentro do cartão)
-        for sr in self._stages:
-            top_vp = sr.top() - sy
-            if sr.bottom() - sy < 0.0 or top_vp > vh:
-                continue
-            r_vp = QRectF(sr.left(), top_vp, sr.width(), sr.height())
-            p.save()
-            path = QPainterPath()
-            path.addRoundedRect(r_vp.adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)
-            p.setClipPath(path, Qt.ClipOperation.IntersectClip)
-            p.translate(-vp_in_shell)
-            grid.paint(p, r_vp.translated(vp_in_shell), dpr)
-            p.restore()
-
-        # 5. Miolo transparente de todos os widgets em 1 único blit
-        p.drawPixmap(QPointF(0.0, -sy), fg)
-        p.end()
-
-
 class DotField(QWidget):
     """Fundo do Hub no tema Outono. Nos outros temas fica oculto e não faz nada."""
+
+    _tile_ready = Signal(int, object)
 
     def __init__(self, shell: QWidget, sidebar: QWidget, stack: QWidget):
         super().__init__(shell)
@@ -603,27 +805,29 @@ class DotField(QWidget):
         self._sidebar = sidebar
         self._stack = stack
         self._theme: HubTheme | None = None
+        self._line_pen = QPen(Qt.PenStyle.NoPen)
         self._grid = DotGrid(nav_safe=True, overscan=OVERSCAN_PX)
-        self._settle = QTimer(self)           # fim do arrasto da borda: tons da altura final
+        self._settle = QTimer(self)           # fim do arrasto da borda: tons da altura final em background
         self._settle.setSingleShot(True)
         self._settle.setInterval(SETTLE_MS)
         self._settle.timeout.connect(self._settle_size)
+        self._build_gen = 0
+        # Em produção (`app.exec()`), o rebuild do settle roda fora da GUI thread; em `QTest.qWait()` do PySide6,
+        # o qWait segura o GIL, então testes determinísticos rodam no mesmo ciclo (testes async podem ativar explicitamente).
+        self._async_settle = os.environ.get("PYTEST_CURRENT_TEST") is None
+        self._tile_ready.connect(self._on_tile_ready, Qt.ConnectionType.QueuedConnection)
+        self._nav_buttons: list[QWidget] = []
+        self._scrolling = False
+        self._scrollers: set[int] = set()
         self._watched: dict[int, QWidget] = {}   # cartões, palcos e rótulos que o campo pinta
+        self._watched_roles: dict[int, str | None] = {}   # papel cacheado (evita property('class') por Paint)
+        self._card_widgets: dict[int, QWidget] = {}       # role == 'card' (O(1) em _invalidate e paintEvent)
+        self._stage_widgets: dict[int, QWidget] = {}      # role == 'stage' (O(1) em _invalidate)
+        self._text_rect_cache: dict[int, tuple[tuple, QRect]] = {}   # cache de _text_rect (evita TextWordWrap por quadro)
         self._window_handle: QObject | None = None
         self._last = 0.0
         self._timer = FrameTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._suppress_targets = False
-        self._scroll_hooked: set[int] = set()
-        self._scroll_layer: _AutumnScrollLayer | None = None
-        self._scroll_page_id: int | None = None
-        self._scroll_fg: QPixmap | None = None
-        self._scroll_fg_key: tuple | None = None
-        self._scroll_geom: tuple = ([], [], [])
-        self._scroll_ttl = QTimer(self)
-        self._scroll_ttl.setSingleShot(True)
-        self._scroll_ttl.setInterval(SCROLL_CACHE_TTL_MS)
-        self._scroll_ttl.timeout.connect(self._drop_scroll_cache)
         shell.installEventFilter(self)
         self.hide()
 
@@ -638,13 +842,16 @@ class DotField(QWidget):
         return self._timer.isActive()
 
     def set_theme(self, theme: HubTheme):
-        self._drop_scroll_cache()
         self._theme = theme
+        self._line_pen = QPen(QColor(theme.line), 1.0)
+        self._build_gen += 1
+        self._settle.stop()
         ramp = ramp_for(theme.mode, theme.backdrop)
         self._grid.set_ramp(ramp)
         if ramp is None:
             self._timer.stop()
             self._grid.pointer = None
+            self._scrolling = False
             self._forget()
             self.hide()
             return
@@ -658,21 +865,60 @@ class DotField(QWidget):
         shell = self.parentWidget()
         self.setGeometry(shell.rect())
         self._grid.set_size(self.size())
-        buttons = [b for b in self._sidebar.findChildren(QWidget) if b.property("class") == "NavButton"]
+        if not self._nav_buttons:
+            self._nav_buttons = [b for b in self._sidebar.findChildren(QWidget) if b.property("class") == "NavButton"]
         rect = QRect()
-        for b in buttons:
-            rect = rect.united(QRect(b.mapTo(shell, QPoint(0, 0)), b.size()))
+        alive: list[QWidget] = []
+        for b in self._nav_buttons:
+            try:
+                rect = rect.united(QRect(b.mapTo(shell, QPoint(0, 0)), b.size()))
+                alive.append(b)
+            except RuntimeError:
+                pass
+        self._nav_buttons = alive
         self._grid.set_dim(QRectF(rect))
 
     def _settle_size(self):
-        """Os tons mudam só um degrau em alguns pontos (a altura mudou pouco a cada passo): troca direta, sem foto."""
-        if self._grid.refresh():
-            self.update()
-            for w in list(self._watched.values()):
-                try:
+        """Reconstrói o ladrilho da altura final em background (`QImage` thread-safe):
+        ~0 ms de travamento na GUI thread (antes congelava 36–71 ms ao soltar o redimensionamento)."""
+        if not self.is_active() or not self._grid.is_stale():
+            return
+        dpr = self.devicePixelRatioF() or 1.0
+        spec = self._grid.build_spec(dpr)
+        if spec is None:
+            return
+        self._build_gen += 1
+        gen = self._build_gen
+
+        if not self._async_settle:
+            imgs = _render_grid_images(*spec)
+            self._on_tile_ready(gen, (spec[0], spec[1], spec[2], spec[3], imgs))
+            return
+
+        def _worker():
+            try:
+                imgs = _render_grid_images(*spec)
+            except Exception:
+                return
+            try:
+                self._tile_ready.emit(gen, (spec[0], spec[1], spec[2], spec[3], imgs))
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, name="Aimedget-DotTile", daemon=True).start()
+
+    def _on_tile_ready(self, gen: int, payload: tuple):
+        if gen != self._build_gen or not self.is_active():
+            return
+        built_h, tile_w, grid_h, dpr, (plain_img, tile_img, dim_img, dim_clip) = payload
+        self._grid.commit_images(built_h, tile_w, grid_h, dpr, plain_img, tile_img, dim_img, dim_clip)
+        self.update()
+        for w in list(self._watched.values()):
+            try:
+                if w.isVisible():
                     w.update()
-                except RuntimeError:   # já destruído (sai da lista no próximo rescan)
-                    pass
+            except RuntimeError:
+                pass
 
     def card_color(self, w: QWidget) -> QColor:
         """Cor do cartão na altura do centro de `w`."""
@@ -682,127 +928,46 @@ class DotField(QWidget):
         r, g, b, a = ramp.card
         return QColor(*(round(u + (v - u) * a) for u, v in zip(base, (r, g, b))))
 
-    # --- Cache de rolagem no Outono (Cached-Card Scroll) ---
-
-    def _drop_scroll_cache(self):
-        self._scroll_ttl.stop()
-        self._scroll_fg = None
-        self._scroll_fg_key = None
-        self._scroll_geom = ([], [], [])
-        if self._scroll_layer is not None:
-            try:
-                self._scroll_layer.clear_cache()
-            except RuntimeError:
-                self._scroll_layer = None
-
-    def _hide_scroll_layer(self):
-        if self._scroll_layer is not None:
-            try:
-                self._scroll_layer.hide()
-            except RuntimeError:
-                self._scroll_layer = None
-
-    def _hook_page_scroll(self, page: QWidget):
-        scroll = getattr(page, "scroll", None)
-        smooth = getattr(scroll, "_smooth", None) if scroll is not None else None
-        if smooth is None or id(page) in self._scroll_hooked:
-            return
-        self._scroll_hooked.add(id(page))
-        smooth.scroll_started.connect(lambda p=page: self._on_scroll_started(p))
-        smooth.scroll_finished.connect(lambda p=page: self._on_scroll_finished(p))
-        scroll.verticalScrollBar().valueChanged.connect(lambda v, p=page: self._on_scroll_value(p, v))
-        page.destroyed.connect(lambda _=None, k=id(page): self._scroll_hooked.discard(k))
-
-    def _on_scroll_started(self, page: QWidget):
-        if not self.is_active() or page is not self._stack.currentWidget() or not page.isVisible():
-            return
-        scroll = getattr(page, "scroll", None)
-        content = getattr(page, "content_widget", None)
-        if scroll is None or content is None:
-            return
-        vp = scroll.viewport()
-        cw, ch = content.width(), content.height()
-        if cw <= 0 or ch <= 0 or ch > MAX_SCROLL_CACHE_H or vp.width() <= 0 or vp.height() <= 0:
-            return
-        self._scroll_ttl.stop()
-        dpr = self.devicePixelRatioF() or 1.0
-        key = (id(page), cw, ch, dpr, self._theme)
-        if self._scroll_fg is None or self._scroll_fg_key != key:
-            cards, stages, labels = [], [], []
-            for w in content.findChildren(QWidget):
-                if not w.isVisible():
-                    continue
-                role = _role(w, content)
-                if role is None:
-                    continue
-                tl = w.mapTo(content, QPoint(0, 0))
-                if role == "card":
-                    cards.append(QRectF(tl, w.size()))
-                elif role == "stage":
-                    stages.append(QRectF(tl, w.size()))
-                else:
-                    labels.append(QRectF(_text_rect(w).translated(tl)))
-            pm = QPixmap(max(1, math.ceil(cw * dpr)), max(1, math.ceil(ch * dpr)))
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.GlobalColor.transparent)
-            self._suppress_targets = True
-            try:
-                content.render(pm, QPoint(0, 0), QRegion(), QWidget.RenderFlag.DrawChildren)
-            finally:
-                self._suppress_targets = False
-            self._scroll_fg = pm
-            self._scroll_fg_key = key
-            self._scroll_geom = (cards, stages, labels)
-
-        if self._scroll_layer is None or self._scroll_layer.parentWidget() is not vp:
-            if self._scroll_layer is not None:
-                try:
-                    self._scroll_layer.hide()
-                    self._scroll_layer.deleteLater()
-                except RuntimeError:
-                    pass
-            self._scroll_layer = _AutumnScrollLayer(self, vp)
-            self._scroll_page_id = id(page)
-        cards, stages, labels = self._scroll_geom
-        self._scroll_layer.configure(self._scroll_fg, cards, stages, labels, scroll.verticalScrollBar().value())
-        self._scroll_layer.setGeometry(vp.rect())
-        self._scroll_layer.raise_()
-        self._scroll_layer.show()
-
-    def _on_scroll_value(self, page: QWidget, value: int):
-        if self._scroll_layer is not None and self._scroll_page_id == id(page):
-            try:
-                if self._scroll_layer.isVisible():
-                    self._scroll_layer.set_scroll(value)
-            except RuntimeError:
-                self._scroll_layer = None
-
-    def _on_scroll_finished(self, page: QWidget):
-        if self._scroll_page_id == id(page):
-            self._hide_scroll_layer()
-            if self._scroll_fg is not None:
-                self._scroll_ttl.start()
-
     # --- Quem o campo pinta ---
 
     def rescan(self):
         """Passa a pintar os cartões da página atual (chamar ao trocar de página ou quando a página muda)."""
         page = self._stack.currentWidget()
-        if self._scroll_page_id is not None and (page is None or id(page) != self._scroll_page_id):
-            self._drop_scroll_cache()
         if not self.is_active() or page is None:
             return
-        self._hook_page_scroll(page)
+        scroll = getattr(page, "scroll", None)
+        smooth = getattr(scroll, "_smooth", None)
+        if smooth is not None and id(smooth) not in self._scrollers:
+            sid = id(smooth)
+            self._scrollers.add(sid)
+            smooth.scroll_started.connect(self._on_scroll_started)
+            smooth.scroll_finished.connect(self._on_scroll_finished)
+            smooth.destroyed.connect(lambda _=None, k=sid: self._scrollers.discard(k))
         content = getattr(page, "content_widget", page)
-        targets: list[QWidget] = [content]
+        targets: list[tuple[QWidget, str | None]] = [(content, None)]
         for w in content.findChildren(QWidget):
-            if _role(w, content) is not None:
-                targets.append(w)
-        for w in targets:
-            if id(w) not in self._watched:
-                self._watched[id(w)] = w
+            role = _role(w, content)
+            if role is not None:
+                targets.append((w, role))
+        for w, role in targets:
+            wid = id(w)
+            self._watched_roles[wid] = role
+            if role == "card":
+                self._card_widgets[wid] = w
+            elif role == "stage":
+                self._stage_widgets[wid] = w
+            if wid not in self._watched:
+                self._watched[wid] = w
                 w.installEventFilter(self)
-                w.destroyed.connect(lambda _=None, k=id(w): self._watched.pop(k, None))
+                w.destroyed.connect(
+                    lambda _=None, k=wid: (
+                        self._watched.pop(k, None),
+                        self._watched_roles.pop(k, None),
+                        self._card_widgets.pop(k, None),
+                        self._stage_widgets.pop(k, None),
+                        self._text_rect_cache.pop(k, None),
+                    )
+                )
 
     def _forget(self):
         for w in list(self._watched.values()):
@@ -811,76 +976,152 @@ class DotField(QWidget):
             except RuntimeError:
                 pass
         self._watched.clear()
+        self._watched_roles.clear()
+        self._card_widgets.clear()
+        self._stage_widgets.clear()
+        self._text_rect_cache.clear()
 
     def eventFilter(self, obj, event):
         kind = event.type()
         if obj is self._window_handle:
             if kind == QEvent.Type.MouseMove:
                 self._point(event.position())
-            elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
-                self._drop_scroll_cache()
             elif kind in (QEvent.Type.Leave, QEvent.Type.Hide):
                 self._point(None)
-                self._drop_scroll_cache()
             return False
         if not self.is_active():
             return False
         if obj is self.parentWidget():
             if kind == QEvent.Type.Resize:
-                self._drop_scroll_cache()
                 self._fit()
                 if self._grid.is_stale():
                     self._settle.start()
             return False
         if id(obj) in self._watched:
             if kind == QEvent.Type.Paint:
-                if not self._suppress_targets:
-                    self._paint_target(obj, event.region())
+                return self._paint_target(obj, event.region())
             elif kind == QEvent.Type.LayoutRequest:   # só o conteúdo da página avisa: cartões novos
-                if not self._suppress_targets:
-                    self._drop_scroll_cache()
-                    self.rescan()
+                self.rescan()
         return False
 
-    def _paint_target(self, w: QWidget, region: QRegion):
-        page = self._stack.currentWidget()
-        content = getattr(page, "content_widget", page)
-        role = _role(w, content) if w is not content else None
+    def _paint_target(self, w: QWidget, region: QRegion) -> bool:
+        role = self._watched_roles.get(id(w))
         ramp = self._grid.ramp
         if role is None or ramp is None:
-            return
+            return False
         origin = w.mapTo(self.parentWidget(), QPoint(0, 0))
-        dpr = self.devicePixelRatioF()
+        dpr = self.devicePixelRatioF() or 1.0
+        # Para QFrame/WidgetCard sem paintEvent customizado, desenha fundo + borda 1 px em 1 passada só
+        # e consome o evento Paint — elimina a 2ª passada de QStyleSheetStyle em cada card/frame de rolagem.
+        consume = role in ("card", "stage") and (type(w).paintEvent is QFrame.paintEvent)
         p = QPainter(w)
         p.setClipRegion(region)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if role == "stage":
+            r = QRectF(w.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            stage_shell = QRect(origin, w.size())
+            dirty = self._grid.dirty_rect() if self._grid.active else QRect()
+            has_active = not dirty.isEmpty() and dirty.intersects(stage_shell)
+            br = self._grid.full_brush(dpr)
+            full_pm = self._grid._full
+            fh = self._grid.full_height()
+            tw = self._grid.tile_width()
+            can_fast_stage = (
+                br is not None
+                and full_pm is not None
+                and self._grid._size.height() <= fh
+                and origin.y() >= 0
+                and origin.y() + w.height() <= fh
+            )
+            if can_fast_stage:
+                ww, wh = float(w.width()), float(w.height())
+                if wh > 18.0 and ww > 2.0:
+                    # Miolo retangular em drawTiledPixmap 1:1 sem transformação/AA (5x mais rápido que QBrush+RR)
+                    # e só as duas faixas de 8,5 px dos cantos arredondados com Antialiasing.
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                    mid_h = wh - 16.0
+                    dst_mid = QRectF(0.5, 8.0, ww - 1.0, mid_h)
+                    p.drawTiledPixmap(dst_mid, full_pm, QPointF((origin.x() + 0.5) % tw, origin.y() + 8.0))
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(br)
+                    p.setBrushOrigin(-origin)
+                    p.save()
+                    p.setClipRect(QRectF(0.0, 0.0, ww, 8.5), Qt.ClipOperation.IntersectClip)
+                    p.drawRoundedRect(r, 8.0, 8.0)
+                    p.restore()
+                    p.save()
+                    p.setClipRect(QRectF(0.0, wh - 8.5, ww, 8.5), Qt.ClipOperation.IntersectClip)
+                    p.drawRoundedRect(r, 8.0, 8.0)
+                    p.restore()
+                else:
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(br)
+                    p.setBrushOrigin(-origin)
+                    p.drawRoundedRect(r, 8.0, 8.0)
+                if has_active:
+                    active_clip = QRectF(stage_shell.intersected(dirty))
+                    p.save()
+                    path = QPainterPath()
+                    path.addRoundedRect(r, 8.0, 8.0)
+                    p.setClipPath(path, Qt.ClipOperation.IntersectClip)
+                    p.translate(-origin)
+                    self._grid._paint_active(p, active_clip, dpr, [])
+                    p.restore()
+                if consume:
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    p.setPen(self._line_pen)
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawRoundedRect(r, 8.0, 8.0)
+                p.end()
+                return consume
+            p.save()
             path = QPainterPath()
-            path.addRoundedRect(QRectF(w.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+            path.addRoundedRect(r, 8, 8)
             p.setClipPath(path, Qt.ClipOperation.IntersectClip)
             p.translate(-origin)
             self._grid.paint(p, QRectF(region.boundingRect().translated(origin)), dpr)
+            p.restore()
+            if consume:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                p.setPen(self._line_pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(r, 8.0, 8.0)
         elif role == "card":
             grad = self._grid.card_gradient(float(origin.y()))
             if grad is None:
-                return
-            p.setPen(Qt.PenStyle.NoPen)
+                p.end()
+                return False
+            p.setPen(self._line_pen if consume else Qt.PenStyle.NoPen)
             p.setBrush(grad)
             rect = QRectF(w.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
             p.drawRoundedRect(rect, CARD_RADIUS, CARD_RADIUS)
         else:   # rótulo direto no fundo: o degradê sem pontos, em células inteiras para não cortar losangos
             grad = self._grid.plain_gradient(float(origin.y()))
             if grad is None:
-                return
+                p.end()
+                return False
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(grad)
             c = self._grid.cell
-            text = _text_rect(w).translated(origin)
+            wid = id(w)
+            if isinstance(w, QLabel):
+                tkey = (w.width(), w.height(), w.text())
+                cached = self._text_rect_cache.get(wid)
+                if cached is not None and cached[0] == tkey:
+                    tr = cached[1]
+                else:
+                    tr = _text_rect(w)
+                    self._text_rect_cache[wid] = (tkey, tr)
+            else:
+                tr = w.rect()
+            text = tr.translated(origin)
             x0, y0 = math.floor(text.left() / c) * c, math.floor(text.top() / c) * c
             x1, y1 = math.ceil((text.right() + 1) / c) * c, math.ceil((text.bottom() + 1) / c) * c
             p.drawRect(QRectF(x0 - origin.x(), y0 - origin.y(), x1 - x0, y1 - y0))
         p.end()
+        return consume
 
     # --- Mouse ---
 
@@ -895,6 +1136,21 @@ class DotField(QWidget):
             self._window_handle = handle
             handle.installEventFilter(self)
 
+    def _on_scroll_started(self):
+        """Prioriza o frame pacing da rolagem suave (~300 ms): pausa ticks dos losangos durante o deslize."""
+        self._scrolling = True
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def _on_scroll_finished(self):
+        self._scrolling = False
+        if not self.is_active() or not self.isVisible():
+            return
+        if (self._grid.pointer is not None or self._grid.active) and animations_enabled():
+            if not self._timer.isActive():
+                self._last = time.perf_counter()
+                self._timer.start(refresh_interval_ms(self))
+
     def _point(self, pos: QPointF | None):
         if not self.is_active() or not self.isVisible():
             return
@@ -905,6 +1161,8 @@ class DotField(QWidget):
             return
         else:
             self._grid.pointer = None
+        if self._scrolling:
+            return
         if not animations_enabled():
             before = self._grid.dirty_rect()
             self._grid.snap()
@@ -925,6 +1183,10 @@ class DotField(QWidget):
             self._timer.stop()
 
     def _cards(self, css: str = "HubCard") -> list[QWidget]:
+        if css == "HubCard":
+            return list(self._card_widgets.values())
+        if css == "StageCard":
+            return list(self._stage_widgets.values())
         return [w for w in self._watched.values() if w.property("class") == css]
 
     def _invalidate(self, rect: QRect):
@@ -932,35 +1194,47 @@ class DotField(QWidget):
         if rect.isEmpty():
             return
         shell = self.parentWidget()
-
-        def area(w: QWidget, inset: int = 0) -> QRegion:
-            return QRegion(QRect(w.mapTo(shell, QPoint(0, 0)), w.size()).adjusted(inset, inset, -inset, -inset))
-
+        origin_pt = QPoint(0, 0)
         region, stages = QRegion(rect), QRegion()
-        for w in self._cards():
+        for w in self._card_widgets.values():
             if w.isVisible():
-                region = region.subtracted(area(w, 1))
-        for w in self._cards("StageCard"):
+                r = QRect(w.mapTo(shell, origin_pt), w.size())
+                if r.intersects(rect):
+                    region = region.subtracted(QRegion(r.adjusted(1, 1, -1, -1)))
+        for w in self._stage_widgets.values():
             if w.isVisible():
-                stages = stages.united(area(w))
-        self.update(region.united(stages.intersected(rect)))
-        if self._scroll_layer is not None:
-            try:
-                if self._scroll_layer.isVisible():
-                    vp = self._scroll_layer.parentWidget()
-                    vp_in_shell = vp.mapTo(shell, QPoint(0, 0))
-                    r_vp = rect.translated(-vp_in_shell).intersected(vp.rect())
-                    if not r_vp.isEmpty():
-                        self._scroll_layer.update(r_vp)
-            except RuntimeError:
-                self._scroll_layer = None
+                r = QRect(w.mapTo(shell, origin_pt), w.size())
+                if r.intersects(rect):
+                    stages = stages.united(QRegion(r.intersected(rect)))
+        out = region.united(stages)
+        if not out.isEmpty():
+            self.update(out)
 
     def paintEvent(self, event):
         shell = self.parentWidget()
+        ev_region = event.region()
+        bounds = ev_region.boundingRect()
+        origin_pt = QPoint(0, 0)
+        rad = int(math.ceil(CARD_RADIUS))
+        cards: list[QRectF] = []
+        paint_region = QRegion(ev_region)
+        for w in self._card_widgets.values():
+            if not w.isVisible():
+                continue
+            r = QRect(w.mapTo(shell, origin_pt), w.size())
+            if not r.intersects(bounds):
+                continue
+            cards.append(QRectF(r))
+            # Subtrai o interior opaco do cartão (preservando os 4 cantos arredondados de raio CARD_RADIUS):
+            # evita pintar _full por baixo de cartões que serão 100% cobertos logo em seguida (0% perda visual).
+            if w.graphicsEffect() is None and r.width() > 2 * rad + 2 and r.height() > 2 * rad + 2:
+                paint_region = paint_region.subtracted(QRegion(r.adjusted(1, rad, -1, -rad)))
+                paint_region = paint_region.subtracted(QRegion(r.adjusted(rad, 1, -rad, -1)))
+        if paint_region.isEmpty():
+            return
         p = QPainter(self)
-        p.setClipRegion(event.region())
-        cards = [QRectF(QRect(w.mapTo(shell, QPoint(0, 0)), w.size())) for w in self._cards() if w.isVisible()]
-        self._grid.paint(p, QRectF(event.region().boundingRect()), self.devicePixelRatioF(), cards)
+        p.setClipRegion(paint_region)
+        self._grid.paint(p, QRectF(paint_region.boundingRect()), self.devicePixelRatioF(), cards)
         p.end()
 
 

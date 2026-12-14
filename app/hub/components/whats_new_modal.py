@@ -102,7 +102,7 @@ def _single_line_w(font: QFont, text: str) -> float:
 # --- ícones das linhas compactas (desenhados; viewBox 24) ----------------------------------------------------------
 
 
-def paint_icon(p: QPainter, name: str, box: QRectF, ink: QColor, accent: QColor):
+def paint_icon(p: QPainter, name: str, box: QRectF, ink: QColor, accent: QColor, hole: QColor = None):
     p.save()
     p.translate(box.topLeft())
     p.scale(box.width() / 24.0, box.height() / 24.0)
@@ -116,16 +116,13 @@ def paint_icon(p: QPainter, name: str, box: QRectF, ink: QColor, accent: QColor)
         p.setPen(pen)
         p.setBrush(ink)
         p.drawPath(path)
-    elif name == "phone_check":
+    elif name == "phone":
+        # celular cheio, como o raio: corpo na cor da tinta; só o botão fica vazado, na cor do quadradinho (`hole`)
         p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setBrush(ink)
         p.drawRoundedRect(QRectF(7.0, 2.5, 10.0, 19.0), 2.5, 2.5)
-        p.drawLine(QPointF(11.0, 18.5), QPointF(13.0, 18.5))
-        check = QPainterPath(QPointF(9.5, 10.5))
-        check.lineTo(QPointF(11.5, 12.5))
-        check.lineTo(QPointF(15.0, 8.5))
-        p.setPen(QPen(accent, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.drawPath(check)
+        p.setPen(QPen(hole if hole is not None else accent, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(11.0, 18.0), QPointF(13.0, 18.0))
     p.restore()
 
 
@@ -251,10 +248,11 @@ class ExtrasBlock(Block):
                 p.drawLine(QPointF(x, top + 0.5), QPointF(x + w, top + 0.5))
             box = QRectF(x, top + ROW_PAD, ICON_BOX, ICON_BOX)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(theme.panel2))
+            tile = QColor(theme.panel2)
+            p.setBrush(tile)
             p.drawRoundedRect(box, ICON_RADIUS, ICON_RADIUS)
             g = (ICON_BOX - ICON_GLYPH) / 2.0
-            paint_icon(p, icon, box.adjusted(g, g, -g, -g), ink, acc)
+            paint_icon(p, icon, box.adjusted(g, g, -g, -g), ink, acc, hole=tile)
             p.save()
             p.translate(x + ICON_BOX + ROW_GAP_X, top + ROW_PAD)
             td.drawContents(p)

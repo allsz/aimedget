@@ -15,9 +15,10 @@ from PySide6.QtWidgets import QApplication, QWidget
 from app.core.anchor_manager import anchor_bar_items
 from app.core.config_manager import config_manager
 from app.core.i18n import t
+from app.core.refresh_rate import is_battery_saver_enabled, refresh_interval_ms
 from app.core.widget_animator import animations_enabled
 from app.hub.theme import resolve_theme
-from app.ui_components.floating_card import CARD_H, CARD_W, SCALES, FloatingCard, ambient_interval_ms
+from app.ui_components.floating_card import CARD_H, CARD_W, MIN_FRAME_MS, SCALES, FloatingCard, ambient_interval_ms
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
 from app.widgets.performance.card_painter import (
@@ -197,6 +198,10 @@ class PerformanceCard(FloatingCard):
 
     def _ambient_interval_ms(self) -> int:
         if self._is_minimal():
+            # Fora da Economia de Energia, desliza a 60 Hz (com o cache de faixa completa 1D custa ~0,3 ms/gráfico);
+            # em Economia de Energia cai para o passo adaptável (~30 Hz) e volta a 60 Hz assim que desativada.
+            if not is_battery_saver_enabled():
+                return max(MIN_FRAME_MS, refresh_interval_ms(self))
             from app.widgets.performance.minimal_skin import N, SAMPLE_S
             px = self._render_scale() * (self.devicePixelRatioF() or 1.0)
             return ambient_interval_ms(self, self.card_shape()[0] / (N - 3) / SAMPLE_S * px)

@@ -51,13 +51,22 @@ class QuitTests(_IsolatedConfig):
             self.win = hw.AimedgetHubWindow()
 
     def tearDown(self):
+        from app.core import quit_motion
+        quit_motion._pending = None
         self.win.tray_icon.hide()
         super().tearDown()
 
     def test_tray_quit_exits_the_loop_directly(self):
+        import time
+        from PySide6.QtCore import QCoreApplication
         with mock.patch.object(self.hw.QApplication, "exit") as exit_, \
              mock.patch.object(self.hw.QApplication, "quit") as quit_:
             self.win.tray_icon.act_exit.trigger()
+            # Widgets na tela voltam para a barra antes (quit_motion, ~0,3 s); sem nenhum, sai na hora
+            end = time.perf_counter() + 1.5
+            while not exit_.called and time.perf_counter() < end:
+                QCoreApplication.processEvents()
+                time.sleep(0.005)
             exit_.assert_called_once_with(0)
             quit_.assert_not_called()   # quit() negocia com as janelas e podia ser cancelado
 

@@ -168,7 +168,9 @@ def paint_performance_card(
         from app.widgets.performance.minimal_skin import paint_minimal
         paint_minimal(p, rect, state, now, hub_theme if hub_theme is not None else live_hub_theme(), shape)
         return
-    s = rect.width() / CARD_W
+    sx = rect.width() / CARD_W
+    sy = rect.height() / CARD_H
+    s = min(sx, sy)
     dpr = p.device().devicePixelRatioF() if p.device() is not None else 1.0
     origin = p.transform().map(rect.topLeft())
     snapped = QPointF(round(origin.x() * dpr) / dpr, round(origin.y() * dpr) / dpr)
@@ -183,7 +185,7 @@ def paint_performance_card(
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     p.translate(rect.topLeft())
-    p.scale(s, s)
+    p.scale(sx, sy)
     p.setClipPath(card_path(CARD_W, CARD_H, CARD_RADIUS))
 
     if state.skin_id == SKIN_NOTHING_DOT:

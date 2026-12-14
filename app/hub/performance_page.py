@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
 from app.core.config_manager import config_manager
 from app.core.i18n import t
 from app.core.preview_card import PreviewCard
-from app.hub.components.collapsible_section import CollapsibleSection, skin_and_theme_block
+from app.hub.components.collapsible_section import skin_and_theme_deck
 from app.hub.components.help_badge import HelpBadge
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.position_picker import PositionPicker
@@ -79,17 +79,15 @@ class PerformancePage(BaseHubPage):
             subtitle_key="theme_picker_sub_performance",
             default_title_key="theme_default_nothing",
         )
-        skin_block, self.theme_section = skin_and_theme_block(
+        skin_block, self.theme_section = skin_and_theme_deck(
             card,
-            self.theme_picker,
+            {
+                SKIN_NOTHING_DOT: self.theme_picker,
+                SKIN_MINIMAL: self._build_minimal_card(),
+            },
             self.content_layout.spacing(),
-            self.controller.active_skin_name == SKIN_NOTHING_DOT,
+            active_key=self._detail_card_key(self.controller.active_skin_name),
         )
-        # Opções da skin Mínima: abrem logo abaixo das skins, só com ela escolhida
-        self.minimal_section = CollapsibleSection(self._build_minimal_card(), gap=self.content_layout.spacing(),
-                                                  opened=self.controller.active_skin_name == SKIN_MINIMAL)
-        self.minimal_section.keep_steady(card)
-        skin_block.layout().insertWidget(1, self.minimal_section)
         self.content_layout.addWidget(skin_block)
 
         # 2b. Tamanho (depois de escolher a skin)
@@ -308,13 +306,16 @@ class PerformancePage(BaseHubPage):
         self.controller.skin.raise_()
         self.controller.skin.activateWindow()
 
+    def _detail_card_key(self, skin_id: str) -> str | None:
+        if skin_id in (SKIN_NOTHING_DOT, SKIN_MINIMAL):
+            return skin_id
+        return None
+
     def _sync_skin_selection(self, skin_id: str):
         for key, card in getattr(self, "_skin_cards", {}).items():
             card.set_selected(key == skin_id)
         if hasattr(self, "theme_section"):
-            self.theme_section.set_open(skin_id == SKIN_NOTHING_DOT)
-        if hasattr(self, "minimal_section"):
-            self.minimal_section.set_open(skin_id == SKIN_MINIMAL)
+            self.theme_section.set_active(self._detail_card_key(skin_id))
 
     def showEvent(self, event):
         super().showEvent(event)

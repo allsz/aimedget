@@ -3,7 +3,6 @@ Visual "Mínima" do Mixer (layout "type", app/widgets/volume_mixer/type_skin.py;
 ideia 09 "Tipografia"): só texto, arrastar o número para os lados, clique no nome = mudo.
 """
 
-import dataclasses
 import json
 import os
 import sys
@@ -56,8 +55,7 @@ class ThemeTests(unittest.TestCase):
                 self.assertEqual(th.accent, mixer_theme_from_hub(hub).accent)   # "Destaque": a cor do app
                 self.assertIs(th, minimal_mixer_theme_from_hub(hub))           # mesmo objeto (o loader depende disso)
         # fundo preto: o anel de 10% separa o cartão da tela (a mesma regra do Clima e do Desempenho mínimos)
-        black = dataclasses.replace(THEME_TRUE_DARK, own_widget_bg="#000000")
-        self.assertGreater(minimal_mixer_theme_from_hub(black).border.alpha(), 0)
+        self.assertGreater(minimal_mixer_theme_from_hub(THEME_TRUE_DARK).border.alpha(), 0)
         self.assertEqual(minimal_mixer_theme_from_hub(THEME_DARK).border.alpha(), 0)
 
     def test_layout_key_in_a_theme_file(self):

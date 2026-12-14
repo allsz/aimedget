@@ -480,12 +480,134 @@ class SwitchIntoAndOutOfMinimal(_ConfigSandbox):
             self.assertEqual(card.card_shape(), (420.0, 330.0))
             big = (card.width(), card.height())
             self._switch(card, font_skins.DEFAULT_SKIN)
-            self.assertEqual(card.card_shape(), (300.0, 262.0))
-            self.assertEqual((card.width(), card.height()), big)  # a foto da Mínima maior cabe inteira na janela
+            # Primeiro troca a skin mantendo o tamanho da antiga (nada cortado); só depois encolhe na mola
+            self.assertEqual(card.card_shape(), (420.0, 330.0))
+            self.assertEqual((card.width(), card.height()), big)
+            self.assertFalse(card.is_shape_animating())
             self.assertFalse(card.grab().isNull())
             self._finish_effect(card)
+            self.assertTrue(card.is_shape_animating())
+            self.assertEqual(card._shape_to, (300.0, 262.0))
+            card._shape_anim.finish()
         m = 2.0 * card.margin()
+        self.assertEqual(card.card_shape(), (300.0, 262.0))
         self.assertEqual((card.width(), card.height()), (int(round(300 + m)), int(round(262 + m))))
+
+    def test_smaller_minimal_to_fixed_switches_skin_first_then_grows_in_steps(self):
+        """Regressão de performanceSkinChange.mp4: saindo de uma Mínima menor para Nothing Dot (300x262),
+        primeiro troca a skin no tamanho menor e só depois cresce passo a passo até 300x262."""
+        from app.widgets.performance.card_state import SKIN_NOTHING_DOT
+        from app.widgets.performance.performance_card import PerformanceCard
+
+        config_manager.set_performance("card_shape_minimal", [210.0, 200.0])
+        card = PerformanceCard(scale=1.0, skin_id=SKIN_MINIMAL)
+        card.apply_skin_shape()
+        self.addCleanup(card.deleteLater)
+        self.assertEqual(card.card_shape(), (210.0, 200.0))
+
+        with mock.patch.object(type(card), "isVisible", lambda self: True), \
+                mock.patch("app.ui_components.floating_card.animations_enabled", lambda: True):
+            card.begin_skin_switch()
+            card.set_skin(SKIN_NOTHING_DOT)
+            # Fase 1: efeito de troca de skin acontece no tamanho antigo (210x200), sem pular direto para 300x262
+            self.assertEqual(card.card_shape(), (210.0, 200.0))
+            self.assertFalse(card.is_shape_animating())
+            # A pintura fixa preenche todo o retângulo transitório (210x200) sem faixa transparente embaixo
+            img = card.grab().toImage()
+            r = card.card_rect()
+            sample_y = int(round(r.bottom() - 8))
+            sample_x = int(round(r.center().x()))
+            self.assertGreater(img.pixelColor(sample_x, sample_y).alpha(), 200)
+
+            # Fase 2: ao terminar o efeito, anima passo a passo de 210x200 até 300x262
+            self._finish_effect(card)
+            self.assertTrue(card.is_shape_animating())
+            self.assertEqual(card._shape_to, (300.0, 262.0))
+            card._shape_anim.finish()
+        self.assertEqual(card.card_shape(), (300.0, 262.0))
+
+    def test_stacked_neighbor_moves_in_steps_when_growing_from_minimal_to_fixed(self):
+        """Com outro widget ancorado acima na stack (alinhado à direita), trocar Mínima menor -> Nothing Dot
+        não teleporta o vizinho durante a troca de skin e o conduz em passos durante o crescimento."""
+        import time
+        from PySide6.QtCore import QRectF
+        from PySide6.QtWidgets import QApplication, QWidget
+        from app.core.anchor_geometry import Rect
+        from app.core.anchor_manager import anchor_manager
+        from app.widgets.performance.card_state import SKIN_NOTHING_DOT
+        from app.widgets.performance.performance_card import PerformanceCard
+
+        class _Neighbor(QWidget):
+            ANCHOR_KEY = "battery"
+            def __init__(self):
+                super().__init__()
+                self.setFixedSize(220, 140)
+            def card_rect(self):
+                return QRectF(0, 0, self.width(), self.height())
+            def rest_pos(self):
+                return self.pos()
+            def card_origin(self):
+                return self.pos()
+            def move_card_to(self, x, y):
+                self.move(int(round(x)), int(round(y)))
+            def anchor_card_radius(self):
+                return 20.0
+
+        mgr = anchor_manager()
+        old_screens = mgr._screen_areas
+        area = Rect.of(0, 0, 1400, 900)
+        mgr._screen_areas = lambda: [(area, area)]
+        self.addCleanup(setattr, mgr, "_screen_areas", old_screens)
+
+        neighbor = _Neighbor()
+        neighbor.move(500, 200)
+        neighbor.show()
+        self.addCleanup(neighbor.close)
+        mgr.register(neighbor)
+
+        config_manager.set_performance("card_shape_minimal", [210.0, 200.0])
+        card = PerformanceCard(scale=1.0, skin_id=SKIN_MINIMAL)
+        card.apply_skin_shape()
+        card.move_card_to(510, 355)
+        card.show()
+        self.addCleanup(card.close)
+        self.addCleanup(lambda: mgr.detach(card))
+        QApplication.processEvents()
+
+        with mock.patch("app.core.anchor_manager.animations_enabled", return_value=False):
+            # Alinha pela borda direita (align=2) sem igualar tamanho: crescer a largura move o vizinho acima
+            mgr.align_widgets(neighbor, axis="y", align=2, match_size=False, save=False)
+        QApplication.processEvents()
+        start_x = neighbor.card_origin().x()
+
+        with mock.patch("app.ui_components.floating_card.animations_enabled", lambda: True), \
+                mock.patch("app.core.anchor_manager.animations_enabled", lambda: True):
+            card.begin_skin_switch()
+            card.set_skin(SKIN_NOTHING_DOT)
+            QApplication.processEvents()
+            # Durante a troca de skin o tamanho ainda é 210x200: o vizinho acima NÃO pula
+            self.assertEqual(card.card_shape(), (210.0, 200.0))
+            self.assertEqual(neighbor.card_origin().x(), start_x)
+
+            # Termina o efeito de skin -> inicia o crescimento em passos
+            self._finish_effect(card)
+            self.assertTrue(card.is_shape_animating())
+            seen_x = [neighbor.card_origin().x()]
+            seen_w = [round(card.card_shape()[0])]
+            end = time.perf_counter() + 3.0
+            while card.is_shape_animating() and time.perf_counter() < end:
+                QApplication.processEvents()
+                seen_x.append(neighbor.card_origin().x())
+                seen_w.append(round(card.card_shape()[0]))
+                time.sleep(0.008)
+            QApplication.processEvents()
+            seen_x.append(neighbor.card_origin().x())
+            seen_w.append(round(card.card_shape()[0]))
+
+        self.assertEqual(card.card_shape(), (300.0, 262.0))
+        self.assertGreater(len(set(seen_w)), 3)
+        self.assertGreater(len(set(seen_x)), 3)
+        self.assertEqual(seen_w, sorted(seen_w))
 
     def test_without_animations_the_minimal_takes_its_size_at_once(self):
         config_manager.set_weather("card_shape_minimal", None)

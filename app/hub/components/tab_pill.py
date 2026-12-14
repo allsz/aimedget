@@ -18,7 +18,7 @@ Sem seleção a pílula some (fade). Com os efeitos de animação do Windows des
 import time
 
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QPushButton, QWidget
 from app.core.refresh_rate import FRAME_MS, refresh_interval_ms
 
@@ -250,8 +250,7 @@ class TabPill(QWidget):
             self._place(button, snap=True)
             self._snap_alpha()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
+    def _paint_pill(self, painter: QPainter):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if self._outline is not None:
@@ -268,6 +267,44 @@ class TabPill(QWidget):
         painter.setBrush(color)
         painter.drawRoundedRect(self.rect_now(), self._radius, self._radius)
 
+    def paintEvent(self, event):
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+        if not self._timer.isActive():
+            dpr = self.devicePixelRatioF() or 1.0
+            rn = self.rect_now()
+            geoms = (
+                tuple((b.x(), b.y(), b.width(), b.height()) for b in self._buttons.values())
+                if self._outline is not None
+                else ()
+            )
+            key = (
+                w, h, dpr,
+                self._color.rgba(),
+                self._outline.rgba() if self._outline is not None else None,
+                self._radius,
+                round(rn.x(), 2), round(rn.y(), 2), round(rn.width(), 2), round(rn.height(), 2),
+                round(self._alpha.x, 3),
+                geoms,
+            )
+            if getattr(self, "_rest_pm", None) is None or getattr(self, "_rest_key", None) != key:
+                pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.GlobalColor.transparent)
+                qp = QPainter(pm)
+                self._paint_pill(qp)
+                qp.end()
+                self._rest_pm = pm
+                self._rest_key = key
+            p = QPainter(self)
+            p.drawPixmap(0, 0, self._rest_pm)
+            p.end()
+            return
+        painter = QPainter(self)
+        self._paint_pill(painter)
+        painter.end()
+
 
 class PillButton(QPushButton):
     """Chip transparente: o fundo vem da pílula atrás dele; o texto escurece/clareia conforme a pílula cobre."""
@@ -276,6 +313,8 @@ class PillButton(QPushButton):
         super().__init__(text, parent)
         self._layer_getter = layer_getter
         self._theme = theme
+        self._rest_pm: QPixmap | None = None
+        self._rest_key: tuple | None = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet("QPushButton { background: transparent; border: 1px solid transparent; padding: 5px 12px; }")
         font = QFont(self.font())
@@ -287,12 +326,8 @@ class PillButton(QPushButton):
         self._theme = theme
         self.update()
 
-    def paintEvent(self, event):
-        layer = self._layer_getter()
-        cover = layer.coverage(self) if layer is not None else 0.0
-        painter = QPainter(self)
+    def _paint_button(self, painter: QPainter, hovered: bool, cover: float):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        hovered = self.underMouse()
         if hovered and cover < 1.0:
             fill = QColor(self._theme.panel2)
             fill.setAlphaF(1.0 - cover)
@@ -303,6 +338,32 @@ class PillButton(QPushButton):
         painter.setPen(_mix(resting, QColor(self._theme.chip_ink), cover))
         painter.setFont(self.font())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
+
+    def paintEvent(self, event):
+        layer = self._layer_getter()
+        cover = layer.coverage(self) if layer is not None else 0.0
+        hovered = self.underMouse()
+        if (cover <= 0.001 or cover >= 0.999) and self.width() > 0 and self.height() > 0:
+            dpr = self.devicePixelRatioF() or 1.0
+            f = self.font()
+            key = (self.width(), self.height(), dpr, self.text(), hovered, cover >= 0.999,
+                   self._theme.panel2, self._theme.text, self._theme.body, self._theme.chip_ink,
+                   f.pixelSize(), f.weight())
+            if self._rest_pm is None or self._rest_key != key:
+                pm = QPixmap(max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr))))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.GlobalColor.transparent)
+                q = QPainter(pm)
+                self._paint_button(q, hovered, 1.0 if cover >= 0.999 else 0.0)
+                q.end()
+                self._rest_pm, self._rest_key = pm, key
+            p = QPainter(self)
+            p.drawPixmap(0, 0, self._rest_pm)
+            p.end()
+            return
+        painter = QPainter(self)
+        self._paint_button(painter, hovered, cover)
+        painter.end()
 
 
 class ChipGroup(QWidget):
@@ -341,11 +402,25 @@ class ChipGroup(QWidget):
 
     def paintEvent(self, event):
         if self._segmented:
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setBrush(QColor(self._theme.bg))
-            painter.setPen(QColor(self._theme.line))
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0)
+            w, h = self.width(), self.height()
+            if w > 0 and h > 0:
+                dpr = self.devicePixelRatioF() or 1.0
+                key = (w, h, dpr, self._theme.bg, self._theme.line)
+                if getattr(self, "_seg_pm", None) is None or getattr(self, "_seg_key", None) != key:
+                    pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+                    pm.setDevicePixelRatio(dpr)
+                    pm.fill(Qt.GlobalColor.transparent)
+                    qp = QPainter(pm)
+                    qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    qp.setBrush(QColor(self._theme.bg))
+                    qp.setPen(QColor(self._theme.line))
+                    qp.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 10.0, 10.0)
+                    qp.end()
+                    self._seg_pm = pm
+                    self._seg_key = key
+                painter = QPainter(self)
+                painter.drawPixmap(0, 0, self._seg_pm)
+                painter.end()
         super().paintEvent(event)
 
     @property

@@ -1,19 +1,19 @@
 """Hub: página Timer. Extraído de `pages.py` (mesmo código, só em arquivo próprio)."""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 from app.core.config_manager import config_manager
 from app.core.screen_metrics import SCALE_PCT_MAX, SCALE_PCT_MIN
 from app.core.i18n import i18n, t
 from app.core.skin_packs import discover as discover_skin_packs
 from app.core.theme_loader import APP_ID, APP_NAME, DEFAULT_ID
-from app.hub.components.collapsible_section import skin_and_theme_block, skin_supports_themes
+from app.hub.components.collapsible_section import skin_and_theme_deck, skin_supports_themes
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.position_picker import PositionPicker
 from app.hub.components.scale_card import ScaleCard
 from app.hub.components.responsive_grid import ResponsiveCardGrid
 from app.hub.components.shortcut_picker import ShortcutPicker
-from app.hub.components.theme_gallery import ThemeGalleryCard
+from app.hub.components.theme_gallery import PresetThemeGalleryCard, ThemeGalleryCard
 from app.hub.service_bridge import get_service_bridge
 from app.hub.theme import HubTheme, THEME_LIGHT
 from app.core.preview_card import PreviewCard
@@ -30,58 +30,6 @@ from app.widgets.timer.theme_specs import (
 from app.widgets.timer import init_timer_skin_specs
 from app.hub.base_page import BaseHubPage
 from app.hub.ui_tokens import CARD_MARGINS, ROWS_GAP
-
-
-class _NothingTimerThemeCard(QFrame):
-    """Galeria enxuta de cor de destaque da skin Nothing Dot: apenas Nothing Red e Aimedget (cor do app)."""
-
-    def __init__(self, on_applied, theme: HubTheme, parent=None):
-        super().__init__(parent)
-        self.setProperty("class", "HubCard")
-        self._on_applied = on_applied
-        self._theme = theme
-        self._cards: dict[str, PreviewCard] = {}
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(22, 20, 22, 22)
-        outer.setSpacing(16)
-
-        self._title = QLabel(t("theme_picker_title"))
-        self._title.setStyleSheet("font-size: 14.5px; font-weight: 600;")
-        outer.addWidget(self._title)
-
-        self._grid = ResponsiveCardGrid(min_card_width=150, spacing=16, parent=self)
-        outer.addWidget(self._grid)
-
-        active = nothing_timer_theme_loader.active_id()
-        for tid, title, th in (
-            (DEFAULT_ID, t("theme_default_nothing"), TIMER_DEFAULT_THEME),
-            (APP_ID, APP_NAME, app_timer_theme()),
-        ):
-            spec = make_nothing_theme_spec(tid, title, th)
-            card = PreviewCard(spec=spec, theme=self._theme, is_selected=(tid == active), parent=self._grid)
-            card.clicked.connect(self._on_pick)
-            self._cards[tid] = card
-            self._grid.add_card(card)
-
-    def _on_pick(self, tid: str):
-        nothing_timer_theme_loader.set_active(tid)
-        for k, card in self._cards.items():
-            card.set_selected(k == tid)
-        self._on_applied()
-
-    def set_theme(self, theme: HubTheme):
-        self._theme = theme
-        for card in self._cards.values():
-            card.set_theme(theme)
-
-    def retranslate_ui(self):
-        self._title.setText(t("theme_picker_title"))
-        card = self._cards.get(DEFAULT_ID)
-        if card is not None:
-            card._spec.title = t("theme_default_nothing")
-            card._invalidate_cache()
-            card.update()
 
 
 class TimerPage(BaseHubPage):
@@ -163,7 +111,7 @@ class TimerPage(BaseHubPage):
 
         sk_layout.addWidget(self._skin_grid)
 
-        # 3. Card de Tema visual (skin Windows tem a galeria completa; Nothing Dot tem só Nothing Red + Aimedget)
+        # 3. Card de Tema visual (skin Windows tem a galeria completa; Nothing Dot tem os temas embutidos)
         self.theme_picker = ThemeGalleryCard(
             timer_theme_loader,
             "timer",
@@ -175,22 +123,27 @@ class TimerPage(BaseHubPage):
             subtitle_key="theme_picker_sub_timer",
             default_title_key="theme_default_timer",
         )
-        self.nothing_theme_picker = _NothingTimerThemeCard(
-            self.bridge.apply_timer_theme,
-            self._theme,
+        self.nothing_theme_picker = PresetThemeGalleryCard(
+            items=(
+                (DEFAULT_ID, lambda: t("theme_default_nothing"),
+                 lambda tid, title: make_nothing_theme_spec(tid, title, TIMER_DEFAULT_THEME)),
+                (APP_ID, lambda: APP_NAME,
+                 lambda tid, title: make_nothing_theme_spec(tid, title, app_timer_theme())),
+            ),
+            active_id=nothing_timer_theme_loader.active_id(),
+            on_select=self._on_nothing_theme_selected,
+            theme=self._theme,
+            subtitle_key="theme_picker_sub_timer_nothing",
             parent=self,
         )
-        theme_host = QWidget(self)
-        th_lay = QVBoxLayout(theme_host)
-        th_lay.setContentsMargins(0, 0, 0, 0)
-        th_lay.setSpacing(0)
-        th_lay.addWidget(self.theme_picker)
-        th_lay.addWidget(self.nothing_theme_picker)
-        self._sync_theme_picker_kind(active_skin)
 
-        # Skins + temas num bloco só: a galeria recolhe (animada) quando a skin escolhida não aceita temas
-        skin_block, self.theme_section = skin_and_theme_block(
-            skin_card, theme_host, self.content_layout.spacing(), self._active_skin_supports_themes())
+        # Skins + temas num deck recolhível: recolhe quando a skin não aceita temas e morfeia entre galerias
+        skin_block, self.theme_section = skin_and_theme_deck(
+            skin_card,
+            {"windows": self.theme_picker, "nothing_dot": self.nothing_theme_picker},
+            self.content_layout.spacing(),
+            active_key=self._theme_card_key(active_skin),
+        )
         self.content_layout.addWidget(skin_block)
         self.bridge.timer_skin_changed.connect(self._on_active_timer_skin_changed)
 
@@ -428,32 +381,33 @@ class TimerPage(BaseHubPage):
             self.bridge.timer_controller.skin.raise_()
             self.bridge.timer_controller.skin.activateWindow()
 
+    def _on_nothing_theme_selected(self, tid: str):
+        nothing_timer_theme_loader.set_active(tid)
+        self.bridge.apply_timer_theme()
+
     def _active_skin_supports_themes(self, skin_key: str | None = None) -> bool:
         """A skin ativa aceita temas visuais? (Skins com arte própria, vindas de pacotes, não aceitam.)"""
         return skin_supports_themes(init_timer_skin_specs(), skin_key or self.bridge.timer_controller.active_skin_name)
 
-    def _sync_theme_picker_kind(self, skin_key: str) -> bool:
-        is_nothing = (skin_key == "nothing_dot")
-        changed = (not self.nothing_theme_picker.isHidden()) != is_nothing
-        self.theme_picker.setVisible(not is_nothing)
-        self.nothing_theme_picker.setVisible(is_nothing)
-        return changed
+    def _theme_card_key(self, skin_key: str) -> str | None:
+        if not self._active_skin_supports_themes(skin_key):
+            return None
+        return "nothing_dot" if skin_key == "nothing_dot" else "windows"
+
+    def _sync_skin_cards(self, skin_key: str):
+        if hasattr(self, "_skin_cards"):
+            for k, card in self._skin_cards.items():
+                card.set_selected(k == skin_key)
 
     def _on_active_timer_skin_changed(self, skin_key: str):
-        """Mostra a galeria de temas certa para a skin ativa (Windows ou Nothing Dot).
-        Ao recolher para uma skin sem temas, mantém a galeria atual intacta até fechar — senão a foto do
-        recolhimento trocava para a outra galeria e dava um salto de altura antes de encolher."""
-        supports = self._active_skin_supports_themes(skin_key)
-        if supports and self._sync_theme_picker_kind(skin_key):
-            self.theme_section.invalidate_snapshot()
-        self.theme_section.set_open(supports)
+        """Mostra (ou morfeia para) a galeria de temas certa para a skin ativa, ou recolhe se ela não aceita temas."""
+        self._sync_skin_cards(skin_key)
+        self.theme_section.set_active(self._theme_card_key(skin_key))
 
     def _on_skin_selected(self, skin_key: str):
         if skin_key in self.bridge.timer_controller.available_skins():
+            self._sync_skin_cards(skin_key)
             self.bridge.set_timer_skin(skin_key)
-            if hasattr(self, "_skin_cards"):
-                for k, card in self._skin_cards.items():
-                    card.set_selected(k == skin_key)
 
     def _sync_remember(self, enabled: bool):
         if self.sw_remember.isChecked() != enabled:

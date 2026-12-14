@@ -29,6 +29,14 @@ que estiverem secas.
   Troca de área de trabalho virtual: `SlideFadeAnimator.sweep` (fica invisível 400 ms enquanto o Windows desliza,
   porque nesse tempo ele não desenha os widgets fixados; depois entra 24 px do lado da área nova com a SLIDE e fade;
   protótipo `mockups/virtual-desktop-switch.html`, variação B, "Depois do slide").
+- **Abrir e encerrar o app ("Sweep da bandeja"):** o mesmo movimento da troca de área, no eixo da barra de tarefas
+  (`app/core/taskbar_edge.py`: lado pela área útil do monitor do widget). Ao abrir, quem mostra entre
+  `startup_reveal().begin()` e a liberação aparece invisível 24 px do lado da barra (`SlideFadeAnimator.enter_held`)
+  e todos entram juntos (SLIDE + fade 160 ms) quando o laço já desenha liso (`app/core/startup_reveal.py`); nunca
+  comece animação de abertura antes do `app.exec()`, o relógio dela corre durante a montagem e ela "pula". Ao
+  encerrar (bandeja, X do Hub), `quit_motion.leave_then` leva os widgets para a barra (`exit_to`: curva da CLOSE
+  em 315 ms, fade 252 ms) e só então sai; é só visual, nunca pelo `hide()` dos controllers (gravaria "desligado").
+  Protótipo `mockups/app-start-quit-motion.html`, estilo 01.
 - **Troca de tema/aparência:** escolher um tema num widget = o MESMO efeito da troca de skin
   (`skin_switch.theme_switch` no Music e Timer, `FloatingCard.begin_theme_switch` no Clima e Desempenho; "Dissolver" =
   `theme_crossfade`, 160 ms). O mixer tem a transição própria. Trocar o MODO claro/escuro
@@ -87,6 +95,10 @@ que estiverem secas.
   320 ms; fundo "Escurecer leve"), cena do kit `help_scene_kit.py` (SVG + trilhas, molas do projeto; toca 2x e para
   no quadro final). Um "?" novo entra no registro `help_scenes.py` (cena em `help_scene_art.py` ou compacto) com
   `<chave>_title`/`_foot` no i18n; o teste `tests/test_help_popover.py` cobra. Galeria: `mockups/help-popover-gallery.html`.
+- **Miniaturas das skins acompanham o tema** (`app/hub/components/skin_previews.py`): `skin_and_theme_block` liga
+  as skins a todo seletor com sinal `theme_changed`; cada miniatura refaz o estado pela spec e dissolve (160 ms)
+  só se o desenho mudou. Skin nova com tema: o `mock_state` leva o tema em uso (None = padrão) e o `paint` o desenha;
+  seletor de tema novo: só precisa emitir `theme_changed`.
 - **Exemplos prontos no app:** entrada "Unfold and rise", remoção com check, arrastar para reordenar (levanta, as
   vizinhas deslizam, assenta) em `city_list.py`; onda de pontos e assentar do cartão no Weather Widget.
 - **Relógio no vblank:** animação quadro a quadro usa `FrameTimer` (`app/core/frame_clock.py`) ou `ClockAnimation`
@@ -131,8 +143,8 @@ O app adota redação minimalista e precisa (veja a skill completa em `.agents/s
 
 ## Cor dos widgets (obrigatório)
 
-Todo widget que segue o app pinta o fundo com `theme.widget_bg` (escuro = `bg`, claro = `panel`; no OLED, fundo
-`#000000` e widget `#101012` via `own_widget_bg`), nunca com `bg` ou `panel` direto. Área rebaixada dentro dele e palco das miniaturas usam o outro tom, `theme.widget_inset`. A cor de
+Todo widget que segue o app pinta o fundo com `theme.widget_bg` (escuro = `bg`, claro = `panel`; no OLED, `#000000`
+como o fundo do app; nenhum tema embutido tem exceção), nunca com `bg` ou `panel` direto. Área rebaixada dentro dele e palco das miniaturas usam o outro tom, `theme.widget_inset`. A cor de
 cartão de um tema do usuário vence (`own_widget_bg`). Widget novo entra em
 `test_every_widget_uses_the_theme_widget_color` (`tests/test_autumn_theme.py`). Ficam de fora os visuais próprios
 (Weather azul/vidro/Midnight) e os estilos do Windows.

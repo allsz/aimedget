@@ -10,7 +10,7 @@ import math
 import time
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPaintEvent
+from PySide6.QtGui import QBrush, QColor, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import QAbstractButton
 from app.core.refresh_rate import FRAME_MS, refresh_interval_ms
 
@@ -63,6 +63,8 @@ class PillSwitch(QAbstractButton):
         self._timer = FrameTimer(self)
         self._timer.setInterval(FRAME_MS)
         self._timer.timeout.connect(self._tick)
+        self._rest_pm: QPixmap | None = None
+        self._rest_key: tuple | None = None
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggled.connect(self._on_toggled)
@@ -153,8 +155,7 @@ class PillSwitch(QAbstractButton):
             self._snap(self.isChecked())
         self.update()
 
-    def paintEvent(self, event: QPaintEvent):
-        painter = QPainter(self)
+    def _paint_switch(self, painter: QPainter):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if abs(self._shake_dx) > 0.05:
             painter.translate(self._shake_dx, 0.0)
@@ -194,3 +195,25 @@ class PillSwitch(QAbstractButton):
             knob = QColor(*(round(a + (b - a) * p) for a, b in zip(knob.getRgb()[:3], ink.getRgb()[:3])))
         painter.setBrush(QBrush(knob))
         painter.drawRoundedRect(QRectF(x, pad, width, d), d / 2.0, d / 2.0)
+
+    def paintEvent(self, event: QPaintEvent):
+        if not self._timer.isActive() and abs(self._shake_dx) <= 0.05 and self.width() > 0 and self.height() > 0:
+            dpr = self.devicePixelRatioF() or 1.0
+            key = (self.width(), self.height(), dpr, round(self._thumb_position, 4), self.isChecked(),
+                   self._compact, self._theme.switch_off, self._theme.line, self._theme.accent,
+                   self._theme.pill, self._theme.ink)
+            if self._rest_pm is None or self._rest_key != key:
+                pm = QPixmap(max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr))))
+                pm.setDevicePixelRatio(dpr)
+                pm.fill(Qt.GlobalColor.transparent)
+                q = QPainter(pm)
+                self._paint_switch(q)
+                q.end()
+                self._rest_pm, self._rest_key = pm, key
+            p = QPainter(self)
+            p.drawPixmap(0, 0, self._rest_pm)
+            p.end()
+            return
+        painter = QPainter(self)
+        self._paint_switch(painter)
+        painter.end()

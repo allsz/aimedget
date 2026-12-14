@@ -254,6 +254,54 @@ class FlyoutTests(unittest.TestCase):
         self.fly.hide()
         self.assertIsNone(self.fly._skin_tx)
 
+    # --- Escolher o visual no Hub (show_osd): o clique no Hub é um clique FORA do flyout ---
+
+    def _pick_in_hub(self, theme, outside_click_first: bool):
+        """O que acontece ao escolher um visual no Hub: às vezes o monitor de clique-fora vê o aperto antes do pedido
+        do Hub chegar (outro processo) e começa a esconder o flyout; depois chega o `show_osd` com o tema novo."""
+        if outside_click_first:
+            self.fly._hide_now()
+            self.fly._slide_t = 0.96   # alguns ms de saída
+        with mock.patch.object(mixer_mod, "load_user_theme", return_value=theme):
+            self.fly.show_osd()
+
+    def test_hub_pick_animates_whether_or_not_the_outside_click_won_the_race(self):
+        minimal = replace(DEFAULT_THEME, layout="type")
+        for outside_first in (False, True, True, False):
+            for theme in (PURPLE, minimal):   # visual com figurinhas <-> Mínima, nos dois sentidos
+                self._pick_in_hub(theme, outside_first)
+                tx = self.fly._skin_tx
+                self.assertIsNotNone(tx, f"troca no corte (clique-fora primeiro={outside_first})")
+                self.assertTrue(tx.uses_art)                    # "encolhe e salta" das figurinhas
+                self.assertFalse(self.fly._is_hiding)           # o flyout volta, não some
+                self.assertEqual(self.fly._slide_target_t, 1.0)
+                took = self._wait_end()
+                self.assertGreaterEqual(took, 0.12)             # animou, não pulou
+                self.assertIsNone(self.fly._skin_tx)
+                self.assertIs(self.fly.theme, theme)
+                self.fly._slide_t = self.fly._slide_target_t = 1.0
+        self.assertFalse(self.fly._content_only)
+
+    def test_hub_pick_without_windows_animations_applies_at_once(self):
+        with mock.patch.object(mixer_mod, "animations_enabled", return_value=False):
+            self._pick_in_hub(PURPLE, outside_click_first=True)
+        self.assertIsNone(self.fly._skin_tx)
+        self.assertIs(self.fly.theme, PURPLE)
+
+    def test_hub_pick_with_the_flyout_almost_gone_applies_at_once(self):
+        self.fly._hide_now()
+        self.fly._slide_t = 0.3   # quase fora da tela: o cartão entra de novo já com o visual novo
+        with mock.patch.object(mixer_mod, "load_user_theme", return_value=PURPLE):
+            self.fly.show_osd()
+        self.assertIsNone(self.fly._skin_tx)
+        self.assertIs(self.fly.theme, PURPLE)
+
+    def test_outside_click_alone_still_does_not_animate_a_theme(self):
+        self.fly._hide_now()
+        self.fly._slide_t = 0.96
+        self.fly._apply_theme(PURPLE)   # sem show_osd: saindo, troca na hora (como antes)
+        self.assertIsNone(self.fly._skin_tx)
+
 
 if __name__ == "__main__":
     unittest.main()

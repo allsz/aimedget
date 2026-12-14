@@ -27,6 +27,10 @@ def mock_state(skin_id: str = SKIN_FLUENT) -> PerformanceState:
         from app.widgets.performance.minimal_skin import COLOR_MODES
         mode = config_manager.get_performance("minimal_color", "blue")
         state.minimal_color = mode if mode in COLOR_MODES else "blue"
+    if skin_id == SKIN_NOTHING_DOT:
+        from app.widgets.performance.theme import load_user_theme
+        # o tema em uso fica no estado: trocar de tema = estado novo = a miniatura redesenha (e pode dissolver)
+        state.preview_nothing_theme = load_user_theme()
     for val in _MOCK_CPU_SERIES:
         state.history["cpu"].append(float(val))
     state.latest = PerformanceSnapshot(
@@ -52,7 +56,8 @@ def paint_performance(p: QPainter, rect: QRectF, state, theme=None):
     scale = min(rect.width() / cw, rect.height() / ch)
     w, h = cw * scale, ch * scale
     target = QRectF(rect.x() + (rect.width() - w) / 2.0, rect.y() + (rect.height() - h) / 2.0, w, h)
-    paint_performance_card(p, target, state, hub_theme=theme if minimal else None, shape=(cw, ch))
+    paint_performance_card(p, target, state, nothing_theme=getattr(state, "preview_nothing_theme", None),
+                           hub_theme=theme, shape=(cw, ch))
 
 
 def init_performance_spec() -> WidgetSpec:

@@ -7,7 +7,8 @@ ele para onde estava e não pede quadro nenhum. Sem animações do Windows, most
 
 - `SkinsStage`: as skins mínimas de verdade (os mesmos pintores dos widgets) com dados de exemplo. Nada é clicável:
   o Clima liga e desliga o hover sozinho (com um cursor desenhado) e troca de tempo a cada volta; o Desempenho passa
-  por CPU → GPU → RAM → VRAM → Todos. Com mais de duas skins, vira carrossel (mola SLIDE, pontos embaixo).
+  por CPU → GPU → RAM → VRAM → Todos; no Mixer, um cursor arrasta o número e clica no nome para silenciar (o roteiro
+  começa quando ele chega ao centro). Com mais de duas skins, vira carrossel (mola SLIDE, pontos embaixo).
 - `HelpMural`: os balões do "?" de verdade (`HelpCard`), em mural de 4 colunas a meia escala. Entram do centro para
   fora na entrada "Foco", cada vez mais rápido; os últimos caem nas bordas, cortados. Só os balões inteiros tocam a
   cena (uma vez); os cortados mostram o quadro final. Um contador sobe junto (1 → 13).
@@ -288,6 +289,165 @@ class PerfDemo:
         return None
 
 
+# Roteiro do Mixer (s desde que ele chega ao centro do carrossel; cabe num `CAROUSEL_S`)
+MIX_ENTER = (0.55, 0.95)     # o cursor entra até o número do volume principal
+MIX_SCRUB = (1.05, 2.05)     # arrasta para os lados: 64 → 40 → 72 (número na cor de destaque)
+MIX_TO_LABEL = (2.15, 2.55)  # vai até o nome "Volume"
+MIX_MUTE_AT = 2.65           # clique: mudo (traço + "Volume" vira "Mutado")
+MIX_UNMUTE_AT = 3.55         # clique de novo: volta
+MIX_LEAVE = (3.75, 4.15)     # o cursor sai
+MIX_CYCLE = 4.6              # fora do carrossel, o roteiro se repete
+
+
+class MixerDemo:
+    """O visual Mínima do Mixer (lista aberta) com apps de exemplo. Um cursor desenhado arrasta o número do volume
+    principal e clica no nome para silenciar. As linhas são as do widget (`type_skin._paint_line`)."""
+
+    label_key = "wn_stage_mixer"
+    APPS = (("Spotify", 72, False), ("Discord", 45, False), ("Chrome", 30, False))
+    MASTER = 64
+    CURSOR_NUM = (196.0, 50.0)   # sobre o número grande (px do cartão de 240 de largura)
+    CURSOR_LABEL = (54.0, 48.0)  # sobre "Volume"
+    CURSOR_OUT = (214.0, 170.0)
+
+    def __init__(self, animated: bool):
+        from app.widgets.volume_mixer import type_skin as ts
+        self.ts = ts
+        self.shape = (240.0, ts.HEADER_H + ts.ROWS_GAP + len(self.APPS) * ts.ROW_PITCH + ts.BOTTOM_PAD)
+        self.animated = animated
+        self.fx = ts.TypeFx()
+        self.t0 = 0.0            # início do roteiro (relógio do palco)
+        self.parked = False      # no carrossel, espera a vez (sem roteiro e sem quadros)
+        self.loop = True         # sem carrossel, repete sozinho
+        self.value = self.MASTER
+        self.muted = False
+        self.tinted = False
+        self.cursor: Optional[tuple] = None   # (x, y, alpha) em px do cartão
+        self.apps = list(self.APPS)
+        if not animated:         # quadro final: um app mudo, para o traço aparecer
+            self.apps[1] = ("Discord", 45, True)
+
+    def park(self):
+        self.parked = True
+        self.loop = False
+
+    def on_front(self, now: float):
+        """Chegou ao centro do carrossel: o roteiro toca uma vez, a partir de agora."""
+        self.parked = False
+        self.loop = False
+        self.t0 = now
+
+    def _script(self, s: float):
+        def seg(span):
+            a, b = span
+            return EASE_CURSOR(max(0.0, min(1.0, (s - a) / (b - a))))
+
+        def lerp2(a, b, u):
+            return a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u
+
+        self.muted = MIX_MUTE_AT <= s < MIX_UNMUTE_AT
+        self.tinted = MIX_SCRUB[0] <= s < MIX_SCRUB[1]
+        # arrasto: o cursor anda dx px e o volume segue com o ganho do widget (0,5 ponto por px)
+        u = max(0.0, min(1.0, (s - MIX_SCRUB[0]) / (MIX_SCRUB[1] - MIX_SCRUB[0])))
+        lo, hi = 40 - self.MASTER, 72 - self.MASTER        # -24 e +8 pontos
+        k = EASE_TEXT(u / 0.45) * lo if u < 0.45 else lo + EASE_TEXT((u - 0.45) / 0.55) * (hi - lo)
+        dx = k / self.ts.SCRUB_GAIN
+        self.value = int(round(self.MASTER + k)) if s >= MIX_SCRUB[0] else self.MASTER
+        if s < MIX_ENTER[0] or s >= MIX_LEAVE[1]:
+            self.cursor = None
+            return
+        if s < MIX_ENTER[1]:
+            x, y = lerp2(self.CURSOR_OUT, self.CURSOR_NUM, seg(MIX_ENTER))
+            a = seg((MIX_ENTER[0], MIX_ENTER[0] + 0.2))
+        elif s < MIX_SCRUB[1]:
+            x, y, a = self.CURSOR_NUM[0] + dx, self.CURSOR_NUM[1], 1.0
+        elif s < MIX_LEAVE[0]:
+            start = (self.CURSOR_NUM[0] + hi / self.ts.SCRUB_GAIN, self.CURSOR_NUM[1])
+            x, y = lerp2(start, self.CURSOR_LABEL, seg(MIX_TO_LABEL))
+            a = 1.0
+        else:
+            x, y = lerp2(self.CURSOR_LABEL, self.CURSOR_OUT, seg(MIX_LEAVE))
+            a = 1.0 - seg((MIX_LEAVE[0] + 0.15, MIX_LEAVE[1]))
+        self.cursor = (x, y, 0.9 * a)
+
+    def tick(self, now: float):
+        if not self.animated or self.parked:
+            return
+        s = now - self.t0
+        if self.loop and s >= MIX_CYCLE:
+            self.t0 = now
+            s = 0.0
+        self._script(s)
+
+    def paint(self, p: QPainter, rect: QRectF, now: float, theme):
+        from app.core.app_theme import minimal_mixer_theme_from_hub
+        ts = self.ts
+        th = minimal_mixer_theme_from_hub(theme)
+        w, h = self.shape
+        s = rect.width() / w
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.translate(rect.topLeft())
+        p.scale(s, s)
+        card = QRectF(0.0, 0.0, w, h)
+        p.setBrush(th.card_bg)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(card, ts.RADIUS, ts.RADIUS)
+        if th.border.alpha():
+            inset = 0.5 / s
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(th.border, 1.0 / s))
+            p.drawRoundedRect(card.adjusted(inset, inset, -inset, -inset), ts.RADIUS, ts.RADIUS)
+        anim = self.animated
+        left, right = ts.PAD_X, w - ts.PAD_X
+        ts._paint_line(p, t("volume_type_master"), ts.label_font(True), self.value, ts.master_font(), left, right,
+                       ts.MASTER_TOP, ts.MASTER_LINE, th.text, th.muted_text, th.accent,
+                       self.fx.strike(ts.MASTER_KEY, self.muted, now, anim),
+                       self.fx.tint(ts.MASTER_KEY, self.tinted, now, anim),
+                       alt_label=ts.master_label(True), swap=self.fx.master_word(self.muted, now, anim))
+        lf, nf = ts.label_font(False), ts.row_font()
+        y = ts.HEADER_H + ts.ROWS_GAP
+        for name, vol, muted in self.apps:
+            ts._paint_line(p, name, lf, vol, nf, left, right, y, ts.ROW_PITCH, th.text, th.muted_text, th.accent,
+                           self.fx.strike(name, muted, now, anim), 0.0)
+            y += ts.ROW_PITCH
+        self.fx.hover.set(1.0 if self.cursor is not None else 0.0, now, anim)
+        shown = self.fx.hover.value(now)
+        if shown > 0.003:   # a seta do canto aparece com o mouse no cartão, como no widget (lista aberta: v)
+            r = ts.chevron_rect(card)
+            cx, cy = r.center().x(), r.center().y() + 1.0 - (1.0 - shown) * 3.0
+            pen = QPen(th.muted_text, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.setOpacity(shown)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            chev = QPainterPath(QPointF(cx - 3.5, cy - 2.1))
+            chev.lineTo(QPointF(cx, cy + 2.1))
+            chev.lineTo(QPointF(cx + 3.5, cy - 2.1))
+            p.drawPath(chev)
+            p.setOpacity(1.0)
+        if self.cursor is not None and self.cursor[2] > 0.01:
+            x, cy_, alpha = self.cursor
+            path = QPainterPath(QPointF(*_CURSOR[0]))
+            for pt in _CURSOR[1:]:
+                path.lineTo(QPointF(*pt))
+            path.closeSubpath()
+            p.translate(x, cy_)
+            p.setOpacity(alpha)
+            p.setPen(QPen(QColor("#111111"), 1.2))
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawPath(path)
+        p.restore()
+
+    def frame_interval(self, now: float, px_scale: float) -> Optional[float]:
+        if not self.animated or self.parked:
+            return None
+        s = now - self.t0
+        if s < MIX_LEAVE[1] + 0.5 or self.fx.busy(now):
+            return 0.0
+        return None
+
+
 SIDE_SCALE = 0.62      # duas skins lado a lado
 CAROUSEL_SCALE = 0.70  # uma por vez no carrossel
 SIDE_SPREAD = 0.24     # centros a ±24% da largura do palco
@@ -302,7 +462,7 @@ class SkinsStage(Stage):
 
     def __init__(self, theme, animated: bool, demos: Optional[list] = None):
         super().__init__(theme, animated)
-        self.demos = demos if demos is not None else [WeatherDemo(animated), PerfDemo(animated)]
+        self.demos = demos if demos is not None else [WeatherDemo(animated), PerfDemo(animated), MixerDemo(animated)]
         self.carousel = len(self.demos) > 2
         self.index = 0                  # índice de destino (cresce sem parar; o carrossel dá a volta)
         self.from_pos = 0.0
@@ -314,6 +474,11 @@ class SkinsStage(Stage):
         self._drawn_at = [-1e9] * len(self.demos)
         self._stale = [True] * len(self.demos)
         self._px_scale = SIDE_SCALE
+        if self.carousel:   # quem tem roteiro (`on_front`) espera chegar ao centro para começar
+            for d in self.demos[1:]:
+                if hasattr(d, "park"):
+                    d.park()
+            self._front(0, 0.0)
 
     def set_theme(self, theme):
         super().set_theme(theme)
@@ -327,6 +492,7 @@ class SkinsStage(Stage):
             self.index += 1
             self.t0 = now
             self.next_slide = now + CAROUSEL_S
+            self._front(self.index % len(self.demos), now)
         if self.carousel:
             q = SLIDE_CURVE.at(now - self.t0)
             pos = self.from_pos + (self.index - self.from_pos) * q
@@ -340,6 +506,12 @@ class SkinsStage(Stage):
                 self._stale[i] = True
             if self._stale[i]:
                 self.dirty = True
+
+    def _front(self, i: int, now: float):
+        d = self.demos[i]
+        if hasattr(d, "on_front"):
+            d.on_front(now)
+            self._stale[i] = True
 
     def busy(self) -> bool:
         return self.live and self.animated

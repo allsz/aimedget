@@ -59,6 +59,18 @@ def switch_direction(before: tuple[bytes, list[bytes]] | None, after: tuple[byte
     return -1 if new_index < old_index else 1
 
 
+def next_state(state: tuple[bytes, list[bytes]] | None,
+               new: tuple[bytes, list[bytes]] | None) -> tuple[bytes, list[bytes]] | None:
+    """
+    A leitura que passa a valer de referência. Uma leitura pela metade (a área atual ainda fora da lista) não vale:
+    ao criar uma área (Ctrl+Win+D) o Windows pode gravar a área atual antes de pô-la na lista. Guardar essa leitura
+    fazia a troca sumir: a seguinte, já completa, não via mais mudança da área atual, e o widget não entrava.
+    """
+    if not new or new[0] not in new[1]:
+        return state
+    return new
+
+
 class VirtualDesktopWatcher(QObject):
     switched = Signal(int)   # sentido: +1 direita, -1 esquerda (entregue na thread do Qt)
 
@@ -125,7 +137,7 @@ class VirtualDesktopWatcher(QObject):
                     return   # pedido de parada (ou erro)
                 new_state = read_state()
                 direction = switch_direction(state, new_state)
-                state = new_state or state
+                state = next_state(state, new_state)
                 if direction and not stop.is_set():
                     self.switched.emit(direction)   # conexão automática: chega enfileirado na thread do Qt
         finally:

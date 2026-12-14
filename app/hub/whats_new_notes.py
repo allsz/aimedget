@@ -37,7 +37,7 @@ class Highlight:
 
 @dataclass(frozen=True)
 class Extra:
-    icon: str            # "bolt" | "phone_check" (ícones desenhados em whats_new_modal.py)
+    icon: str            # "bolt" | "phone" (ícones desenhados em whats_new_modal.py)
     title_key: str
     body_key: str
 
@@ -61,13 +61,16 @@ RELEASES: Tuple[Release, ...] = (
         ),
         extras=(
             Extra("bolt", "wn_1_4_perf_title", "wn_1_4_perf_body"),
-            Extra("phone_check", "wn_1_4_pair_title", "wn_1_4_pair_body"),
+            Extra("phone", "wn_1_4_pair_title", "wn_1_4_pair_body"),
         ),
         changelog=(
             ("wn_group_new", ("wn_1_4_cl_new_1", "wn_1_4_cl_new_2", "wn_1_4_cl_new_3", "wn_1_4_cl_new_4",
-                              "wn_1_4_cl_new_5")),
-            ("wn_group_perf", ("wn_1_4_cl_perf_1", "wn_1_4_cl_perf_2", "wn_1_4_cl_perf_3", "wn_1_4_cl_perf_4")),
-            ("wn_group_fixes", ("wn_1_4_cl_fix_1", "wn_1_4_cl_fix_2", "wn_1_4_cl_fix_3", "wn_1_4_cl_fix_4")),
+                              "wn_1_4_cl_new_5", "wn_1_4_cl_new_6", "wn_1_4_cl_new_7", "wn_1_4_cl_new_8",
+                              "wn_1_4_cl_new_9")),
+            ("wn_group_perf", ("wn_1_4_cl_perf_1", "wn_1_4_cl_perf_2", "wn_1_4_cl_perf_3", "wn_1_4_cl_perf_4",
+                               "wn_1_4_cl_perf_5", "wn_1_4_cl_perf_6", "wn_1_4_cl_perf_7")),
+            ("wn_group_fixes", ("wn_1_4_cl_fix_1", "wn_1_4_cl_fix_2", "wn_1_4_cl_fix_3", "wn_1_4_cl_fix_4",
+                                "wn_1_4_cl_fix_5", "wn_1_4_cl_fix_6", "wn_1_4_cl_fix_7")),
         ),
     ),
 )

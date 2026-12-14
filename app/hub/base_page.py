@@ -55,6 +55,10 @@ class BaseHubPage(QWidget):
         self._texts: list[tuple[QLabel, str]] = []   # (rótulo, chave i18n) para retraduzir
         self._subs: list[QLabel] = []                # legendas cinzas (a cor muda com o tema)
         self._help_badges: list = []                 # (HelpBadge, chave i18n)
+        self._warm_queue: list = []
+        self._warm_timer = QTimer(self)
+        self._warm_timer.setInterval(12)
+        self._warm_timer.timeout.connect(self._warm_next_preview)
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -176,6 +180,41 @@ class BaseHubPage(QWidget):
                 pal.setColor(QPalette.ColorRole.Window, bg)
                 w.setPalette(pal)
             w.setAutoFillBackground(opaque)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(60, self._start_preview_warmup)
+
+    def hideEvent(self, event):
+        self._warm_timer.stop()
+        self._warm_queue.clear()
+        super().hideEvent(event)
+
+    def _start_preview_warmup(self):
+        if not self.isVisible():
+            return
+        self._warm_queue = [
+            w for w in self.content_widget.findChildren(QWidget)
+            if hasattr(w, "warm_cache") and not w.isHidden()
+        ]
+        if self._warm_queue and not self._warm_timer.isActive():
+            self._warm_timer.start()
+
+    def _warm_next_preview(self):
+        if not self.isVisible() or not self._warm_queue:
+            self._warm_timer.stop()
+            self._warm_queue.clear()
+            return
+        if self.scroll._smooth.is_animating():
+            return   # nunca disputa frame com rolagem ativa
+        while self._warm_queue:
+            w = self._warm_queue.pop(0)
+            try:
+                if w.warm_cache():
+                    return   # 1 miniatura por tick (mantém cada quadro < 4 ms)
+            except RuntimeError:
+                pass
+        self._warm_timer.stop()
 
     def set_theme(self, theme: HubTheme):
         self._theme = theme

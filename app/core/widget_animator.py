@@ -20,7 +20,7 @@ import sys
 import time
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QObject, QPoint, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPointF, Qt, QTimer
 from PySide6.QtWidgets import QWidget
 
 from app.core.clock_animation import ClockAnimation
@@ -40,7 +40,44 @@ SWEEP_FADE_IN_MS = 160
 SWEEP_SPRING = (420.0, 34.0)  # mola SLIDE (CLAUDE.md)
 SWEEP_SETTLE_PX = 0.5
 
+# Abrir e encerrar o app ("Sweep da bandeja", estilo 01 de mockups/app-start-quit-motion.html): o mesmo movimento da
+# troca de área, no eixo da barra de tarefas. Ao abrir, o widget entra vindo da barra (SWEEP_PX, mola SLIDE, fade de
+# SWEEP_FADE_IN_MS; ver startup_reveal.py); ao encerrar, volta para ela: a curva da mola CLOSE esticada em EXIT_MS
+# (0,75× da entrada de 420 ms escolhida) e o fade em EXIT_FADE_MS (0,8× dela), curva cubic-bezier(.3, 0, .7, 1).
+EXIT_MS = 315
+EXIT_FADE_MS = 252
+EXIT_SPRING = (280.0, 34.0)   # mola CLOSE (CLAUDE.md)
+
+
+def _spring_curve(k: float, c: float) -> list[float]:
+    """A mola (massa 1, Euler semi-implícito, 4 subpassos, 240 Hz) de 0 a 1 até assentar: a curva do protótipo."""
+    xs, x, v, t, dt = [0.0], 0.0, 0.0, 0.0, 1.0 / 240.0
+    for _ in range(2400):
+        for _ in range(4):
+            v += (k * (1.0 - x) - c * v) * (dt / 4.0)
+            x += v * (dt / 4.0)
+        t += dt
+        xs.append(x)
+        if t > 0.12 and abs(1.0 - x) < 0.0015 and abs(v) < 0.02:
+            break
+    xs[-1] = 1.0
+    return xs
+
+
+def _sample(curve: list[float], p: float) -> float:
+    f = max(0.0, min(1.0, p)) * (len(curve) - 1)
+    i = int(f)
+    j = min(i + 1, len(curve) - 1)
+    return curve[i] + (curve[j] - curve[i]) * (f - i)
+
+
+_EXIT_CURVE = _spring_curve(*EXIT_SPRING)
+_EXIT_FADE = QEasingCurve(QEasingCurve.Type.BezierSpline)
+_EXIT_FADE.addCubicBezierSegment(QPointF(0.3, 0.0), QPointF(0.7, 1.0), QPointF(1.0, 1.0))
+
 _SPI_GETCLIENTAREAANIMATION = 0x1042
+_ANIM_CACHE_TTL_S = 2.0
+_anim_cached: tuple[float, bool] = (-1e9, True)
 
 
 def _ease_out_cubic(t: float) -> float:
@@ -49,17 +86,24 @@ def _ease_out_cubic(t: float) -> float:
 
 
 def animations_enabled() -> bool:
-    """False se o usuário desativou os efeitos de animação do Windows."""
+    """False se o usuário desativou os efeitos de animação do Windows (cache de 2 s: evita syscalls por quadro)."""
+    global _anim_cached
     if sys.platform != "win32":
         return True
+    now = time.perf_counter()
+    if now - _anim_cached[0] < _ANIM_CACHE_TTL_S:
+        return _anim_cached[1]
+    enabled = True
     try:
         flag = ctypes.c_int(1)
         ok = ctypes.windll.user32.SystemParametersInfoW(
             _SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(flag), 0
         )
-        return bool(flag.value) if ok else True
+        enabled = bool(flag.value) if ok else True
     except Exception:
-        return True
+        enabled = True
+    _anim_cached = (now, enabled)
+    return enabled
 
 
 class AnimatedSkinMixin:
@@ -102,8 +146,17 @@ class AnimatedVisibilityMixin:
             self.skin.animator.settle()
 
     def _animate_show(self):
-        if self.skin:
-            self.skin.animator.show(self.APPEAR_MS)
+        if not self.skin:
+            return
+        from app.core.startup_reveal import startup_reveal   # aqui: startup_reveal importa este módulo
+        reveal = startup_reveal()
+        if reveal.is_pending() and not self.skin.isVisible():
+            # Abrindo o app: aparece invisível do lado da barra e espera o app desenhar liso (ver startup_reveal.py)
+            from app.core.taskbar_edge import widget_side
+            if self.skin.animator.enter_held(*widget_side(self.skin)):
+                reveal.hold(self.skin.animator)
+            return
+        self.skin.animator.show(self.APPEAR_MS)
 
     def _animate_hide(self, soft: bool = False):
         if self.skin:
@@ -143,6 +196,13 @@ class SlideFadeAnimator(QObject):
     def is_sweeping(self) -> bool:
         return self._sweep is not None
 
+    def is_held(self) -> bool:
+        """Entrada da abertura do app esperando a vez (invisível, do lado da barra de tarefas)."""
+        return self._sweep is not None and self._sweep["held"]
+
+    def is_exiting(self) -> bool:
+        return self._sweep is not None and self._sweep["kind"] == "out"
+
     def is_hiding(self) -> bool:
         return self.is_animating() and self._target == 0.0
 
@@ -155,6 +215,8 @@ class SlideFadeAnimator(QObject):
     # --- API ---
 
     def show(self, duration_ms: int):
+        if self._sweep is not None and self._sweep["kind"] == "in":
+            return   # já está entrando (abertura do app ou troca de área): essa entrada manda, sem pular para o fim
         self._end_sweep()
         w = self._widget
         if not w.isVisible():
@@ -249,12 +311,79 @@ class SlideFadeAnimator(QObject):
         glide = getattr(w, "_position_glide", None)
         if glide is not None and glide.is_running():
             return   # deslizando para outro lugar: a posição de repouso ainda não é a final
+        self._start_sweep("in", 1 if direction > 0 else -1, 0, hold_ms=SWEEP_HOLD_MS)
+
+    def enter_held(self, vx: int, vy: int) -> bool:
+        """
+        Abertura do app: mostra a janela (oculta) invisível, SWEEP_PX para o lado da barra de tarefas (vx, vy), e a
+        deixa esperando `release_hold()`; daí entra como na troca de área. False = sem animações do Windows: a janela
+        já aparece no lugar, sem nada a esperar.
+        """
+        w = self._widget
+        if w.isVisible():
+            return False
+        if not animations_enabled():
+            self.show(0)
+            return False
+        self._delay_timer.stop()
+        self._anim.stop()
+        self._rest = w.pos()
+        self._t = self._target = 1.0
+        w.setWindowOpacity(0.0)
+        w.move(self._rest.x() + vx * SWEEP_PX, self._rest.y() + vy * SWEEP_PX)
+        w.show()
+        self._delay_ms = 0   # o showEvent de um membro de grupo pede um surgir adiado: aqui todos entram juntos
+        self._start_sweep("in", vx, vy, held=True)
+        return True
+
+    def release_hold(self):
+        """Solta a entrada que esperava (`enter_held`): começa agora, com a mola SLIDE e o fade."""
+        s = self._sweep
+        if s is None or not s["held"]:
+            return
+        if not animations_enabled():
+            self._end_sweep()
+            return
+        s["held"] = False
+        s["t0"] = s["last"] = time.perf_counter()
+        if not self._sweep_clock.isActive():
+            self._sweep_clock.start(refresh_interval_ms(self._widget))
+        self._step_sweep()
+
+    def exit_to(self, vx: int, vy: int):
+        """
+        Encerrar o app: a janela volta SWEEP_PX para o lado da barra de tarefas (curva da mola CLOSE em EXIT_MS) e se
+        apaga. Só visual: não esconde a janela nem mexe na ancoragem ou na configuração (o app sai logo depois). No
+        fim fica invisível na posição de repouso, para quem ler `pos()` na saída não gravar o desvio.
+        """
+        w = self._widget
+        if not w.isVisible() or not animations_enabled():
+            return
+        self._delay_timer.stop()
+        self._anim.stop()
+        glide = getattr(w, "_position_glide", None)
+        if glide is not None:
+            glide.stop(settle=True)
+        # No meio de outra animação (entrando, surgindo): sai do ponto e da opacidade em que está, sem salto
+        self._sweep = None
+        self._sweep_clock.stop()
+        if self._rest is None:
+            self._rest = w.pos()
+        offset = w.pos() - self._rest
+        from_px = max(0.0, min(float(SWEEP_PX), float(offset.x() * vx + offset.y() * vy)))
+        self._target = 0.0
+        self._start_sweep("out", vx, vy, from_px=from_px, from_opacity=float(w.windowOpacity()))
+
+    def _start_sweep(self, kind: str, vx: int, vy: int, hold_ms: float = 0.0, held: bool = False,
+                     from_px: float = 0.0, from_opacity: float = 1.0):
+        w = self._widget
         if self._rest is None:
             self._rest = w.pos()
         now = time.perf_counter()
-        self._sweep = {"dir": 1 if direction > 0 else -1, "t0": now, "last": now, "spring": None, "in_t0": 0.0}
+        self._sweep = {"kind": kind, "vx": vx, "vy": vy, "t0": now, "last": now, "hold_ms": hold_ms, "held": held,
+                       "spring": None, "in_t0": 0.0, "from_px": from_px, "from_opacity": from_opacity}
         w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        if not self._sweep_clock.isActive():
+        if not held and not self._sweep_clock.isActive():
             self._sweep_clock.start(refresh_interval_ms(w))
         self._step_sweep()
 
@@ -264,32 +393,58 @@ class SlideFadeAnimator(QObject):
         if s is None or self._rest is None or not w.isVisible():
             self._end_sweep()
             return
+        if s["kind"] == "out":
+            self._step_exit(s)
+            return
         now = time.perf_counter()
         elapsed_ms = (now - s["t0"]) * 1000.0
         dt = min(0.064, now - s["last"])
         s["last"] = now
-        if elapsed_ms < SWEEP_HOLD_MS:
-            # O Windows ainda está deslizando: invisível, já no ponto de partida da entrada
-            x = s["dir"] * SWEEP_PX
+        if s["held"] or elapsed_ms < s["hold_ms"]:
+            # Esperando (o Windows ainda desliza, ou o app ainda abre): invisível, já no ponto de partida da entrada
+            d = SWEEP_PX
             opacity = 0.0
+            if s["held"]:
+                self._sweep_clock.stop()   # parado até `release_hold`: nenhum quadro gasto à toa
         else:
             spring = s["spring"]
             if spring is None:
-                spring = s["spring"] = [s["dir"] * SWEEP_PX, 0.0]   # posição, velocidade (alvo 0)
+                spring = s["spring"] = [float(SWEEP_PX), 0.0]   # distância até o repouso, velocidade (alvo 0)
                 s["in_t0"] = elapsed_ms
             k, c = SWEEP_SPRING
             sub = dt / 4.0
             for _ in range(4):   # massa 1, Euler semi-implícito, 4 subpassos (como city_list.Spring)
                 spring[1] += (-k * spring[0] - c * spring[1]) * sub
                 spring[0] += spring[1] * sub
-            x = spring[0]
+            d = spring[0]
             fade = min(1.0, (elapsed_ms - s["in_t0"]) / SWEEP_FADE_IN_MS)
             opacity = _ease_out_cubic(fade)
             if fade >= 1.0 and abs(spring[0]) < SWEEP_SETTLE_PX and abs(spring[1]) < SWEEP_SETTLE_PX * 20:
                 self._end_sweep()
                 return
         w.setWindowOpacity(max(0.0, min(1.0, opacity)))
-        w.move(self._rest.x() + round(x), self._rest.y())
+        w.move(self._rest.x() + round(s["vx"] * d), self._rest.y() + round(s["vy"] * d))
+
+    def _step_exit(self, s: dict):
+        w = self._widget
+        elapsed_ms = (time.perf_counter() - s["t0"]) * 1000.0
+        if elapsed_ms >= EXIT_MS:
+            self._finish_exit()
+            return
+        start = s["from_px"]
+        d = start + (SWEEP_PX - start) * _sample(_EXIT_CURVE, elapsed_ms / EXIT_MS)
+        fade = _EXIT_FADE.valueForProgress(min(1.0, elapsed_ms / EXIT_FADE_MS))
+        w.setWindowOpacity(max(0.0, min(1.0, s["from_opacity"] * (1.0 - fade))))
+        w.move(self._rest.x() + round(s["vx"] * d), self._rest.y() + round(s["vy"] * d))
+
+    def _finish_exit(self):
+        """Saiu: invisível, de volta à posição de repouso (o app encerra em seguida)."""
+        self._sweep = None
+        self._sweep_clock.stop()
+        w = self._widget
+        w.setWindowOpacity(0.0)
+        if self._rest is not None:
+            w.move(self._rest)
 
     def _end_sweep(self):
         """Termina a troca no lugar de repouso, totalmente visível."""
@@ -303,13 +458,17 @@ class SlideFadeAnimator(QObject):
         w.setWindowOpacity(1.0)
         w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         self._rest = None
+        self._t = self._target = 1.0
 
     def settle(self):
         """Conclui a animação em curso no estado final, imediatamente."""
         if not self.is_animating():
             return
         if self._sweep is not None:
-            self._end_sweep()
+            if self._sweep["kind"] == "out":
+                self._finish_exit()   # o estado final da saída é invisível, não de volta na tela
+            else:
+                self._end_sweep()
             return
         self._delay_timer.stop()
         self._anim.stop()

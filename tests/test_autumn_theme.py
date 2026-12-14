@@ -127,7 +127,7 @@ class PaletteTests(unittest.TestCase):
         for theme in (THEME_LIGHT, THEME_DARK, THEME_TRUE_DARK, *AUTUMN_THEMES.values(),
                       *SAGE_THEMES.values(), *LAVENDER_THEMES.values()):
             with self.subTest(theme.mode):
-                # OLED: fundo preto total, mas o cartão dos widgets segue no obsidian (own_widget_bg)
+                # Temas do usuário podem pôr o fundo próprio (own_widget_bg); os embutidos seguem a regra
                 rule = theme.own_widget_bg or (theme.bg if theme.is_dark else theme.panel)
                 want = QColor(rule).name()
                 img = QPixmap(164, 164).toImage()

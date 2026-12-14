@@ -239,6 +239,7 @@ class FrameClock(QObject):
         frame_s = self._vblank_s if vblank else self._timer.interval() / 1000.0
         slack = frame_s * 0.5   # meia batida
         self._ticking = True
+        slow_fired = 0
         try:
             for sub in list(self._subs):
                 if not _is_valid(sub) or not sub._active:
@@ -251,6 +252,11 @@ class FrameClock(QObject):
                 sub._due += period
                 if sub._due < now - period:   # ficou muito para trás (laço travado): recomeça daqui, sem rajada
                     sub._due = now + period
+                if frame_s > 0.0 and round(period / frame_s) >= 2:
+                    if slow_fired > 0:
+                        # Dois assinantes lentos colidiram (ex.: após 1 quadro atrasado): reescalona o próximo slot
+                        self._stagger(sub)
+                    slow_fired += 1
                 sub.timeout.emit()
         finally:
             self._ticking = False
