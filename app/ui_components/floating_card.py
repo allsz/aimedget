@@ -667,6 +667,12 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
         self._occluded = occluded
         if occluded:
             self._clock.stop()
+            # A troca de camada pendente na onda não pode esperar o relógio (que acabou de parar): um widget fixado
+            # fica atrás das janelas abertas e nunca voltava para cima. Ninguém vê a onda agora; aplica já.
+            if self._wave_target is not None:
+                self._apply_desktop_mode(self._wave_target)
+            self._wave_t0 = None
+            self._wave_target = None
         elif self.isVisible():
             self.kick()
 
@@ -909,7 +915,8 @@ class FloatingCard(ResizeCursorMixin, AnimatedSkinMixin, QWidget):
         if enabled == target:
             return
         anchor_manager().member_layer_changed(self, enabled)   # num grupo ancorado, todos mudam de camada juntos
-        if self.isVisible() and animations_enabled():
+        # Coberto: o relógio está parado e a onda nunca chegaria ao ponto da troca (o widget ficava preso na camada)
+        if self.isVisible() and animations_enabled() and not self._occluded:
             if self._wave_t0 is None:
                 self._wave_t0 = self.now()
             self._wave_target = enabled

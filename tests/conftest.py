@@ -23,6 +23,18 @@ NATIVE = os.environ.get("AIMEDGET_NATIVE_TESTS") == "1"
 if not NATIVE:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# --- Pasta de dados da sessão, nunca a do usuário ---
+# Configurações, temas e caches vêm de %LOCALAPPDATA%/Aimedget (`app.core.paths`). Apontado para uma pasta vazia ANTES
+# de qualquer `import app`, nenhum teste lê nem grava o que o usuário escolheu no PC: com o tema do Timer, a skin ou
+# um tema do Music salvos ali, rótulos e miniaturas mudavam e a suíte passava num PC e falhava em outro. Os
+# substitutos mais abaixo (ancoragem, Novidades, mixer) continuam: eles isolam um teste do OUTRO dentro da sessão.
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+
+_REAL_LOCALAPPDATA = os.environ.get("LOCALAPPDATA")
+_SESSION_DATA_ROOT = tempfile.mkdtemp(prefix="aimedget-tests-")
+os.environ["LOCALAPPDATA"] = _SESSION_DATA_ROOT
+
 
 def _keep_precise_timers():
     """
@@ -54,6 +66,12 @@ if NATIVE and os.name == "nt":
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "native: precisa de janelas reais do Windows (roda com AIMEDGET_NATIVE_TESTS=1)")
+    # Configurações gravam na hora nos testes: a thread de disco do app (agrupa 120 ms) deixava um teste ler o
+    # arquivo antes da gravação, e gravações atrasadas caíam na pasta temporária do teste seguinte.
+    # importlib: `from app.core import config_manager` dá a instância global (o pacote a exporta com o nome do módulo)
+    import importlib
+
+    importlib.import_module("app.core.config_manager").SYNC_WRITES = True
 
 
 _exit_status = None
@@ -71,6 +89,7 @@ def pytest_unconfigure(config):
     centenas de QObjects na saída do interpretador derrubava o processo ("access violation", sem frame Python) com
     todos os testes passando, e o gancho pre-push via isso como falha. O resultado (e o resumo) já está impresso aqui.
     """
+    shutil.rmtree(_SESSION_DATA_ROOT, ignore_errors=True)
     if _exit_status is None:
         return
     import sys
@@ -118,6 +137,16 @@ if _weather_service is not None:
 
     _weather_service._http_get_json = _no_network
     _weather_service._metar_get_json = _no_network
+
+# A Capa Empilhada nunca busca o álbum e as capas extras na rede nos testes: cada troca para ela abria uma thread que
+# ficava presa no DNS e sobrevivia ao teste. Os testes da busca chamam `media_worker.fetch_stack_extras` direto.
+try:
+    from app.widgets.music.skins import capa_empilhada_skin as _stack_skin
+except ModuleNotFoundError:
+    _stack_skin = None
+
+if _stack_skin is not None:
+    _stack_skin.fetch_stack_extras = lambda title, artist: ("", [])
 
 # A ancoragem (grupos de widgets salvos) nunca lê nem grava a configuração do usuário nos testes: com grupos salvos
 # no PC, um cartão mostrado num teste qualquer seria puxado para a pilha dele e as posições conferidas mudariam.

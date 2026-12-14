@@ -259,8 +259,12 @@ class LeaveThenTests(_CardCase):
         quit_motion._pending = None
         self._side = mock.patch.object(quit_motion, "widget_side", return_value=(0, 1))
         self._side.start()
+        # Só o cartão do teste: na suíte inteira, janelas que outros testes deixaram na tela também "saíam"
+        self._tops = mock.patch.object(quit_motion.QApplication, "topLevelWidgets", return_value=[self.card])
+        self._tops.start()
 
     def tearDown(self):
+        self._tops.stop()
         self._side.stop()
         quit_motion._pending = None
         super().tearDown()

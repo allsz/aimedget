@@ -3,7 +3,11 @@ import os
 import random
 import threading
 import time
-from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, QTimer, Signal
+import weakref
+from typing import Optional
+
+import shiboken6
+from PySide6.QtCore import QObject, Qt, QPoint, QPointF, QRectF, QTimer, Signal
 from PySide6.QtGui import (
     QPainter,
     QPainterPath,
@@ -37,6 +41,33 @@ from app.core.widget_animator import animations_enabled
 # Canvas 2x Ultra-HD: 980 x 480
 CANVAS_W = 980
 CANVAS_H = 480
+
+
+class _ExtrasRelay(QObject):
+    """Leva o resultado da busca da pilha (thread solta) para a thread da interface, onde a skin é conferida."""
+
+    ready = Signal(object, str, str, list)
+
+    def __init__(self):
+        super().__init__()
+        self.ready.connect(self._deliver)
+
+    @staticmethod
+    def _deliver(skin_ref, track_key: str, album_name: str, extra_bytes_list: list):
+        skin = skin_ref()
+        if skin is not None and shiboken6.isValid(skin):
+            skin._on_extras_loaded(track_key, album_name, extra_bytes_list)
+
+
+_relay: Optional[_ExtrasRelay] = None
+
+
+def _extras_relay() -> _ExtrasRelay:
+    """Criado na thread da interface (na primeira busca, que parte de `on_media_updated`)."""
+    global _relay
+    if _relay is None:
+        _relay = _ExtrasRelay()
+    return _relay
 
 
 def _lerp_val(a: float, b: float, t: float) -> float:
@@ -175,7 +206,6 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
     - Animação 2: Arrastar (puxar) a capa para a esquerda aciona a transição e pula a música ("next");
       puxar a capa para a direita aciona a transição reversa e volta a música ("prev").
     """
-    _extras_ready = Signal(str, str, list)
 
     # Formato livre (free_layout.stacked_layout; mockups/stacked-cover-free-resize.html): a pilha de capas é um grupo
     # desenhado com a geometria abaixo e levado ao lugar e tamanho da faixa; texto e botões vão por faixa; as
@@ -253,7 +283,6 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
         self._cover_updated_for_current_track: bool = False
         self._stale_track_thumb_bytes: bytes = b""
 
-        self._extras_ready.connect(self._on_extras_loaded)
 
         # Estado da Animação da Pilha de Capas (Zoom + Fade Out da frente & avanço da capa de trás)
         self._anim_active: bool = False
@@ -789,12 +818,14 @@ class CapaEmpilhadaSkin(BaseMusicSkin):
             return
         self._last_track_key = track_key
 
+        # A thread de busca nunca toca a skin: ela pode ser trocada e apagada enquanto a busca roda, e emitir num
+        # sinal dela a partir de outra thread, com o objeto C++ já destruído, derrubava o processo (access violation,
+        # não um RuntimeError). O revezador vive na thread da interface e só entrega se a skin ainda existir.
+        relay, skin_ref = _extras_relay(), weakref.ref(self)
+
         def _worker():
             album_name, extra_bytes_list = fetch_stack_extras(title, artist)
-            try:
-                self._extras_ready.emit(track_key, album_name, extra_bytes_list)
-            except RuntimeError:
-                pass   # a skin foi trocada/fechada enquanto a busca rodava: não há mais para quem entregar
+            relay.ready.emit(skin_ref, track_key, album_name, extra_bytes_list)
 
         threading.Thread(target=_worker, daemon=True).start()
 

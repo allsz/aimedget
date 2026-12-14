@@ -17,10 +17,32 @@ logger = logging.getLogger(__name__)
 _SAVE_COALESCE_S = 0.12
 _PENDING_WRITERS: "dict[str, weakref.ReferenceType[ConfigManager]]" = {}
 _PENDING_LOCK = threading.Lock()
+# Testes ligam (tests/conftest.py): grava na hora, na thread que chamou. Com a thread de disco, um teste lia o arquivo
+# antes da gravação, ou ela caía depois que a pasta temporária já era de outro teste (estado vazando entre testes).
+SYNC_WRITES = False
 
 
 def _norm_path(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
+
+
+def _flush_pending_writer(path: str) -> None:
+    with _PENDING_LOCK:
+        ref = _PENDING_WRITERS.get(_norm_path(path))
+    owner = ref() if ref is not None else None
+    if owner is not None:
+        owner.flush_save()
+
+
+@atexit.register
+def flush_all_pending() -> None:
+    """Conclui toda gravação pendente (saída do app). Um só registro: atexit por instância prendia cada uma."""
+    with _PENDING_LOCK:
+        refs = list(_PENDING_WRITERS.values())
+    for ref in refs:
+        owner = ref()
+        if owner is not None:
+            owner.flush_save()
 
 
 class ConfigManager:
@@ -40,17 +62,14 @@ class ConfigManager:
         self._save_done.set()
         self._pending_payload: Optional[tuple[str, str, str]] = None
         self._writer_thread: Optional[threading.Thread] = None
-        atexit.register(self.flush_save)
+        # Outro gerenciador do mesmo arquivo com gravação pendente: conclui antes de ler (e de decidir se é nova)
+        _flush_pending_writer(self.config_path)
         # Sem configurações ao abrir = primeira instalação (as Novidades da versão não aparecem nela)
         self.fresh_install = not os.path.exists(self.config_path)
         self._data: dict[str, Any] = self._load()
 
     def _load(self) -> dict[str, Any]:
-        with _PENDING_LOCK:
-            ref = _PENDING_WRITERS.get(_norm_path(self.config_path))
-        owner = ref() if ref is not None else None
-        if owner is not None:
-            owner.flush_save()
+        _flush_pending_writer(self.config_path)
         if os.path.exists(self.config_path):
             try:
                 with open(self.config_path, "r", encoding="utf-8") as f:
@@ -105,21 +124,35 @@ class ConfigManager:
             }
         }
 
-    def _write_disk(self, config_dir: str, config_path: str, raw_json: str):
+    @staticmethod
+    def _write_disk(config_dir: str, config_path: str, raw_json: str):
+        """Grava no disco. Quem chama segura `_write_io_lock`."""
+        try:
+            os.makedirs(config_dir, exist_ok=True)
+            # Formata legível (indent=2) apenas fora da thread GUI
+            formatted = json.dumps(json.loads(raw_json), indent=2, ensure_ascii=False)
+            tmp_path = config_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(formatted)
+            if os.path.exists(config_path):
+                os.replace(tmp_path, config_path)
+            else:
+                os.rename(tmp_path, config_path)
+        except Exception as e:
+            logger.error("Erro ao salvar configurações em %s: %s", config_path, e)
+
+    def _drain(self):
+        """Grava o pendente, se houver. A trava de disco vem ANTES de pegar o pendente: assim, quem chama depois de
+        outra thread já ter pego o conteúdo espera a gravação dela terminar, em vez de voltar com o disco velho."""
         with self._write_io_lock:
-            try:
-                os.makedirs(config_dir, exist_ok=True)
-                # Formata legível (indent=2) apenas fora da thread GUI
-                formatted = json.dumps(json.loads(raw_json), indent=2, ensure_ascii=False)
-                tmp_path = config_path + ".tmp"
-                with open(tmp_path, "w", encoding="utf-8") as f:
-                    f.write(formatted)
-                if os.path.exists(config_path):
-                    os.replace(tmp_path, config_path)
-                else:
-                    os.rename(tmp_path, config_path)
-            except Exception as e:
-                logger.error("Erro ao salvar configurações em %s: %s", config_path, e)
+            with self._save_lock:
+                payload = self._pending_payload
+                self._pending_payload = None
+            if payload is not None:
+                self._write_disk(*payload)
+            with self._save_lock:
+                if self._pending_payload is None:
+                    self._save_done.set()
 
     def _writer_loop(self):
         while True:
@@ -127,38 +160,24 @@ class ConfigManager:
             # Agrupa múltiplas gravações seguidas (ex.: arrastar/redimensionar) sem travar a thread GUI
             self._save_event.clear()
             self._save_event.wait(timeout=_SAVE_COALESCE_S)
-            while True:
-                with self._save_lock:
-                    payload = self._pending_payload
-                    self._pending_payload = None
-                    self._save_event.clear()
-                if payload is None:
-                    self._save_done.set()
-                    break
-                self._write_disk(*payload)
-                with self._save_lock:
-                    if self._pending_payload is None:
-                        self._save_done.set()
-                        break
+            self._save_event.clear()
+            self._drain()
 
     def flush_save(self):
-        """Aguarda e conclui qualquer gravação pendente no disco imediatamente."""
-        with self._save_lock:
-            payload = self._pending_payload
-            self._pending_payload = None
-        if payload is not None:
-            self._write_disk(*payload)
-        else:
-            # Aguarda qualquer escrita já em curso na thread de disco
-            with self._write_io_lock:
-                pass
-        self._save_done.set()
+        """Conclui no disco, agora, qualquer gravação pendente ou em curso."""
+        self._drain()
 
     def _save(self):
         # json.dumps sem indent usa a extensão C (_json) do Python: ~0,3 ms na thread GUI (vs ~43 ms de deepcopy!)
         raw_json = json.dumps(self._data, ensure_ascii=False)
         cfg_dir = os.path.dirname(self.config_path) or self.config_dir
         cfg_path = self.config_path
+        if SYNC_WRITES:
+            with self._write_io_lock:
+                with self._save_lock:
+                    self._pending_payload = None
+                self._write_disk(cfg_dir, cfg_path, raw_json)
+            return
         with _PENDING_LOCK:
             _PENDING_WRITERS[_norm_path(cfg_path)] = weakref.ref(self)
         with self._save_lock:
