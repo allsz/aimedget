@@ -4,7 +4,7 @@ exibir ao iniciar, abrir agora) e atalho de teclado.
 """
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout
 
 from app.core.config_manager import config_manager
 from app.core.i18n import t
@@ -36,6 +36,8 @@ class PerformancePage(BaseHubPage):
         self.bridge = get_service_bridge()
         self.controller = self.bridge.performance_controller
         self._fps_perm_requested = False
+        self._bento_cells: list[QFrame] = []
+        self._bento_titles: list[tuple[QLabel, str]] = []
         self._build_ui()
         self.bridge.performance_skin_changed.connect(self._sync_skin_selection)
 
@@ -205,40 +207,73 @@ class PerformancePage(BaseHubPage):
 
         self.content_layout.addStretch()
 
+    def _bento_cell(self, title_key: str, help_key: str = "") -> tuple[QFrame, QVBoxLayout]:
+        cell = QFrame()
+        cell.setObjectName("BentoCell")
+        col = QVBoxLayout(cell)
+        col.setContentsMargins(14, 12, 14, 12)
+        col.setSpacing(10)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(6)
+        lbl = QLabel(t(title_key))
+        head.addWidget(lbl)
+        if help_key:
+            badge = HelpBadge(t(help_key), self._theme, cell, key=help_key)
+            self._help_badges.append((badge, help_key))
+            head.addWidget(badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch()
+        col.addLayout(head)
+        self._bento_cells.append(cell)
+        self._bento_titles.append((lbl, title_key))
+        return cell, col
+
+    def _style_bento(self, theme: HubTheme):
+        cell_css = (
+            f"QFrame#BentoCell {{ background-color: {theme.panel2}; "
+            f"border: 1px solid {theme.line}; border-radius: 12px; }}"
+        )
+        for c in self._bento_cells:
+            c.setStyleSheet(cell_css)
+        for lbl, _k in self._bento_titles:
+            lbl.setStyleSheet(f"font-size: 12.5px; font-weight: 600; color: {theme.body}; background: transparent;")
+
     def _build_minimal_card(self):
-        card, col = self._card(vertical=True)
-        col.setSpacing(ROWS_GAP)
+        card, outer = self._card(vertical=True)
+        outer.setSpacing(ROWS_GAP)
         header = QLabel(t("perf_min_title"))
         header.setStyleSheet("font-size: 14px; font-weight: 600;")
         self._texts.append((header, "perf_min_title"))
-        col.addWidget(header)
+        outer.addWidget(header)
 
-        row = QHBoxLayout()
-        row.setSpacing(INLINE_GAP)
-        info = self._info("perf_min_color_title", "")
-        row.addLayout(info, stretch=1)
-        row.setAlignment(info, Qt.AlignmentFlag.AlignVCenter)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(10)
+        grid.setColumnStretch(0, 10)
+        grid.setColumnStretch(1, 11)
+
+        c_color, l_color = self._bento_cell("perf_min_color_title")
         self._min_color = ChipGroup(
             [(k, t(f"perf_min_color_{k}")) for k in ("blue", "metric", "accent")],
-            self._on_minimal_color, self._theme, selected=self.controller.minimal_color(), parent=card,
+            self._on_minimal_color, self._theme, selected=self.controller.minimal_color(), parent=c_color,
             segmented=True,
         )
-        row.addWidget(self._min_color, alignment=Qt.AlignmentFlag.AlignVCenter)
-        col.addLayout(row)
-        col.addWidget(self._divider())
+        l_color.addStretch()
+        l_color.addWidget(self._min_color)
+        grid.addWidget(c_color, 0, 0)
 
-        row = QHBoxLayout()
-        row.setSpacing(INLINE_GAP)
-        info = self._info("perf_min_layout_title", "", help_key="perf_min_layout_help")
-        row.addLayout(info, stretch=1)
-        row.setAlignment(info, Qt.AlignmentFlag.AlignVCenter)
+        c_layout, l_layout = self._bento_cell("perf_min_layout_title", help_key="perf_min_layout_help")
         self._min_layout = ChipGroup(
             [(k, t(f"perf_min_layout_{k}")) for k in ("auto", "grid", "row", "col")],
-            self._on_minimal_layout, self._theme, selected=self.controller.minimal_layout(), parent=card,
+            self._on_minimal_layout, self._theme, selected=self.controller.minimal_layout(), parent=c_layout,
             segmented=True,
         )
-        row.addWidget(self._min_layout, alignment=Qt.AlignmentFlag.AlignVCenter)
-        col.addLayout(row)
+        l_layout.addStretch()
+        l_layout.addWidget(self._min_layout)
+        grid.addWidget(c_layout, 0, 1)
+
+        outer.addLayout(grid)
+        self._style_bento(self._theme)
         return card
 
     def _on_minimal_color(self, mode: str):
@@ -339,6 +374,10 @@ class PerformancePage(BaseHubPage):
                 card._spec.title = t(key)
                 card._invalidate_cache()
                 card.update()
+        for lbl, key in self._bento_titles:
+            lbl.setText(t(key))
+        for badge, key in self._help_badges:
+            badge.set_text(t(key))
         for group, prefix, keys in ((self._min_color, "perf_min_color_", ("blue", "metric", "accent")),
                                     (self._min_layout, "perf_min_layout_", ("auto", "grid", "row", "col"))):
             for k in keys:
@@ -353,6 +392,7 @@ class PerformancePage(BaseHubPage):
 
     def set_theme(self, theme: HubTheme):
         super().set_theme(theme)
+        self._style_bento(theme)
         for sub in self._subs:
             px = "12px" if sub is self.lbl_fps_status else "12.5px"
             sub.setStyleSheet(f"color: {theme.mute}; font-size: {px};")

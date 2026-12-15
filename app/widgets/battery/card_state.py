@@ -156,6 +156,7 @@ class Options:
     show: str = SHOW_ALL
     odd: str = lay.ODD_CENTER
     count: bool = True          # "X dispositivos" ao lado do título (some junto com o título)
+    percent_sign: bool = True   # símbolo "%" ao lado do número dentro do anel (hover, número, ícone + número)
     expand: str = lay.DEFAULT_EXPAND
     overflow: bool = False      # permite crescer para outro monitor conectado (nunca para o vazio)
 
@@ -176,6 +177,7 @@ class Options:
         o.show = show if show in SHOWS else SHOW_ALL
         o.odd = odd if odd in ODDS else lay.ODD_CENTER
         o.count = bool(get("count", True))
+        o.percent_sign = bool(get("percent_sign", True))
         o.expand = lay.normalize_expand(get("expand", lay.DEFAULT_EXPAND))
         o.overflow = bool(get("overflow", False))
         return o
@@ -224,6 +226,7 @@ class BatteryState:
         self.head = Tween(1.0 if self.options.header else 0.0)          # título + contagem
         self.names_t = Tween(1.0 if self.options.names else 0.0)       # nomes, letra a letra
         self.label_t = Tween(1.0, ease=morph_ease)                      # troca Dispositivo <-> Tipo (0 = antigo)
+        self.pct_sign_t = Tween(1.0 if self.options.percent_sign else 0.0)  # símbolo "%" (mesmo Tween do título)
         self.label_from = self.options.label
         self.layout_header = self.options.header    # o título que o layout considera (espera HEAD_LEAD_S ao sair)
         self._head_relayout_in = 0.0
@@ -294,6 +297,8 @@ class BatteryState:
             self._retarget_header(options.header)
         if options.names != old.names:
             self.names_t.go(1.0 if options.names else 0.0)
+        if options.percent_sign != old.percent_sign:
+            self.pct_sign_t.go(1.0 if options.percent_sign else 0.0)
         if options.label != old.label:
             if not self.label_t.settled() and options.label == self.label_from:
                 # Volta no meio da troca: parte do ponto equivalente, sem pular para o começo
@@ -306,7 +311,7 @@ class BatteryState:
                 self.label_t.go(1.0)
         if not self.animated:
             self.count_alpha.snap()
-            for tw in (self.head, self.names_t, self.label_t):
+            for tw in (self.head, self.names_t, self.label_t, self.pct_sign_t):
                 tw.snap()
             self.layout_header = options.header
             self._head_relayout_in = 0.0
@@ -418,7 +423,7 @@ class BatteryState:
                 self.layout_header = self.options.header
                 self.relayout()
             busy = True
-        for tw in (self.head, self.names_t, self.label_t):
+        for tw in (self.head, self.names_t, self.label_t, self.pct_sign_t):
             tw.step(dt)
             busy = busy or not tw.settled()
         for s in (self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha):
@@ -453,7 +458,7 @@ class BatteryState:
     def busy(self) -> bool:
         if self.accent_t < 1.0 or any(c.leaving for c in self.cells.values()) or self._head_relayout_in > 0.0:
             return True
-        if not all(tw.settled() for tw in (self.head, self.names_t, self.label_t)):
+        if not all(tw.settled() for tw in (self.head, self.names_t, self.label_t, self.pct_sign_t)):
             return True
         springs = [self.W, self.H, self.D, self.face_pct, self.face_both, self.count_alpha]
         for c in self.cells.values():
@@ -463,7 +468,7 @@ class BatteryState:
     def _settle_all(self):
         self.accent_t = 1.0
         self.accent_from = None
-        for tw in (self.head, self.names_t, self.label_t):
+        for tw in (self.head, self.names_t, self.label_t, self.pct_sign_t):
             tw.snap()
         if self._head_relayout_in > 0.0 or self.layout_header != self.options.header:
             self._head_relayout_in = 0.0

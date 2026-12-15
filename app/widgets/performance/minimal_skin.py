@@ -893,7 +893,7 @@ def paint_minimal(p: QPainter, rect: QRectF, state, now: float, theme, shape: tu
     p.setClipping(False)
     if bg.lightnessF() < 0.06:   # fundo preto (OLED): o anel separa o cartão da tela
         ring = QColor(ink)
-        ring.setAlphaF(0.10)
+        ring.setAlphaF(0.20)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(ring, 1.0 / s))
         inset = 0.5 / s

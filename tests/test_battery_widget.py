@@ -898,6 +898,60 @@ class CardTests(unittest.TestCase):
         paint_battery_card(p, QRectF(0, 0, 300, 262), empty)
         p.end()
 
+    def test_percent_sign_option_applies_to_hover_percent_and_both(self):
+        """Desligar `percent_sign` remove o '%' no hover, em 'só número' e em 'ícone + número', e respeita config."""
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+
+        from app.widgets.battery.card_painter import paint_battery_card
+        from app.widgets.battery.card_state import FACE_BOTH, FACE_HOVER, FACE_PERCENT
+
+        self.assertTrue(Options.from_config(lambda _k, d=None: d).percent_sign)
+        self.assertFalse(Options.from_config(lambda k, d=None: False if k == "percent_sign" else d).percent_sign)
+
+        for face in (FACE_HOVER, FACE_PERCENT, FACE_BOTH):
+            for show_sign, expected in ((True, "85%"), (False, "85")):
+                st = BatteryState(animated=False)
+                st.set_devices([BatteryDevice("d1", "Mouse", KIND_MOUSE, 85.0)])
+                st.set_options(Options(face=face, percent_sign=show_sign))
+                if face == FACE_HOVER:
+                    st.set_hovered(True)
+                st.step(0.0)
+                drawn: list[str] = []
+                img = QImage(300, 262, QImage.Format.Format_ARGB32_Premultiplied)
+                p = QPainter(img)
+                orig = p.drawText
+
+                def _spy(*args, _orig=orig):
+                    if args and isinstance(args[-1], str):
+                        drawn.append(args[-1])
+                    return _orig(*args)
+
+                p.drawText = _spy
+                paint_battery_card(p, QRectF(0, 0, st.W.x, st.H.x), st)
+                p.end()
+                self.assertIn(expected, drawn, (face, show_sign, drawn))
+                if not show_sign:
+                    self.assertNotIn("85%", drawn, (face, drawn))
+
+        # Animação (mesmo Tween de 320 ms do título "Baterias"): passa por valores intermediários e assenta
+        anim = BatteryState(animated=True)
+        anim.set_devices([BatteryDevice("d1", "Mouse", KIND_MOUSE, 85.0)])
+        run(anim)
+        anim.set_options(Options(face=FACE_PERCENT, percent_sign=False))
+        self.assertTrue(anim.busy())
+        anim.step(0.10)
+        self.assertGreater(anim.pct_sign_t.x, 0.0)
+        self.assertLess(anim.pct_sign_t.x, 1.0)
+        # Pinta no meio da transição (número + '%' separados com subida + fade) sem erro
+        img = QImage(300, 262, QImage.Format.Format_ARGB32_Premultiplied)
+        p = QPainter(img)
+        paint_battery_card(p, QRectF(0, 0, anim.W.x, anim.H.x), anim)
+        p.end()
+        run(anim)
+        self.assertAlmostEqual(anim.pct_sign_t.x, 0.0)
+        self.assertFalse(anim.busy())
+
 
 if __name__ == "__main__":
     unittest.main()

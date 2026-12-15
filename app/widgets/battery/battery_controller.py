@@ -134,6 +134,16 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
         self.skin.set_options(self.options)
         self.options_changed.emit(self.options)
 
+    def set_percent_sign(self, enabled: bool):
+        """Liga/desliga o símbolo '%' ao lado do número dentro do anel."""
+        enabled = bool(enabled)
+        if self.options.percent_sign == enabled:
+            return
+        self.options = replace(self.options, percent_sign=enabled)
+        config_manager.set_battery("percent_sign", enabled)
+        self.skin.set_options(self.options)
+        self.options_changed.emit(self.options)
+
     def set_expand(self, value: str):
         """Define as direções ativas do D-pad ('l','r','u','d') para expansão automática."""
         norm = lay.normalize_expand(value)
@@ -159,6 +169,8 @@ class BatteryWidgetController(AnimatedVisibilityMixin, QObject):
             self.set_follow_accent(value == "on")
         elif key == "count":
             self.set_show_count(value == "on")
+        elif key == "percent_sign":
+            self.set_percent_sign(value == "on")
         elif key == "size" and value == "reset":
             self.reset_size()
         else:

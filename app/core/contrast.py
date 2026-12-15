@@ -40,6 +40,24 @@ def contrast_ratio(a, b) -> float:
     return contrast_between(luminance_of(a), luminance_of(b))
 
 
+_LSTAR_EPS = 216.0 / 24389.0   # (6/29)^3 — limiar linear da escala CIE L*
+_LSTAR_K = 24389.0 / 27.0      # (29/3)^3
+
+
+def lightness_lstar(color) -> float:
+    """Luminosidade perceptual CIE L* (0 = preto, 100 = branco).
+
+    A razão WCAG `(L1 + 0,05) / (L2 + 0,05)` fica quase cega perto do preto por causa do `+0,05`, onde superfícies
+    escuras colapsam em monitores sem calibração. `L*` mantém a escala perceptual uniforme do preto ao branco."""
+    y = luminance_of(color)
+    return 116.0 * (y ** (1.0 / 3.0)) - 16.0 if y > _LSTAR_EPS else _LSTAR_K * y
+
+
+def lightness_diff(a, b) -> float:
+    """Distância perceptual em CIE L* entre duas cores (0..100)."""
+    return abs(lightness_lstar(a) - lightness_lstar(b))
+
+
 def pick_ink(background: float, light: float, dark: float, current: str | None = None,
              hysteresis: float = 1.0, tie: float | None = None) -> str:
     """'light' ou 'dark': a tinta (pelas luminâncias) com mais contraste sobre o fundo `background`.

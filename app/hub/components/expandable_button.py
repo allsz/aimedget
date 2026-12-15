@@ -381,7 +381,10 @@ class ExpandableIconButton(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        self._paint_body(p)
+        p.end()
 
+    def _paint_body(self, p: QPainter):
         rect = self.visible_pill_rect()
         if self._pressed and animations_enabled():
             cx, cy = rect.center().x(), rect.center().y()
@@ -460,5 +463,3 @@ class ExpandableIconButton(QAbstractButton):
             baseline_y = rect.center().y() + fm.capHeight() / 2.0
             p.drawText(QPointF(icon_x + icon_s + gap, baseline_y), self._label)
             p.restore()
-
-        p.end()

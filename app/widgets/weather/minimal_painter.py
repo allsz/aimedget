@@ -30,7 +30,7 @@ TEMP_LIFT = 3.0              # o bloco do número fica 3 px acima do centro (mar
 UNIT_PX = 24.0
 UNIT_GAP = 2.0
 UNIT_FROM_X = -6.0
-UNIT_ALPHA = 0.62
+UNIT_ALPHA = 0.72
 UNIT_BOTTOM_EM = 0.17        # a letra fica .17em acima do pé do número
 CITY_X, CITY_TOP, CITY_PX, CITY_LINE = 22.0, 23.0, 12.5, 17.5
 CITY_FROM_Y = -4.0
@@ -52,7 +52,7 @@ def hover_values(state: CardState, now: float) -> tuple[float, float]:
 
 def _muted(theme_text: QColor, dark: bool) -> QColor:
     c = QColor(theme_text)
-    c.setAlphaF(0.5 if dark else 0.52)
+    c.setAlphaF(0.68 if dark else 0.56)
     return c
 
 
@@ -82,7 +82,7 @@ def paint_minimal_card(p: QPainter, rect: QRectF, shape: tuple[float, float], st
     p.setClipping(False)
     if bg.lightnessF() < 0.06:   # fundo preto (OLED): o anel separa o cartão da tela
         ring = QColor(ink)
-        ring.setAlphaF(0.10)
+        ring.setAlphaF(0.20)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(ring, 1.0 / s))
         inset = 0.5 / s

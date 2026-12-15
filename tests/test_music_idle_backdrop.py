@@ -48,9 +48,9 @@ def test_only_three_skins_opt_in_to_app_idle_backdrop():
 @pytest.mark.parametrize(
     "hub_theme,expected_base_hex",
     [
-        (THEME_LIGHT, "#ffffff"),
-        (THEME_DARK, "#191919"),
-        (THEME_TRUE_DARK, "#000000"),
+        (THEME_LIGHT, THEME_LIGHT.widget_bg.lower()),
+        (THEME_DARK, THEME_DARK.widget_bg.lower()),
+        (THEME_TRUE_DARK, THEME_TRUE_DARK.widget_bg.lower()),
     ],
 )
 def test_idle_backdrop_reacts_to_light_dark_and_oled(hub_theme, expected_base_hex):

@@ -48,7 +48,7 @@ from app.hub.components.expandable_button import (
 )
 from app.hub.components.fold import Fold
 from app.hub.components.help_badge import HelpBadge
-from app.hub.components.phone_row_fx import PhoneRowFxOverlay, ease_out_back, lerp
+from app.hub.components.phone_row_fx import PhoneRowFxOverlay, grab_transparent, ease_out_back, lerp
 from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.qr_poster_overlay import ANDROID_STORE_URL, IOS_STORE_URL, QrPosterOverlay
 from app.hub.components.tab_pill import Blend
@@ -528,38 +528,21 @@ class _BinExpandableButton(ExpandableIconButton):
         self.update()
 
     def paintEvent(self, event):
-        if self._pop_progress >= 0.999 and abs(self._chomp_sx - 1.0) < 0.001 and abs(self._chomp_sy - 1.0) < 0.001:
-            super().paintEvent(event)
-            return
-        # Renderiza em pixmap temporário para aplicar escala/opacidade limpa (pop ou chomp) sem artefatos
-        pix = QPixmap(self.size() * self.devicePixelRatioF())
-        pix.setDevicePixelRatio(self.devicePixelRatioF())
-        pix.fill(Qt.GlobalColor.transparent)
-        old_pop = self._pop_progress
-        old_sx, old_sy = self._chomp_sx, self._chomp_sy
-        self._pop_progress = 1.0
-        self._chomp_sx = 1.0
-        self._chomp_sy = 1.0
-        try:
-            self.render(pix)
-        finally:
-            self._pop_progress = old_pop
-            self._chomp_sx = old_sx
-            self._chomp_sy = old_sy
-
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        cx, cy = self.width() / 2.0, self.height() / 2.0
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         sx, sy = self._chomp_sx, self._chomp_sy
         if self._pop_progress < 0.999:
             p.setOpacity(min(1.0, self._pop_progress * 1.6))
             pop_sc = lerp(0.72, 1.0, ease_out_back(self._pop_progress))
             sx *= pop_sc
             sy *= pop_sc
-        p.translate(cx, cy)
-        p.scale(sx, sy)
-        p.drawPixmap(QPointF(-cx, -cy), pix)
+        if abs(sx - 1.0) >= 0.001 or abs(sy - 1.0) >= 0.001:
+            cx, cy = self.width() / 2.0, self.height() / 2.0
+            p.translate(cx, cy)
+            p.scale(sx, sy)
+            p.translate(-cx, -cy)
+        self._paint_body(p)
         p.end()
 
 
@@ -584,7 +567,8 @@ class _DeviceRow(QFrame):
         self._pop_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._pop_timer.timeout.connect(self._tick_pop)
 
-        self.setStyleSheet("background: transparent; border: none;")
+        self.setObjectName("PhonePeerRow")
+        self.setStyleSheet("QWidget#PhonePeerRow { background: transparent; border: none; }")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(2, 4, 2, 2)
         lay.setSpacing(12)
@@ -593,7 +577,8 @@ class _DeviceRow(QFrame):
         lay.addWidget(self.badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self._text_wrap = QWidget(self)
-        self._text_wrap.setStyleSheet("background: transparent;")
+        self._text_wrap.setObjectName("PhoneTextWrap")
+        self._text_wrap.setStyleSheet("QWidget#PhoneTextWrap { background: transparent; }")
         col = QVBoxLayout(self._text_wrap)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(INFO_GAP)
@@ -658,7 +643,7 @@ class _DeviceRow(QFrame):
 
         self._unpairing = True
         pill_rect = self.btn_unpair.visible_pill_rect().toAlignedRect()
-        pix = self.btn_unpair.grab(pill_rect)
+        pix = grab_transparent(self.btn_unpair, pill_rect)
         origin_pt = self.btn_unpair.mapTo(self._fx_overlay.parentWidget(), pill_rect.topLeft())
         self.btn_unpair.setVisible(False)
         # Dispara unpair imediato para o badge iniciar o morph de volta em sincronia com o trapdoor
@@ -719,8 +704,8 @@ class _DeviceRow(QFrame):
         self.btn_remove.set_expanded(False)
 
         host = self._fx_overlay.parentWidget()
-        badge_pix = self.badge.grab()
-        text_pix = self._text_wrap.grab()
+        badge_pix = grab_transparent(self.badge)
+        text_pix = grab_transparent(self._text_wrap)
 
         b_pos = self.badge.mapTo(host, QPointF(0.0, 0.0).toPoint())
         t_pos = self._text_wrap.mapTo(host, QPointF(0.0, 0.0).toPoint())
@@ -913,7 +898,8 @@ class PhoneBatteryCard(QFrame):
 
         # Corpo abaixo do cabeçalho (SÓ abre quando há busca pós-modal OU celular detectado/pareado!)
         self._body = QWidget(self)
-        self._body.setStyleSheet("background: transparent; border: none;")
+        self._body.setObjectName("PhoneBody")
+        self._body.setStyleSheet("QWidget#PhoneBody { background: transparent; border: none; }")
         body_lay = QVBoxLayout(self._body)
         body_lay.setContentsMargins(0, 0, 0, 0)
         body_lay.setSpacing(ROWS_GAP)
@@ -925,7 +911,8 @@ class PhoneBatteryCard(QFrame):
 
         # Linha de busca / timeout (mesma linha: "Procurando…" / "Não encontrei!" à esquerda + anel/refresh à direita!)
         self._search_row = QWidget(self._body)
-        self._search_row.setStyleSheet("background: transparent; border: none;")
+        self._search_row.setObjectName("PhoneSearchRow")
+        self._search_row.setStyleSheet("QWidget#PhoneSearchRow { background: transparent; border: none; }")
         sr_lay = QHBoxLayout(self._search_row)
         sr_lay.setContentsMargins(2, 0, 6, 0)
         sr_lay.setSpacing(INLINE_GAP)
@@ -939,14 +926,16 @@ class PhoneBatteryCard(QFrame):
 
         # Lista persistente de celulares
         self._peers_box = QWidget(self._body)
-        self._peers_box.setStyleSheet("background: transparent; border: none;")
+        self._peers_box.setObjectName("PhonePeersBox")
+        self._peers_box.setStyleSheet("QWidget#PhonePeersBox { background: transparent; border: none; }")
         self._peers_lay = QVBoxLayout(self._peers_box)
         self._peers_lay.setContentsMargins(0, 0, 0, 0)
         self._peers_lay.setSpacing(STACK_GAP)
         body_lay.addWidget(self._peers_box)
 
         self.body_fold = Fold(self._body, gap=ROWS_GAP, parent=self)
-        self.body_fold.setStyleSheet("background: transparent; border: none;")
+        self.body_fold.setObjectName("PhoneBodyFold")
+        self.body_fold.setStyleSheet("QWidget#PhoneBodyFold { background: transparent; border: none; }")
         self.body_fold.set_open(False)
         root.addWidget(self.body_fold)
         self._style_search_label()

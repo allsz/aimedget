@@ -13,13 +13,28 @@ import math
 import time
 from typing import Callable, Optional
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
 from app.core.frame_clock import FrameTimer
 from app.core.refresh_rate import FRAME_MS, refresh_interval_ms
 from app.hub.theme import HubTheme
+
+
+def grab_transparent(widget: QWidget, rect: Optional[QRect] = None) -> QPixmap:
+    """Captura `widget` (ou `rect` dentro dele) em um QPixmap com fundo realmente transparente.
+
+    `QWidget.grab()` passa `DrawWindowBackground`, que em temas com cartão transparente (como o Outono, cujo
+    fundo é pintado pelo `DotField`) cai no `QPalette.Window` padrão do Windows (cinza escuro `#1E1E1E`) e gera
+    um quadrado preto atrás de badges arredondados e pílulas. Sem `DrawWindowBackground`, o fundo fica limpo."""
+    src = widget.rect() if rect is None else rect
+    dpr = float(widget.devicePixelRatioF() or 1.0)
+    pm = QPixmap(max(1, round(src.width() * dpr)), max(1, round(src.height() * dpr)))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    widget.render(pm, QPoint(0, 0), QRegion(src), QWidget.RenderFlag.DrawChildren)
+    return pm
 
 
 def ease_out_cubic(t: float) -> float:

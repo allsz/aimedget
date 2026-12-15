@@ -410,16 +410,33 @@ def _paint_cell(p: QPainter, pal: Palette, state: BatteryState, cell, d: float, 
         px = d * (0.24 * (1.0 - both) + 0.20 * both)
         f = _font(px, QFont.Weight.Medium, tabular=True)
         fm = QFontMetricsF(f)
-        text = f"{int(round(dev.percent))}%" if known else "–"    # sem "~": não cabe no anel
+        sv = max(0.0, min(1.0, state.pct_sign_t.x))
         k = 0.9 + 0.1 * pct_a
+        base_y = (fm.ascent() - fm.descent()) / 2.0
         p.save()
         p.setOpacity(alpha * pct_a)
         p.translate(0.0, 0.15 * d * both)
         p.scale(k, k)
         p.setFont(f)
         p.setPen(pal.text)
-        tw = fm.horizontalAdvance(text)
-        p.drawText(QPointF(-tw / 2.0, (fm.ascent() - fm.descent()) / 2.0), text)
+        if not known:
+            tw = fm.horizontalAdvance("–")
+            p.drawText(QPointF(-tw / 2.0, base_y), "–")          # sem "~": não cabe no anel
+        elif sv >= 0.997:
+            text = f"{int(round(dev.percent))}%"
+            p.drawText(QPointF(-fm.horizontalAdvance(text) / 2.0, base_y), text)
+        elif sv <= 0.003:
+            text = str(int(round(dev.percent)))
+            p.drawText(QPointF(-fm.horizontalAdvance(text) / 2.0, base_y), text)
+        else:
+            # Mesma entrada/saída do título "Baterias": sobe HEAD_RISE px + fade; o número desliza p/ manter o centro
+            num = str(int(round(dev.percent)))
+            nw = fm.horizontalAdvance(num)
+            pw = fm.horizontalAdvance("%")
+            x0 = -(nw + pw * sv) / 2.0
+            p.drawText(QPointF(x0, base_y), num)
+            p.setOpacity(alpha * pct_a * sv)
+            p.drawText(QPointF(x0 + nw, base_y + HEAD_RISE * (1.0 - sv)), "%")
         p.restore()
     p.restore()
 

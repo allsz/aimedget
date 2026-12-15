@@ -26,6 +26,7 @@ from typing import List, Optional
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 
+from app.core.contrast import contrast_ratio, lightness_diff, lightness_lstar
 from app.core.i18n import t
 from app.core.minimal_motion import SLIDE_CURVE
 from app.hub.components.help_popover import CARD_W as BALLOON_W, NUB_H, NUB_X, HelpCard, _blur_pixmap, _font
@@ -44,12 +45,33 @@ LIGHT_STAGE_MIN_VS_CARD = 1.55
 LIGHT_STAGE_MIN_VS_INNER = 1.30
 LIGHT_STAGE_TEXT_SHARE = (0.12, 0.30)   # parte do texto na mistura: de 12% até no máximo 30%
 
+# Palco escuro: no escuro não existe "mais escuro que #000000" (OLED), e descer abaixo do `bg` colapsa widgets em
+# monitores de baixo contraste. Por isso o palco escuro SOBE em luminância perceptual (CIE L*) a partir do cartão,
+# o mínimo para recortar tanto os widgets (`widget_bg`) quanto os balões/cartão do modal (`menu_bg`).
+DARK_STAGE_MIN_VS_WIDGET = 12.0         # ΔL* mínimo contra `widget_bg` (com folga contra black crush)
+DARK_STAGE_MIN_VS_CARD = 7.0            # ΔL* mínimo contra `menu_bg` (separa o palco do modal e dos balões)
+DARK_STAGE_TEXT_SHARE = (0.06, 0.30)    # parte do texto na mistura: preserva o matiz do tema
+
 
 def stage_color(theme) -> QColor:
-    """O fundo dos palcos: rebaixado em relação ao cartão do modal e ao fundo dos widgets (e ao palco dos balões)."""
+    """O fundo dos palcos: separado perceptualmente do cartão do modal, dos widgets e dos balões."""
     if theme.is_dark:
-        return QColor(mix(theme.bg, "#000000", 0.72))
+        return QColor(_dark_stage(theme.panel, theme.menu_bg, theme.widget_bg, theme.text))
     return QColor(_light_stage(theme.stage_bg, theme.text, theme.menu_bg))
+
+
+@lru_cache(maxsize=16)
+def _dark_stage(panel: str, menu_bg: str, widget_bg: str, text: str) -> str:
+    """Um degrau acima do cartão do modal, no mesmo matiz do tema, para widgets escuros/OLED e balões se destacarem."""
+    base = panel if lightness_lstar(panel) >= lightness_lstar(menu_bg) else menu_bg
+    lo, hi = DARK_STAGE_TEXT_SHARE
+    share = lo
+    while True:
+        c = mix(base, text, 1.0 - share)
+        if (lightness_diff(c, widget_bg) >= DARK_STAGE_MIN_VS_WIDGET
+                and lightness_diff(c, menu_bg) >= DARK_STAGE_MIN_VS_CARD) or share >= hi:
+            return c
+        share = min(hi, round(share + 0.01, 2))
 
 
 @lru_cache(maxsize=16)
@@ -60,20 +82,10 @@ def _light_stage(stage_bg: str, text: str, card: str) -> str:
     share = lo
     while True:
         c = mix(stage_bg, text, 1.0 - share)
-        if (_contrast(c, card) >= LIGHT_STAGE_MIN_VS_CARD and _contrast(c, stage_bg) >= LIGHT_STAGE_MIN_VS_INNER)                 or share >= hi:
+        if (contrast_ratio(c, card) >= LIGHT_STAGE_MIN_VS_CARD
+                and contrast_ratio(c, stage_bg) >= LIGHT_STAGE_MIN_VS_INNER) or share >= hi:
             return c
-        share = min(hi, share + 0.01)
-
-
-def _luminance(hex_color: str) -> float:
-    c = QColor(hex_color)
-    ch = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in (c.redF(), c.greenF(), c.blueF())]
-    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
-
-
-def _contrast(a: str, b: str) -> float:
-    la, lb = sorted((_luminance(a), _luminance(b)), reverse=True)
-    return (la + 0.05) / (lb + 0.05)
+        share = min(hi, round(share + 0.01, 2))
 
 
 class Stage:

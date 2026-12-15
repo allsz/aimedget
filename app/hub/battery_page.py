@@ -3,14 +3,15 @@ Página do Battery Widget no Hub: posição, aparência (bento 2×2: centro do a
 tamanho, comportamento (lembrar posição, fixar no desktop, exibir ao iniciar, abrir agora), atalho e dispositivos.
 """
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
 )
 
@@ -25,7 +26,7 @@ from app.hub.components.pill_switch import PillSwitch
 from app.hub.components.position_picker import PositionPicker
 from app.hub.components.scale_card import ScaleCard
 from app.hub.components.shortcut_picker import ShortcutPicker
-from app.hub.components.tab_pill import Blend, ChipGroup
+from app.hub.components.tab_pill import Blend, ChipGroup, _mix
 from app.hub.components.theme_import_dialog import warning_color
 from app.hub.pages import BaseHubPage
 from app.hub.service_bridge import get_service_bridge
@@ -72,6 +73,79 @@ def _flags_to_show(show_title: bool, show_names: bool) -> str:
     return SHOW_NONE
 
 
+class _DashedTogglePill(QPushButton):
+    """Botão-pílula de alternância (Opção 07): sólido preenchido no ON, contorno tracejado transparente no OFF."""
+
+    def __init__(self, label: str, checked: bool, theme: HubTheme, parent=None):
+        super().__init__(label, parent)
+        self._theme = theme
+        self._hovered = False
+        self.setCheckable(True)
+        self.setChecked(bool(checked))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(56, 36)
+        self.setStyleSheet("QPushButton { background: transparent; border: 0; }")
+        self._blend = Blend(1.0 if checked else 0.0, self.update, self)
+        self.toggled.connect(lambda on: self._blend.set(1.0 if on else 0.0, animated=self.isVisible()))
+
+    def set_checked(self, checked: bool, animated: bool = True):
+        checked = bool(checked)
+        if self.isChecked() != checked:
+            self.blockSignals(True)
+            self.setChecked(checked)
+            self.blockSignals(False)
+        self._blend.set(1.0 if checked else 0.0, animated=animated and self.isVisible())
+
+    def set_theme(self, theme: HubTheme):
+        self._theme = theme
+        self.update()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        u = max(0.0, min(1.0, self._blend.value))
+        r = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # OFF: contorno tracejado (slot vazio/oculto); desvanece conforme o preenchimento sólido entra
+        if u < 0.99:
+            dash_col = QColor(self._theme.mute if self._hovered else self._theme.line)
+            dash_col.setAlphaF(dash_col.alphaF() * (1.0 - u))
+            pen = QPen(dash_col, 1.25, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.RoundCap)
+            pen.setDashPattern([4.0, 3.0])
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r, 10.0, 10.0)
+
+        # ON: pílula sólida com a mesma cor do chip selecionado no ChipGroup ao lado
+        if u > 0.01:
+            fill = QColor(self._theme.chip_on)
+            fill.setAlphaF(u)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(fill)
+            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 10.0, 10.0)
+
+        # Texto "%" centralizado, migrando de `mute` (ou `text` no hover) para `chip_ink`
+        off_ink = QColor(self._theme.text if self._hovered else self._theme.mute)
+        on_ink = QColor(self._theme.chip_ink)
+        f = QFont(self.font())
+        f.setPixelSize(13)
+        f.setWeight(QFont.Weight.DemiBold)
+        p.setFont(f)
+        p.setPen(_mix(off_ink, on_ink, u))
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
+        p.end()
+
+
 class BatteryPage(BaseHubPage):
     def __init__(self, theme: HubTheme = THEME_LIGHT, parent=None):
         super().__init__(title=t("battery_title"), subtitle=t("battery_subtitle"), theme=theme, parent=parent)
@@ -107,8 +181,11 @@ class BatteryPage(BaseHubPage):
         grid.setColumnStretch(0, 11)
         grid.setColumnStretch(1, 10)
 
-        # Linha 0 (largura total): Centro do anel
+        # Linha 0 (largura total): Centro do anel + botão-pílula "%" tracejado/sólido ao lado do segmentado
         c_face, l_face = self._bento_cell("battery_opt_face_title")
+        face_row = QHBoxLayout()
+        face_row.setContentsMargins(0, 0, 0, 0)
+        face_row.setSpacing(8)
         g_face = ChipGroup(
             [(v, t(k)) for v, k in SEGMENTED_CHOICES[0][2]],
             lambda v: self.controller.set_option("face", v),
@@ -116,8 +193,18 @@ class BatteryPage(BaseHubPage):
             selected=self.controller.options.face,
             segmented=True,
         )
+        self.btn_pct_sign = _DashedTogglePill("%", self.controller.options.percent_sign, self._theme, c_face)
+        self.btn_pct_sign.setToolTip(t("battery_show_pct_sign_lbl"))
+        self.btn_pct_sign.toggled.connect(self.controller.set_percent_sign)
+        self._pct_sign_fx = QGraphicsOpacityEffect(self.btn_pct_sign)
+        self.btn_pct_sign.setGraphicsEffect(self._pct_sign_fx)
+        self._pct_sign_dim = Blend(1.0 if self.controller.options.face != FACE_ICON else 0.42,
+                                   self._apply_pct_sign_dim, self)
+        self._apply_pct_sign_dim()
+        face_row.addWidget(g_face, stretch=1)
+        face_row.addWidget(self.btn_pct_sign)
         l_face.addStretch()
-        l_face.addWidget(g_face)
+        l_face.addLayout(face_row)
         self._groups["face"] = g_face
         grid.addWidget(c_face, 0, 0, 1, 2)
 
@@ -235,6 +322,9 @@ class BatteryPage(BaseHubPage):
 
     def _apply_count_dim(self):
         self._count_fx.setOpacity(max(0.2, min(1.0, self._count_dim.value)))
+
+    def _apply_pct_sign_dim(self):
+        self._pct_sign_fx.setOpacity(max(0.2, min(1.0, self._pct_sign_dim.value)))
 
     def _on_show_toggle(self, _checked: bool):
         val = _flags_to_show(self.sw_show_title.isChecked(), self.sw_show_names.isChecked())
@@ -479,6 +569,8 @@ class BatteryPage(BaseHubPage):
         self._label_dim.set(1.0 if show_n else 0.42, animated=vis)
         self._sync_switch(self.sw_show_count, self.controller.options.count, animated=vis)
         self._count_dim.set(1.0 if show_t else 0.42, animated=vis)
+        self.btn_pct_sign.set_checked(self.controller.options.percent_sign, animated=vis)
+        self._pct_sign_dim.set(1.0 if self.controller.options.face != FACE_ICON else 0.42, animated=vis)
         self.direction_pad.set_directions(self.controller.options.expand, emit=False)
         self._lbl_expand_sub.setText(self._format_expand_sub(self.controller.options.expand))
         self._sync_switch(self.sw_overflow, self.controller.options.overflow and self._screen_count() > 1, animated=vis)
@@ -522,6 +614,7 @@ class BatteryPage(BaseHubPage):
             self.sw_show_title,
             self.sw_show_names,
             self.sw_show_count,
+            self.btn_pct_sign,
             self.sw_remember,
             self.sw_desktop,
             self.sw_startup,
@@ -548,6 +641,7 @@ class BatteryPage(BaseHubPage):
         self._lbl_show_title.setText(t("battery_show_title_lbl"))
         self._lbl_show_names.setText(t("battery_show_names_lbl"))
         self._lbl_show_count.setText(t("battery_show_count_lbl"))
+        self.btn_pct_sign.setToolTip(t("battery_show_pct_sign_lbl"))
         self._lbl_expand_sub.setText(self._format_expand_sub(self.controller.options.expand))
         self.overflow_help.set_text(t("battery_overflow_help"))
         self._lbl_overflow_warn.setText(t("battery_overflow_single_screen"))

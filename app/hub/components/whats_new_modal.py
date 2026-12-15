@@ -172,8 +172,7 @@ class FeatureBlock(Block):
     def layout(self, w: float, theme: HubTheme):
         self._title_doc = _doc(f'<span style="color:{theme.text}">{_esc(self.title)}</span>', FEAT_TITLE_PX, w,
                                QFont.Weight.DemiBold)
-        color = mix(theme.body, theme.menu_bg, 0.86)
-        self._body_doc = _doc(f'<p style="line-height:{BODY_LINE}px; margin:0; color:{color}">{_esc(self.body)}</p>',
+        self._body_doc = _doc(f'<p style="line-height:{BODY_LINE}px; margin:0; color:{theme.body}">{_esc(self.body)}</p>',
                               BODY_PX, w)
         self.height = (self.stage.height + FEAT_TITLE_GAP + self._title_doc.size().height() + FEAT_TEXT_GAP
                        + self._body_doc.size().height())
@@ -221,14 +220,13 @@ class ExtrasBlock(Block):
         self._head_font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 106)
         self._head_h = 16.0 + 10.0
         text_w = w - ICON_BOX - ROW_GAP_X
-        color = mix(theme.body, theme.menu_bg, 0.82)
         self._docs = []
         y = self._head_h
         self._row_y = []
         for _icon, title, body in self.rows:
             td = _doc(f'<span style="color:{theme.text}">{_esc(title)}</span>', ROW_TITLE_PX, text_w,
                       QFont.Weight.DemiBold)
-            bd = _doc(f'<span style="color:{color}">{_esc(body)}</span>', ROW_TEXT_PX, text_w)
+            bd = _doc(f'<span style="color:{theme.body}">{_esc(body)}</span>', ROW_TEXT_PX, text_w)
             self._docs.append((td, bd))
             self._row_y.append(y)
             h = max(ICON_BOX, td.size().height() + 1.0 + bd.size().height())
