@@ -338,6 +338,13 @@ class FlyoutTests(unittest.TestCase):
         self.assertEqual(master_kw["swap"], 1.0)                                 # nasceu mudo: já "Mutado"
         self.assertTrue(all("alt_label" not in kw for _, kw in calls[1:]))       # os apps guardam o nome
 
+    def test_paint_closes_its_painter_at_the_end_of_the_frame(self):
+        # Quem guarda o painter (aqui, o espião do _paint_line) não pode segurar um painter ativo: destruído pelo
+        # coletor depois da imagem do render(), ele abortava o processo testes depois.
+        calls = self._paint_lines()
+        self.assertTrue(calls)
+        self.assertFalse(calls[0][0][0].isActive())
+
     def test_the_muted_word_keeps_the_label_clickable(self):
         self.fly.on_master_volume_changed(50, True)
         card = self.fly._card_rect()

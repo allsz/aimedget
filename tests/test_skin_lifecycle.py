@@ -31,6 +31,8 @@ from app.widgets.timer import timer_controller as tc
 from app.widgets.timer.skins.base_skin import BaseTimerSkin
 from app.widgets.timer.timer_controller import TimerWidgetController
 
+SHINRA_ART = Path(__file__).resolve().parent.parent / "assets" / "skins" / "shinra" / "skin.json"
+
 
 @contextmanager
 def _animations(enabled: bool):
@@ -132,6 +134,10 @@ class SkinLifecycleTests(unittest.TestCase):
     # --- 2. Proteção de borda + pontas da arte (Shinra) ---
 
     def test_visual_overhang_includes_art_skin_tips(self):
+        if not SHINRA_ART.is_file():
+            # A arte da Shinra é licenciada e distribuída à parte (fora do repositório, ver .gitignore); sem ela o
+            # timer cai na skin padrão, que não tem pontas
+            self.skipTest("arte da skin Shinra não instalada")
         ctrl = self._make_timer("shinra")
         ov = am.visual_overhang(ctrl.skin)
         self.assertTrue(any(v > 4.0 for v in ov), f"Shinra deveria expor overhang das pontas, veio {ov}")

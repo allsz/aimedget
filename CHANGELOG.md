@@ -6,6 +6,58 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não lançado]
 
+## [1.4.0] - 2026-12-14
+
+### Adicionado
+- Clima e Desempenho: skin **Mínima**. No Clima, só a temperatura grande; ao passar o mouse aparecem o ícone da
+  condição (com uma pequena animação), a unidade e a cidade. No Desempenho, nome, valor e uma linha fina, com páginas
+  que rolam e uma página **Todos** (grade, linha ou coluna). O gráfico tem três cores: Azul, Por métrica ou Destaque.
+- Clima e Desempenho Mínima em **formato livre**: largura e altura independentes, "Igualar tamanho" na ancoragem e
+  cada skin lembra o seu tamanho.
+- Mixer de volume: visual **Mínima**, só texto. Arraste o número para os lados e clique no nome para silenciar; no
+  volume principal, "Volume" vira "Mutado". As linhas sobem uma a uma ao abrir.
+- Hub: os **"?"** viraram balões ilustrados, com uma pequena animação que mostra como a opção funciona.
+- Hub: janela de **Novidades** depois de cada atualização (também pelo botão Novidades em Geral > Atualizações).
+- **Abertura e saída animadas**: ao abrir, os widgets entram juntos do lado da barra de tarefas; ao encerrar, saem
+  para ela.
+- Hub: as **miniaturas das skins** acompanham o tema escolhido ao vivo.
+- Timer: **Alarme** armado mostra o horário no lugar do nome; ao armar, o horário voa dos números grandes até lá
+  (Padrão, Nothing Dot e pacotes de arte).
+- Baterias: título, nomes e rótulos **animam** ao ligar e desligar, e o símbolo **%** dentro do anel pode ser
+  desligado.
+- Widgets: cursor de redimensionar novo, igual em todos.
+
+### Alterado
+- OLED: fundo do app e barra lateral em **preto puro**.
+- Temas escuros: textos secundários e bordas com mais contraste, legíveis também em monitores de baixo contraste. No
+  Outono OLED os cartões se destacam do fundo.
+- Clima e Desempenho Mínima: unidade, cidade e anéis mais visíveis.
+- Hub: as opções do Desempenho Mínima ficam lado a lado, em blocos, como no Baterias.
+- Clima e Desempenho trocam de skin antes de redimensionar, levando a pilha ancorada junto.
+
+### Desempenho
+- As animações batem logo depois de cada atualização do monitor, sem os tropeços de ~30 Hz em telas de 60 Hz.
+- Widgets parados ou cobertos por janelas deixam de desenhar. Music pausado: o Vinil vai de até 4,3% para 0,8% de um
+  núcleo; tocando, de 29–36% para 21–27%. Clima (Vidro) com céu calmo: de ~11,7% para 5–7%.
+- Clima, Baterias e Desempenho não redesenham mais todos no mesmo quadro.
+- O Hub monta as páginas só quando você abre, roda em processo separado e libera memória ao ser fechado.
+- Troca de tema do Hub mais rápida (cada página recebe o tema por vez) e rolagem mais leve no tema Outono.
+
+### Corrigido
+- Celular: não pede mais um segundo pareamento quando o celular reconecta no meio do pedido.
+- Mixer: o número do volume fica centralizado entre o fim da barra e a seta.
+- Baterias: a lixeira fica à direita enquanto um celular é removido.
+- Ancoragem: um deslize que às vezes não parava (com as animações do Windows desligadas no meio dele).
+- Hub: os cartões de tema trocam sem cortes entre skins com temas.
+- Clima: a miniatura da Meia-noite acompanha o tema escolhido (Clássico ou Cores do Céu).
+- Music (Capa Empilhada): um fechamento inesperado durante a busca de capas.
+- Mudanças feitas logo antes de fechar o app não se perdem mais.
+- Fixar ou soltar do desktop um widget coberto por janelas agora vale na hora.
+- Celular: os botões Aceitar e Cancelar do pareamento aparecem com o visual certo (antes herdavam o fundo
+  transparente do cartão).
+- Outono: sem quadrado escuro atrás do selo e da pílula na lista de celulares durante as animações.
+- Celular: a animação da lixeira ficou limpa, sem falhas no desenho.
+
 ## [1.3.0] - 2026-12-03
 
 ### Adicionado
