@@ -1025,6 +1025,15 @@ class VolumeMixerFlyout(QWidget):
             return
 
         p = QPainter(self)
+        try:
+            self._paint_frame(p)
+        finally:
+            # Fechado aqui, e não pelo coletor: quem guardar o painter depois do quadro (um mock, um callback)
+            # segura um painter já encerrado. Destruir um painter ATIVO depois que o dispositivo dele (a imagem do
+            # render()) já morreu aborta o processo ou corrompe a memória (test_mixer_minimal travava assim).
+            p.end()
+
+    def _paint_frame(self, p: QPainter):
         p.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.TextAntialiasing

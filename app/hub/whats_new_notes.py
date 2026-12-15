@@ -66,11 +66,13 @@ RELEASES: Tuple[Release, ...] = (
         changelog=(
             ("wn_group_new", ("wn_1_4_cl_new_1", "wn_1_4_cl_new_2", "wn_1_4_cl_new_3", "wn_1_4_cl_new_4",
                               "wn_1_4_cl_new_5", "wn_1_4_cl_new_6", "wn_1_4_cl_new_7", "wn_1_4_cl_new_8",
-                              "wn_1_4_cl_new_9")),
+                              "wn_1_4_cl_new_9", "wn_1_4_cl_new_10", "wn_1_4_cl_new_11", "wn_1_4_cl_new_12")),
             ("wn_group_perf", ("wn_1_4_cl_perf_1", "wn_1_4_cl_perf_2", "wn_1_4_cl_perf_3", "wn_1_4_cl_perf_4",
-                               "wn_1_4_cl_perf_5", "wn_1_4_cl_perf_6", "wn_1_4_cl_perf_7")),
+                               "wn_1_4_cl_perf_5", "wn_1_4_cl_perf_6", "wn_1_4_cl_perf_7", "wn_1_4_cl_perf_8")),
             ("wn_group_fixes", ("wn_1_4_cl_fix_1", "wn_1_4_cl_fix_2", "wn_1_4_cl_fix_3", "wn_1_4_cl_fix_4",
-                                "wn_1_4_cl_fix_5", "wn_1_4_cl_fix_6", "wn_1_4_cl_fix_7")),
+                                "wn_1_4_cl_fix_5", "wn_1_4_cl_fix_6", "wn_1_4_cl_fix_7", "wn_1_4_cl_fix_8",
+                                "wn_1_4_cl_fix_9", "wn_1_4_cl_fix_10", "wn_1_4_cl_fix_11", "wn_1_4_cl_fix_12",
+                                "wn_1_4_cl_fix_13", "wn_1_4_cl_fix_14")),
         ),
     ),
 )
