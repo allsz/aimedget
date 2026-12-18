@@ -4,9 +4,10 @@ import os
 import tempfile
 import unittest
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QImage, QPainter, QWheelEvent
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QPainter, QWheelEvent
 from PySide6.QtWidgets import QApplication
+import pytest
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -258,6 +259,56 @@ class TestFileTrayCardWidget(unittest.TestCase):
         self.assertTrue(any("Selecionar tudo" in l or "Select all" in l for l in labels))
         self.assertTrue(any("Configurar" in l or "Configure" in l for l in labels))
         self.assertTrue(any("Fechar" in l or "Close" in l for l in labels))
+
+    def test_drop_in_accepts_pdf_with_copy_action(self):
+        card = FileTrayCard(scale=1.0, desktop_mode=False, view_mode=VIEW_FAN)
+        self.addCleanup(card.deleteLater)
+        self.assertTrue(card.acceptDrops())
+        self.assertEqual(card.windowType(), Qt.WindowType.Tool)
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+            tf.write(b"%PDF-1.4")
+            path = tf.name
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path)])
+        enter_ev = QDragEnterEvent(
+            QPoint(100, 100),
+            Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        card.dragEnterEvent(enter_ev)
+        self.assertTrue(enter_ev.isAccepted())
+        self.assertEqual(enter_ev.dropAction(), Qt.DropAction.CopyAction)
+
+        drop_ev = QDropEvent(
+            QPointF(100, 100),
+            Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        card.dropEvent(drop_ev)
+        self.assertTrue(drop_ev.isAccepted())
+        self.assertEqual(len(card.state.items), 1)
+        self.assertEqual(card.state.items[0].ext, "PDF")
+
+    @pytest.mark.native
+    def test_windows_registers_ole_drop_target(self):
+        import ctypes
+        import sys
+
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        card = FileTrayCard(scale=1.0, desktop_mode=False, view_mode=VIEW_FAN)
+        self.addCleanup(card.close)
+        card.show()
+        _APP.processEvents()
+        prop = ctypes.windll.user32.GetPropW(int(card.winId()), "OleDropTargetInterface")
+        self.assertNotEqual(prop, 0)
 
 
 if __name__ == "__main__":

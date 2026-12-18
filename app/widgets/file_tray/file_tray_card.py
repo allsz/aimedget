@@ -21,6 +21,7 @@ from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QDrag, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
+from app.core import desktop_layer
 from app.core.anchor_manager import anchor_bar_items
 from app.core.config_manager import config_manager
 from app.core.i18n import t
@@ -95,6 +96,15 @@ class FileTrayCard(FloatingCard):
         app = QApplication.instance()
         if app is not None and hasattr(app, "styleHints") and hasattr(app.styleHints(), "colorSchemeChanged"):
             app.styleHints().colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+
+    def _window_flags(self):
+        # Qt.WindowType.SubWindow faz o QPA do Windows pular RegisterDragDrop (OleDropTargetInterface = 0),
+        # exibindo cursor de proibido ao arrastar do Explorer. `Tool` mantém fora da barra de tarefas/Alt+Tab
+        # e registra o OleDropTarget normalmente em ambos os modos (sempre no topo e fixado no desktop).
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+        if not desktop_layer.IS_WINDOWS and not self._desktop_mode:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        return flags
 
     def _on_system_color_scheme_changed(self, *_args):
         invalidate_card_theme()
@@ -220,7 +230,8 @@ class FileTrayCard(FloatingCard):
             event.ignore()
             return
         if self._extract_local_paths(event.mimeData()):
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
             self.state.animated = animations_enabled()
             self.state.set_drop_active(True)
             self._kick_state()
@@ -232,7 +243,8 @@ class FileTrayCard(FloatingCard):
             event.ignore()
             return
         if self._extract_local_paths(event.mimeData()):
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
         else:
             event.ignore()
 
@@ -250,7 +262,8 @@ class FileTrayCard(FloatingCard):
         paths = self._extract_local_paths(event.mimeData())
         if paths:
             self.add_paths(paths, animate=True)
-            event.acceptProposedAction()
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
         else:
             event.ignore()
         self._kick_state()
