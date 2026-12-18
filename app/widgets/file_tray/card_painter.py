@@ -175,7 +175,7 @@ class RowSlot:
 class TrayLayout:
     band: str
     header_rect: QRectF
-    mode_chip_rect: QRectF
+    mode_dot_rects: tuple[QRectF, QRectF]
     clear_btn_rect: QRectF
     batch_btn_rect: QRectF
     drag_tray_rect: QRectF
@@ -209,6 +209,7 @@ def paint_doc_card(
     angle_deg: float = 0.0,
     selected: bool = False,
     hovered: bool = False,
+    hover_progress: float = 0.0,
     opacity: float = 1.0,
     show_lines: bool = True,
     show_size: bool = True,
@@ -221,6 +222,7 @@ def paint_doc_card(
     if opacity <= 0.01:
         return
 
+    h_prog = max(0.0, min(1.0, 1.0 if (hovered and hover_progress <= 0.0) else float(hover_progress)))
     scale_k = max(0.55, min(1.35, min(w / 58.0, h / 76.0)))
     radius = min(13.0 * scale_k, w * 0.24)
 
@@ -232,14 +234,22 @@ def paint_doc_card(
 
     rect = QRectF(-w * 0.5, -h * 0.5, w, h)
 
-    # Sombra suave
+    # Sombra suave (aprofunda levemente no foco)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(pal.shadow)
-    p.drawRoundedRect(rect.translated(0.0, 3.5 * scale_k), radius, radius)
+    p.drawRoundedRect(rect.translated(0.0, (3.5 + 2.2 * h_prog) * scale_k), radius, radius)
 
-    # Corpo do mini-card
-    border_col = pal.accent if selected else (pal.mute if hovered else pal.card_border)
-    pen_w = 1.5 if selected else 1.0
+    # Corpo do mini-card: no foco, interpola suavemente para borda branca nítida (OLED/Escuro) ou carvão (Claro)
+    focus_border = QColor(255, 255, 255, 225) if pal.is_dark else QColor(31, 30, 29, 175)
+    if selected:
+        border_col = pal.accent
+        pen_w = 1.5
+    elif h_prog > 0.005:
+        border_col = _lerp_color(pal.card_border, focus_border, h_prog)
+        pen_w = 1.0 + 0.5 * h_prog
+    else:
+        border_col = pal.card_border
+        pen_w = 1.0
     p.setBrush(pal.card_surface)
     p.setPen(QPen(border_col, pen_w))
     p.drawRoundedRect(rect, radius, radius)
@@ -324,28 +334,39 @@ def paint_doc_card(
     p.restore()
 
 
-def compute_layout(w: float, h: float, state: FileTrayState) -> TrayLayout:
+def _mode_dot_rects(w: float, h: float, edge_side: str) -> tuple[QRectF, QRectF]:
+    """Duas bolinhas verticais encostadas na lateral mais próxima da borda da tela (0=Leque, 1=Híbrido)."""
+    cx = 8.5 if edge_side == "left" else (w - 8.5)
+    cy = h * 0.5
+    hit_w, hit_h = 16.0, 14.0
+    top_r = QRectF(cx - hit_w * 0.5, cy - 13.5, hit_w, hit_h)
+    bot_r = QRectF(cx - hit_w * 0.5, cy - 0.5, hit_w, hit_h)
+    return top_r, bot_r
+
+
+def compute_layout(w: float, h: float, state: FileTrayState, items_override=None) -> TrayLayout:
     """Calcula a geometria unificada para pintura e hit-testing em qualquer formato livre (w x h)."""
+    items = state.items if items_override is None else items_override
     band = layout_band(w, h)
     pad = 12.0 if band != "horizontal" else 10.0
+    dot_rects = _mode_dot_rects(w, h, state.edge_side)
+    left_pad = pad + (6.0 if state.edge_side == "left" else 0.0)
+    right_pad = pad + (6.0 if state.edge_side == "right" else 0.0)
 
     # --- Barra horizontal ---
     if band == "horizontal":
-        thin = h <= 78.0
         clear_s = min(28.0, h - 20.0)
-        clear_rect = QRectF(w - pad - clear_s, (h - clear_s) * 0.5, clear_s, clear_s)
+        clear_rect = QRectF(w - right_pad - clear_s, (h - clear_s) * 0.5, clear_s, clear_s)
         batch_w = max(56.0, min(86.0, w * 0.19))
         batch_h = min(34.0, h - 18.0)
         batch_rect = QRectF(clear_rect.left() - 6.0 - batch_w, (h - batch_h) * 0.5, batch_w, batch_h)
-        mode_w = 54.0
-        mode_rect = QRectF(pad + 10.0, 6.0, mode_w, 16.0) if not thin else QRectF()
-        header_rect = QRectF(0.0, 0.0, pad + 14.0, h)   # borda esquerda move o widget na barra horizontal
+        header_rect = QRectF(0.0, 0.0, left_pad + 14.0, h)   # borda esquerda move o widget na barra horizontal
 
-        content_left = pad + 14.0
+        content_left = left_pad + 14.0
         content_right = batch_rect.left() - 10.0
         avail_w = max(40.0, content_right - content_left)
 
-        groups = group_items(state.items, max_cards=4)
+        groups = group_items(items, max_cards=4)
         fan_cards: list[CardSlot] = []
         if groups:
             card_h = min(74.0, max(44.0, h - 18.0))
@@ -363,14 +384,14 @@ def compute_layout(w: float, h: float, state: FileTrayState) -> TrayLayout:
         # No modo híbrido horizontal: bandeja à esquerda + lista em linha/chips à direita
         tray_w = min(136.0, max(92.0, avail_w * 0.36))
         tray_rect = QRectF(content_left, 8.0, tray_w, h - 16.0)
-        tray_cards = _compute_peeking_tray_cards(tray_rect, state, right_text_w=0.0)
+        tray_cards = _compute_peeking_tray_cards(tray_rect, state, right_text_w=0.0, items_override=items_override)
         list_vp = QRectF(tray_rect.right() + 8.0, 8.0, max(20.0, content_right - tray_rect.right() - 8.0), h - 16.0)
-        rows, max_sc = _compute_list_rows(list_vp, state)
+        rows, max_sc = _compute_list_rows(list_vp, state, items_override=items_override)
 
         return TrayLayout(
             band=band,
             header_rect=header_rect,
-            mode_chip_rect=mode_rect,
+            mode_dot_rects=dot_rects,
             clear_btn_rect=clear_rect,
             batch_btn_rect=batch_rect,
             drag_tray_rect=tray_rect,
@@ -385,34 +406,32 @@ def compute_layout(w: float, h: float, state: FileTrayState) -> TrayLayout:
     header_h = 30.0
     header_rect = QRectF(0.0, 0.0, w, header_h)
 
-    clear_w = 48.0 if w >= 195.0 else 24.0
+    clear_w = 50.0 if w >= 185.0 else 24.0
     clear_h = 20.0
     clear_rect = QRectF(w - pad - clear_w, 8.0, clear_w, clear_h)
 
-    mode_w = 54.0 if w >= 210.0 else 0.0
-    mode_rect = QRectF(clear_rect.left() - 6.0 - mode_w, 8.0, mode_w, clear_h) if mode_w > 0 else QRectF()
-
     # Rodapé do modo Leque Vivo
     footer_h = 34.0
-    batch_rect = QRectF(pad, h - pad - footer_h, w - 2.0 * pad, footer_h)
+    batch_rect = QRectF(left_pad, h - pad - footer_h, w - left_pad - right_pad, footer_h)
 
     # Cards do Leque Vivo
-    groups = group_items(state.items, max_cards=4)
+    groups = group_items(items, max_cards=4)
     fan_cards = []
     if groups:
         fan_top = header_h + 6.0
         fan_bot = batch_rect.top() - 8.0
         fan_h = max(60.0, fan_bot - fan_top)
-        fan_w = max(80.0, w - 2.0 * pad)
+        fan_w = max(80.0, w - left_pad - right_pad)
+        fan_cx = left_pad + fan_w * 0.5
 
         if band == "vertical":
-            card_w = min(110.0, fan_w - 12.0)
+            card_w = min(110.0, fan_w - 10.0)
             card_h = min(72.0, max(52.0, (fan_h - 10.0) / max(1, len(groups)) - 6.0))
             step_y = card_h + 7.0
             total_h = card_h + (len(groups) - 1) * step_y
             start_y = fan_top + max(card_h * 0.5 + 4.0, (fan_h - total_h) * 0.5 + card_h * 0.5)
             for i, grp in enumerate(groups):
-                cx = w * 0.5
+                cx = fan_cx
                 cy = start_y + i * step_y
                 fan_cards.append(CardSlot(i, grp, cx, cy, card_w, card_h, 0.0, QRectF(cx - card_w * 0.5, cy - card_h * 0.5, card_w, card_h)))
         else:
@@ -422,33 +441,32 @@ def compute_layout(w: float, h: float, state: FileTrayState) -> TrayLayout:
             card_w = card_h / DOC_ASPECT
             spread = 1.0 + 0.14 * state.hover_spread.x
             n = len(groups)
-            max_span = max(20.0, fan_w - card_w - 16.0)
+            max_span = max(20.0, fan_w - card_w - 14.0)
             step_x = min(card_w * 0.72 * spread, max_span / max(1, n - 1)) if n > 1 else 0.0
             mid = (n - 1) * 0.5
             base_cy = fan_top + fan_h * 0.52
             for i, grp in enumerate(groups):
                 off = i - mid
-                cx = w * 0.5 + off * step_x
+                cx = fan_cx + off * step_x
                 cy = base_cy + abs(off) * (5.5 + 1.5 * state.hover_spread.x)
                 ang = off * (6.6 + 2.2 * state.hover_spread.x)
-                # Hit rect evita roubar cliques da parte coberta pelo card seguinte
                 hit_r = QRectF(cx - card_w * 0.5, cy - card_h * 0.5, card_w, card_h)
                 fan_cards.append(CardSlot(i, grp, cx, cy, card_w, card_h, ang, hit_r))
 
     # --- Híbrido: bandeja superior (cards pela metade na proporção real) + lista rolável abaixo ---
     tray_h = max(62.0, min(78.0, h * 0.30))
-    tray_rect = QRectF(pad, header_h + 2.0, w - 2.0 * pad, tray_h)
-    right_info_w = 82.0 if w >= 235.0 else 0.0
-    tray_cards = _compute_peeking_tray_cards(tray_rect, state, right_text_w=right_info_w)
+    tray_rect = QRectF(left_pad, header_h + 2.0, w - left_pad - right_pad, tray_h)
+    right_info_w = 80.0 if tray_rect.width() >= 215.0 else 0.0
+    tray_cards = _compute_peeking_tray_cards(tray_rect, state, right_text_w=right_info_w, items_override=items_override)
 
     list_top = tray_rect.bottom() + 8.0
-    list_vp = QRectF(pad, list_top, w - 2.0 * pad, max(32.0, h - pad - list_top))
-    rows, max_sc = _compute_list_rows(list_vp, state)
+    list_vp = QRectF(left_pad, list_top, w - left_pad - right_pad, max(32.0, h - pad - list_top))
+    rows, max_sc = _compute_list_rows(list_vp, state, items_override=items_override)
 
     return TrayLayout(
         band=band,
         header_rect=header_rect,
-        mode_chip_rect=mode_rect,
+        mode_dot_rects=dot_rects,
         clear_btn_rect=clear_rect,
         batch_btn_rect=batch_rect,
         drag_tray_rect=tray_rect,
@@ -460,14 +478,19 @@ def compute_layout(w: float, h: float, state: FileTrayState) -> TrayLayout:
     )
 
 
-def _compute_peeking_tray_cards(tray_rect: QRectF, state: FileTrayState, right_text_w: float) -> list[CardSlot]:
+def _compute_peeking_tray_cards(
+    tray_rect: QRectF,
+    state: FileTrayState,
+    right_text_w: float,
+    items_override=None,
+) -> list[CardSlot]:
     """
     Posiciona os mini-cards na bandeja superior do Híbrido:
     - Mantém a proporção EXATA dos cards em órbita (`58:76`).
     - Ficam "pela metade" saindo da borda inferior da bandeja para ficarem grandes e legíveis,
       com folga esquerda/direita garantindo que nenhum card seja cortado nas laterais!
     """
-    drag_items = state.active_drag_items()
+    drag_items = state.active_drag_items() if items_override is None else list(items_override)
     groups = group_items(drag_items, max_cards=4)
     if not groups:
         return []
@@ -475,11 +498,9 @@ def _compute_peeking_tray_cards(tray_rect: QRectF, state: FileTrayState, right_t
     left_pad = 14.0
     right_pad = 10.0 + right_text_w
     avail_w = max(56.0, tray_rect.width() - left_pad - right_pad)
-    # Card grande na proporção exata da órbita, mostrando ~68% superior dentro da bandeja
     card_w = min(56.0, max(44.0, tray_rect.height() * 0.74))
     card_h = card_w * DOC_ASPECT
     n = len(groups)
-    # Passo horizontal sempre cabe em avail_w com sobra para o badge do canto superior esquerdo!
     ideal_step = card_w * 0.72
     if n > 1:
         max_step = max(20.0, (avail_w - card_w - 4.0) / (n - 1))
@@ -489,8 +510,6 @@ def _compute_peeking_tray_cards(tray_rect: QRectF, state: FileTrayState, right_t
 
     cluster_w = card_w + (n - 1) * step_x
     start_cx = tray_rect.left() + left_pad + max(0.0, (avail_w - cluster_w) * 0.5) + card_w * 0.5
-    # Topo do card fica a ~14 px do topo da bandeja (folga para o badge circular top-left),
-    # então a base (~32%) mergulha limpa sob a borda inferior da bandeja!
     top_y = tray_rect.top() + 13.0
     mid = (n - 1) * 0.5
 
@@ -505,8 +524,9 @@ def _compute_peeking_tray_cards(tray_rect: QRectF, state: FileTrayState, right_t
     return slots
 
 
-def _compute_list_rows(vp: QRectF, state: FileTrayState) -> tuple[list[RowSlot], float]:
-    n = len(state.items)
+def _compute_list_rows(vp: QRectF, state: FileTrayState, items_override=None) -> tuple[list[RowSlot], float]:
+    items = state.items if items_override is None else items_override
+    n = len(items)
     total_h = n * ROW_H + max(0, n - 1) * ROW_GAP
     max_sc = max(0.0, total_h - vp.height())
     scroll_y = max(0.0, min(max_sc, state.scroll.x))
@@ -562,7 +582,9 @@ def paint_file_tray_card(
         p.setBrush(tint)
         p.drawRoundedRect(QRectF(0.0, 0.0, w, h), rad, rad)
 
-    if not state.items:
+    if state.is_clearing():
+        _paint_clear_choreography(p, w, h, state, pal, glow)
+    elif not state.items:
         _paint_empty_state(p, w, h, layout.band, pal, glow)
     else:
         blend = max(0.0, min(1.0, state.mode_blend.x))
@@ -586,6 +608,9 @@ def paint_file_tray_card(
                 p.translate(0.0, 8.0 * (1.0 - blend))
             _paint_hybrid_mode(p, layout, state, pal)
             p.restore()
+
+        # Duas bolinhas verticais encostadas na borda mais próxima (substituem o chip textual)
+        _paint_mode_dots(p, layout, state, pal)
 
     # Borda fina do cartão (acento ao arrastar arquivo para dentro)
     border_col = _lerp_color(pal.border, pal.accent, glow)
@@ -653,7 +678,119 @@ def _paint_plus_icon(p: QPainter, center: QPointF, arm: float, color: QColor):
     p.restore()
 
 
-def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette):
+def _clear_body_transform(t_val: float) -> tuple[float, float, float]:
+    """
+    Coreografia estilo KeyLock para os arquivos e cabeçalho ao limpar:
+    - 0.00..0.28: leve crescimento e subida (antecipação).
+    - 0.28..0.84: descida suave + encolhimento + fade quad-in.
+    Retorna `(dy, scale, opacity)`.
+    """
+    u = max(0.0, min(1.0, float(t_val)))
+    if u < 0.28:
+        a = u / 0.28
+        s = math.sin(a * math.pi * 0.5)
+        return -7.0 * s, 1.0 + 0.045 * s, 1.0
+    if u < 0.84:
+        b = (u - 0.28) / 0.56
+        e = b * b
+        return -7.0 + 32.0 * e, 1.045 - 0.22 * e, max(0.0, 1.0 - e)
+    return 25.0, 0.825, 0.0
+
+
+def _paint_clear_choreography(p: QPainter, w: float, h: float, state: FileTrayState, pal: TrayPalette, glow: float):
+    t_val = max(0.0, min(1.0, state.clear_anim_t))
+    snap = state.clear_snapshot
+    snap_layout = compute_layout(w, h, state, items_override=snap)
+    dy, sc, op = _clear_body_transform(t_val)
+
+    # 1. Cabeçalho + informações descendo no mesmo ritmo dos arquivos
+    if op > 0.01 and snap_layout.band != "horizontal":
+        p.save()
+        p.setOpacity(op)
+        p.translate(0.0, dy * 0.65)
+        _paint_header(p, snap_layout, state, pal, items_override=snap)
+        p.restore()
+
+    # 2. Conteúdo central (leque ou híbrido) sobe levemente e desce em fade
+    if op > 0.01:
+        p.save()
+        p.setOpacity(op)
+        cx, cy = w * 0.5, h * 0.48
+        p.translate(cx, cy + dy)
+        p.scale(sc, sc)
+        p.translate(-cx, -cy)
+        if state.clear_snapshot_mode == "hybrid":
+            _paint_hybrid_mode(p, snap_layout, state, pal, items_override=snap, paint_horiz_actions=False)
+        else:
+            _paint_fan_cards_only(p, snap_layout, state, pal, interactive=False)
+        p.restore()
+
+    # 3. Botão laranja encolhe horizontalmente até se encontrar no centro e sumir
+    if state.clear_snapshot_mode != "hybrid" or snap_layout.band == "horizontal":
+        u_btn = min(1.0, t_val / 0.62)
+        e_btn = u_btn * u_btn
+        if e_btn < 0.995:
+            btn = snap_layout.batch_btn_rect
+            cur_w = max(0.0, btn.width() * (1.0 - e_btn))
+            cur_h = btn.height() * (1.0 - 0.35 * e_btn)
+            shrink_r = QRectF(btn.center().x() - cur_w * 0.5, btn.center().y() - cur_h * 0.5, cur_w, cur_h)
+            p.save()
+            p.setOpacity(max(0.0, 1.0 - e_btn))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(pal.accent)
+            rad = min(12.0, cur_h * 0.5, cur_w * 0.5)
+            p.drawRoundedRect(shrink_r, rad, rad)
+            txt_op = max(0.0, 1.0 - t_val / 0.22)
+            if txt_op > 0.02 and cur_w > 32.0:
+                p.setOpacity(txt_op)
+                p.setFont(_font(11.0, QFont.Weight.DemiBold))
+                p.setPen(pal.ink)
+                lbl = f"{len(snap)} ↗" if (snap_layout.band == "horizontal" or btn.width() < 155.0) else t("file_tray_drag_all", count=len(snap))
+                p.drawText(btn, Qt.AlignmentFlag.AlignCenter, lbl)
+            p.restore()
+
+    # 4. Estado vazio entra suave na reta final (sem flash preto nem corte seco)
+    if t_val > 0.58:
+        u_in = (t_val - 0.58) / 0.42
+        e_in = 1.0 - (1.0 - u_in) ** 3
+        p.save()
+        p.setOpacity(e_in)
+        cx, cy = w * 0.5, h * 0.5
+        p.translate(cx, cy + (1.0 - e_in) * 10.0)
+        sc_in = 0.94 + 0.06 * e_in
+        p.scale(sc_in, sc_in)
+        p.translate(-cx, -cy)
+        _paint_empty_state(p, w, h, snap_layout.band, pal, glow)
+        p.restore()
+
+
+def _paint_mode_dots(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette):
+    """Duas bolinhas verticais sutis na lateral mais próxima da borda (0=Leque, 1=Híbrido)."""
+    blend = max(0.0, min(1.0, state.mode_blend.x))
+    weights = (1.0 - blend, blend)
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    for idx, r in enumerate(layout.mode_dot_rects):
+        act = weights[idx]
+        hov = state.hovered_dot == idx
+        dot_w = 4.2 + (0.6 if hov else 0.0)
+        dot_h = 4.2 + 6.0 * act
+        dot_r = QRectF(r.center().x() - dot_w * 0.5, r.center().y() - dot_h * 0.5, dot_w, dot_h)
+        if hov:
+            col = QColor(pal.accent)
+        else:
+            inactive = QColor(pal.mute)
+            inactive.setAlpha(115 if pal.is_dark else 135)
+            active = QColor(pal.text)
+            active.setAlpha(230)
+            col = _lerp_color(inactive, active, act)
+        p.setBrush(col)
+        p.drawRoundedRect(dot_r, dot_w * 0.5, dot_w * 0.5)
+    p.restore()
+
+
+def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette, items_override=None):
+    items = state.items if items_override is None else items_override
     # Alça sutil indicando área de mover o widget
     grip_r = QRectF(14.0, 16.0, 14.0, 3.0)
     p.setPen(Qt.PenStyle.NoPen)
@@ -662,15 +799,15 @@ def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: Tr
     p.setBrush(grip_col)
     p.drawRoundedRect(grip_r, 1.5, 1.5)
 
-    # Texto de resumo no topo
-    sel_n = len(state.selected_keys)
-    total_n = len(state.items)
+    # Texto de resumo no topo (com espaço total recuperado sem o chip textual!)
+    sel_n = len(state.clear_snapshot_selected if items_override is not None else state.selected_keys)
+    total_n = len(items)
     if sel_n > 0:
         lbl = t("file_tray_selected_count", count=sel_n)
     else:
-        lbl = f"{total_n} · {format_size(state.total_bytes())}"
+        lbl = f"{total_n} · {format_size(state.total_bytes(items))}"
 
-    right_edge = layout.mode_chip_rect.left() - 6.0 if not layout.mode_chip_rect.isEmpty() else layout.clear_btn_rect.left() - 6.0
+    right_edge = layout.clear_btn_rect.left() - 6.0
     p.setFont(_font(10.8, QFont.Weight.Medium))
     p.setPen(pal.accent if sel_n > 0 else pal.mute)
     p.drawText(
@@ -678,16 +815,6 @@ def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: Tr
         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
         lbl,
     )
-
-    # Chip de modo (Leque / Híbrido — também alternável via Ctrl+Scroll)
-    if not layout.mode_chip_rect.isEmpty():
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(pal.panel2)
-        p.drawRoundedRect(layout.mode_chip_rect, 7.0, 7.0)
-        p.setFont(_font(9.5, QFont.Weight.DemiBold))
-        p.setPen(pal.accent if state.hovered_mode else pal.body)
-        mode_lbl = t("file_tray_mode_hybrid") if state.view_mode == "hybrid" else t("file_tray_mode_fan")
-        p.drawText(layout.mode_chip_rect, Qt.AlignmentFlag.AlignCenter, mode_lbl)
 
     # Botão Limpar
     p.setPen(Qt.PenStyle.NoPen)
@@ -699,7 +826,7 @@ def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: Tr
     p.drawText(layout.clear_btn_rect, Qt.AlignmentFlag.AlignCenter, clear_lbl)
 
 
-def _paint_fan_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette):
+def _paint_fan_cards_only(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette, interactive: bool = True):
     pop = state.enter_pop.x
 
     # Alça esquerda na barra horizontal
@@ -710,25 +837,34 @@ def _paint_fan_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: 
         p.setBrush(grip_col)
         p.drawRoundedRect(QRectF(10.0, (layout.header_rect.height() - 24.0) * 0.5, 3.5, 24.0), 1.8, 1.8)
 
-    # Mini-cards em leque (esquerda -> direita; badge no canto superior esquerdo nunca é coberto!)
-    for slot in layout.fan_cards:
-        sel = state.is_group_selected(slot.group)
-        hov = state.hovered_card == slot.index
-        lift = -4.0 if hov else 0.0
+    # Desenha em ordem natural, mas o card focado (hover_progress > 0.35) sobe para frente com borda inteira visível
+    ordered = sorted(
+        layout.fan_cards,
+        key=lambda sl: (1 if (interactive and sl.index < len(state.card_hover) and state.card_hover[sl.index].x > 0.35) else 0, sl.index),
+    )
+    for slot in ordered:
+        sel = interactive and state.is_group_selected(slot.group)
+        h_val = state.card_hover[slot.index].x if (interactive and slot.index < len(state.card_hover)) else 0.0
+        scale = pop * (1.0 + 0.075 * h_val)
+        lift = -6.5 * h_val
         paint_doc_card(
             p,
             slot.cx,
             slot.cy + lift,
-            slot.w * pop,
-            slot.h * pop,
+            slot.w * scale,
+            slot.h * scale,
             slot.group,
             pal,
             angle_deg=slot.angle_deg,
             selected=sel,
-            hovered=hov,
+            hover_progress=h_val,
             show_lines=(slot.h >= 58.0),
             show_size=(slot.h >= 54.0),
         )
+
+
+def _paint_fan_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette):
+    _paint_fan_cards_only(p, layout, state, pal, interactive=True)
 
     # Botão principal de arrastar lote
     drag_items = state.active_drag_items()
@@ -757,16 +893,25 @@ def _paint_fan_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: 
         p.drawText(layout.clear_btn_rect, Qt.AlignmentFlag.AlignCenter, "×")
 
 
-def _paint_hybrid_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette):
+def _paint_hybrid_mode(
+    p: QPainter,
+    layout: TrayLayout,
+    state: FileTrayState,
+    pal: TrayPalette,
+    items_override=None,
+    paint_horiz_actions: bool = True,
+):
+    items = state.items if items_override is None else items_override
     tray = layout.drag_tray_rect
-    drag_items = state.active_drag_items()
-    has_sel = bool(state.selected_keys)
+    drag_items = state.active_drag_items() if items_override is None else list(items)
+    has_sel = bool(state.selected_keys) if items_override is None else bool(state.clear_snapshot_selected)
+    th = state.tray_hover.x if items_override is None else 0.0
 
     # 1. Bandeja superior rebaixada (`widget_inset`) com cards na proporção real saindo pela metade!
     tray_rad = 16.0
     p.setBrush(pal.inset)
-    border_c = pal.accent if (has_sel or state.hovered_batch) else pal.border
-    p.setPen(QPen(border_c, 1.2 if (has_sel or state.hovered_batch) else 1.0))
+    border_c = pal.accent if has_sel else _lerp_color(pal.border, pal.accent, th)
+    p.setPen(QPen(border_c, 1.0 + 0.35 * (1.0 if has_sel else th)))
     p.drawRoundedRect(tray, tray_rad, tray_rad)
 
     # Clip interno na borda da bandeja: corta APENAS a parte inferior dos cards ("pela metade")!
@@ -777,25 +922,26 @@ def _paint_hybrid_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pa
 
     pop = state.enter_pop.x
     for slot in layout.tray_cards:
-        lift = -3.0 if state.hovered_batch else 0.0
+        lift = -4.2 * th
+        sc = pop * (1.0 + 0.045 * th)
         paint_doc_card(
             p,
             slot.cx,
             slot.cy + lift,
-            slot.w * pop,
-            slot.h * pop,
+            slot.w * sc,
+            slot.h * sc,
             slot.group,
             pal,
             angle_deg=slot.angle_deg,
             selected=has_sel,
-            hovered=state.hovered_batch,
+            hover_progress=th,
             show_lines=True,
-            show_size=False,   # parte inferior fica sob a borda para os cards ficarem grandes!
+            show_size=False,
         )
 
     # Texto de resumo à direita da bandeja (quando há largura suficiente)
     if tray.width() >= 210.0 and layout.band != "horizontal":
-        info_rect = QRectF(tray.right() - 86.0, tray.top() + 8.0, 76.0, tray.height() - 16.0)
+        info_rect = QRectF(tray.right() - 84.0, tray.top() + 8.0, 74.0, tray.height() - 16.0)
         p.setFont(_font(11.5, QFont.Weight.DemiBold))
         p.setPen(pal.text)
         cnt_lbl = t("file_tray_items_count", count=len(drag_items))
@@ -822,9 +968,9 @@ def _paint_hybrid_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pa
     fm = QFontMetricsF(row_f)
 
     for rslot in layout.rows:
-        item = state.items[rslot.index]
-        sel = state.is_selected(item)
-        hov = state.hovered_row == rslot.index
+        item = items[rslot.index]
+        sel = (items_override is None and state.is_selected(item)) or (items_override is not None and item.key in state.clear_snapshot_selected)
+        hov = items_override is None and state.hovered_row == rslot.index
         r = rslot.rect
 
         # Fundo da linha
@@ -892,7 +1038,7 @@ def _paint_hybrid_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pa
 
     p.restore()
 
-    if layout.band == "horizontal":
+    if layout.band == "horizontal" and paint_horiz_actions:
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(pal.accent)
         p.drawRoundedRect(layout.batch_btn_rect, 10.0, 10.0)
@@ -908,6 +1054,13 @@ def _paint_hybrid_mode(p: QPainter, layout: TrayLayout, state: FileTrayState, pa
 
 
 # --- Hit-testing puro (usa o mesmo `compute_layout`) ---
+
+def hit_test_mode_dot(layout: TrayLayout, pos: QPointF) -> int:
+    """Retorna 0 (Leque), 1 (Híbrido) ou -1."""
+    for idx, r in enumerate(layout.mode_dot_rects):
+        if r.contains(pos):
+            return idx
+    return -1
 
 def hit_test_fan_card(layout: TrayLayout, pos: QPointF) -> int:
     # Testa em ordem reversa de pintura (card da direita fica por cima)

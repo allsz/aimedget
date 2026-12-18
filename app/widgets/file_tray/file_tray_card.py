@@ -36,6 +36,7 @@ from app.widgets.file_tray.card_painter import (
     compute_layout,
     hit_test_fan_card,
     hit_test_list_row,
+    hit_test_mode_dot,
     paint_file_tray_card,
 )
 from app.widgets.file_tray.drag_overlay import DragPhysicsOverlay
@@ -69,6 +70,11 @@ def invalidate_card_theme():
     _theme_cache[1] = None
 
 
+WHEEL_THRESHOLD = 0.75
+MODE_STEP_COOLDOWN_S = 0.22
+SCROLL_WRAP_COOLDOWN_S = 0.24
+
+
 class FileTrayCard(FloatingCard):
     ANCHOR_KEY = "file_tray"
     GROUP_SECTION = "file_tray_widget"
@@ -88,6 +94,9 @@ class FileTrayCard(FloatingCard):
         self._press_intent: Optional[tuple] = None   # (kind, payload, start_card_pos)
         self._dragging_out: bool = False
         self._active_overlay: Optional[DragPhysicsOverlay] = None
+        self._ctrl_wheel_acc: float = 0.0
+        self._last_mode_step: float = 0.0
+        self._last_scroll_wrap: float = 0.0
 
         w, h = self._initial_free_shape()
         super().__init__(scale=scale, desktop_mode=desktop_mode, card_w=w, card_h=h)
@@ -158,9 +167,29 @@ class FileTrayCard(FloatingCard):
         elif self._clock.interval() != interval:
             self._clock.setInterval(interval)
 
+    def _sync_edge_side(self):
+        """Posiciona as 2 bolinhas verticais na lateral mais próxima da borda do monitor atual."""
+        scr = self.screen() or (QApplication.primaryScreen() if QApplication.instance() else None)
+        if scr is None:
+            return
+        geo = scr.availableGeometry()
+        origin = self.card_origin()
+        cw, _ch = self.card_size()
+        dist_left = max(0, origin.x() - geo.left())
+        dist_right = max(0, geo.right() - (origin.x() + cw))
+        wanted = "left" if dist_left < dist_right else "right"
+        if wanted != self.state.edge_side:
+            self.state.edge_side = wanted
+            self.update()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._sync_edge_side()
+
     def _on_before_show(self):
         self.state.animated = animations_enabled()
         self.state.refresh_missing_flags()
+        self._sync_edge_side()
         self._last_tick = self.now()
 
     def _card_is_busy(self, now: float) -> bool:
@@ -200,7 +229,8 @@ class FileTrayCard(FloatingCard):
         return added
 
     def clear_files(self):
-        if self.state.clear():
+        self.state.animated = animations_enabled()
+        if self.state.clear(animate=True):
             self._kick_state()
             self.files_changed.emit()
 
@@ -325,68 +355,71 @@ class FileTrayCard(FloatingCard):
             self.state.hovered_row_remove,
             self.state.hovered_batch,
             self.state.hovered_clear,
-            self.state.hovered_mode,
+            self.state.hovered_dot,
         )
 
-        self.state.hovered_card = -1
-        self.state.hovered_row = -1
-        self.state.hovered_row_remove = -1
-        self.state.hovered_batch = False
-        self.state.hovered_clear = lay.clear_btn_rect.contains(card_pos)
-        self.state.hovered_mode = (not lay.mode_chip_rect.isEmpty()) and lay.mode_chip_rect.contains(card_pos)
+        new_card = -1
+        new_row = -1
+        new_row_rm = -1
+        new_batch = False
+        new_clear = lay.clear_btn_rect.contains(card_pos)
+        new_dot = -1 if new_clear else hit_test_mode_dot(lay, card_pos)
 
-        if not self.state.hovered_clear and not self.state.hovered_mode:
+        if not new_clear and new_dot < 0:
             if self.state.view_mode == VIEW_FAN:
                 if lay.batch_btn_rect.contains(card_pos):
-                    self.state.hovered_batch = True
+                    new_batch = True
                 else:
-                    self.state.hovered_card = hit_test_fan_card(lay, card_pos)
+                    new_card = hit_test_fan_card(lay, card_pos)
             else:
                 if lay.drag_tray_rect.contains(card_pos) or (lay.band == "horizontal" and lay.batch_btn_rect.contains(card_pos)):
-                    self.state.hovered_batch = True
+                    new_batch = True
                 else:
                     row_idx, is_rm = hit_test_list_row(lay, card_pos)
-                    self.state.hovered_row = row_idx
-                    self.state.hovered_row_remove = row_idx if is_rm else -1
+                    new_row = row_idx
+                    new_row_rm = row_idx if is_rm else -1
 
-        cur = (
-            self.state.hovered_card,
-            self.state.hovered_row,
-            self.state.hovered_row_remove,
-            self.state.hovered_batch,
-            self.state.hovered_clear,
-            self.state.hovered_mode,
-        )
+        self.state.animated = animations_enabled()
+        self.state.set_hovered_card(new_card)
+        self.state.set_hovered_batch(new_batch)
+        self.state.hovered_row = new_row
+        self.state.hovered_row_remove = new_row_rm
+        self.state.hovered_clear = new_clear
+        self.state.hovered_dot = new_dot
+
+        cur = (new_card, new_row, new_row_rm, new_batch, new_clear, new_dot)
         if cur != prev:
-            self.update()
+            self._kick_state()
 
         return any((
-            self.state.hovered_card >= 0,
-            self.state.hovered_row >= 0,
-            self.state.hovered_batch,
-            self.state.hovered_clear,
-            self.state.hovered_mode,
+            new_card >= 0,
+            new_row >= 0,
+            new_batch,
+            new_clear,
+            new_dot >= 0,
         ))
 
     def _on_card_leave(self):
         self._clear_hover()
 
     def _clear_hover(self):
-        if any((
+        had = any((
             self.state.hovered_card >= 0,
             self.state.hovered_row >= 0,
             self.state.hovered_row_remove >= 0,
             self.state.hovered_batch,
             self.state.hovered_clear,
-            self.state.hovered_mode,
-        )):
-            self.state.hovered_card = -1
-            self.state.hovered_row = -1
-            self.state.hovered_row_remove = -1
-            self.state.hovered_batch = False
-            self.state.hovered_clear = False
-            self.state.hovered_mode = False
-            self.update()
+            self.state.hovered_dot >= 0,
+        ))
+        self.state.animated = animations_enabled()
+        self.state.set_hovered_card(-1)
+        self.state.set_hovered_batch(False)
+        self.state.hovered_row = -1
+        self.state.hovered_row_remove = -1
+        self.state.hovered_clear = False
+        self.state.hovered_dot = -1
+        if had:
+            self._kick_state()
 
     def _on_card_press(self, card_pos: QPointF) -> bool:
         self._press_intent = None
@@ -397,8 +430,9 @@ class FileTrayCard(FloatingCard):
         if lay.clear_btn_rect.contains(card_pos):
             self._press_intent = ("clear", None, card_pos)
             return True
-        if not lay.mode_chip_rect.isEmpty() and lay.mode_chip_rect.contains(card_pos):
-            self._press_intent = ("mode", None, card_pos)
+        dot_idx = hit_test_mode_dot(lay, card_pos)
+        if dot_idx >= 0:
+            self._press_intent = ("dot", dot_idx, card_pos)
             return True
 
         # Área superior livre (fora dos botões) move o widget normalmente via FloatingCard!
@@ -473,8 +507,8 @@ class FileTrayCard(FloatingCard):
         if kind == "clear" and lay.clear_btn_rect.contains(card_pos):
             self.clear_files()
             return True
-        if kind == "mode" and lay.mode_chip_rect.contains(card_pos):
-            self.toggle_view_mode(animate=True)
+        if kind == "dot" and hit_test_mode_dot(lay, card_pos) == payload:
+            self.set_view_mode(VIEW_FAN if payload == 0 else VIEW_HYBRID, animate=True)
             return True
         if kind == "fan_card":
             self.state.toggle_group_select(payload)
@@ -497,17 +531,30 @@ class FileTrayCard(FloatingCard):
         if delta == 0:
             return super().wheelEvent(event)
 
-        # Ctrl + Scroll alterna Leque Vivo <-> Híbrido!
+        now = time.monotonic()
+
+        # Ctrl + Scroll: alterna infinitamente (Leque <-> Híbrido em qualquer direção, igual Clima/Desempenho!)
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            target = VIEW_HYBRID if delta < 0 else VIEW_FAN
-            self.set_view_mode(target, animate=True)
+            self._ctrl_wheel_acc += delta / 120.0
+            if abs(self._ctrl_wheel_acc) < WHEEL_THRESHOLD:
+                event.accept()
+                return
+            self._ctrl_wheel_acc = 0.0
+            if now - self._last_mode_step >= MODE_STEP_COOLDOWN_S:
+                self._last_mode_step = now
+                self.toggle_view_mode(animate=True)
             event.accept()
             return
 
-        # Scroll normal no modo Híbrido rola a lista de arquivos
+        # Scroll normal no modo Híbrido: rolagem suave com wrap-around infinito (último -> primeiro e vice-versa)
         if self.state.view_mode == VIEW_HYBRID and self.state.items:
             self.state.animated = animations_enabled()
-            self.state.scroll_by(-delta * 0.35)
+            lay = self._layout()
+            self.state.max_scroll = lay.max_scroll
+            allow_wrap = (now - self._last_scroll_wrap) >= SCROLL_WRAP_COOLDOWN_S
+            wrapped = self.state.scroll_by(-delta * 0.35, allow_wrap=allow_wrap)
+            if wrapped:
+                self._last_scroll_wrap = now
             self._kick_state()
             event.accept()
             return

@@ -241,13 +241,29 @@ class FileTrayState:
         self.enter_pop = DampedSpring(1.0, tau=0.28, zeta=1.08)
         self.scroll = DampedSpring(0.0, tau=0.18, zeta=1.10, eps=0.25)
 
+        # Molas de foco por card (crescimento sutil + elevação + borda suave, ~240ms sem overshoot)
+        self.card_hover: list[DampedSpring] = [
+            DampedSpring(0.0, tau=0.24, zeta=1.08, eps=0.004) for _ in range(MAX_VISIBLE_GROUPS)
+        ]
+        self.tray_hover = DampedSpring(0.0, tau=0.24, zeta=1.08, eps=0.004)
+
+        # Animação de limpar ("Limpar"): sobe levemente, desce em fade (KeyLock) e botão laranja encolhe ao centro
+        self.clear_anim_t: float = 1.0          # 0..1 enquanto rodando; >= 1.0 inativo
+        self.clear_anim_dur: float = 0.36
+        self.clear_snapshot: list[TrayItem] = []
+        self.clear_snapshot_mode: str = self.view_mode
+        self.clear_snapshot_selected: set[str] = set()
+
+        # Lado das 2 bolinhas verticais (encostadas na borda mais próxima da tela: 'right' ou 'left')
+        self.edge_side: str = "right"
+
         # Estado de interação / hover
-        self.hovered_card: int = -1          # índice no leque (modo fan) ou no mini-leque (hybrid)
+        self.hovered_card: int = -1          # índice no leque (modo fan)
         self.hovered_row: int = -1           # índice na lista (modo hybrid)
         self.hovered_row_remove: int = -1    # botão × da linha
         self.hovered_batch: bool = False     # botão "Arrastar lote" / bandeja superior
         self.hovered_clear: bool = False     # botão "Limpar"
-        self.hovered_mode: bool = False      # chip "Leque / Híbrido" no cabeçalho
+        self.hovered_dot: int = -1           # 0 = bolinha Leque, 1 = bolinha Híbrido
         self.drop_active: bool = False       # drag externo passando por cima do cartão
         self.max_scroll: float = 0.0
 
@@ -263,6 +279,9 @@ class FileTrayState:
             self.items.append(item)
             added.append(item)
         if added:
+            # Novo item entrando cancela eventual saída de limpeza em andamento
+            self.clear_anim_t = 1.0
+            self.clear_snapshot.clear()
             if animate and self.animated:
                 self.enter_pop.snap(0.76)
                 self.enter_pop.set(1.0, animate=True)
@@ -300,13 +319,32 @@ class FileTrayState:
         self._clamp_scroll()
         return before - len(self.items)
 
-    def clear(self) -> bool:
+    def clear(self, animate: bool = True) -> bool:
         if not self.items:
             return False
+        if animate and self.animated:
+            self.clear_snapshot = list(self.items)
+            self.clear_snapshot_mode = self.view_mode
+            self.clear_snapshot_selected = set(self.selected_keys)
+            self.clear_anim_t = 0.0
+        else:
+            self.clear_snapshot.clear()
+            self.clear_anim_t = 1.0
         self.items.clear()
         self.selected_keys.clear()
+        self.hovered_card = -1
+        self.hovered_row = -1
+        self.hovered_row_remove = -1
+        self.hovered_batch = False
+        self.hovered_clear = False
+        for sp in self.card_hover:
+            sp.set(0.0, animate=False)
+        self.tray_hover.set(0.0, animate=False)
         self.scroll.snap(0.0)
         return True
+
+    def is_clearing(self) -> bool:
+        return bool(self.clear_snapshot) and self.clear_anim_t < 1.0
 
     def refresh_missing_flags(self):
         for item in self.items:
@@ -379,14 +417,35 @@ class FileTrayState:
     def set_hovered(self, hovered: bool):
         self.hover_spread.set(1.0 if hovered else 0.0, animate=self.animated)
 
+    def set_hovered_card(self, index: int):
+        self.hovered_card = int(index)
+        for i, sp in enumerate(self.card_hover):
+            sp.set(1.0 if i == self.hovered_card else 0.0, animate=self.animated)
+
+    def set_hovered_batch(self, hovered: bool):
+        self.hovered_batch = bool(hovered)
+        self.tray_hover.set(1.0 if self.hovered_batch else 0.0, animate=self.animated)
+
     def set_drop_active(self, active: bool):
         self.drop_active = bool(active)
         self.drop_glow.set(1.0 if self.drop_active else 0.0, animate=self.animated)
 
-    # --- Rolagem da lista ---
+    # --- Rolagem da lista (com wrap-around infinito nos extremos) ---
 
-    def scroll_by(self, delta_px: float):
-        self.set_scroll_target(self.scroll.target + delta_px)
+    def scroll_by(self, delta_px: float, allow_wrap: bool = True) -> bool:
+        """Retorna True se deu a volta (último -> primeiro ou primeiro -> último)."""
+        if self.max_scroll <= 0.5:
+            return False
+        cur = self.scroll.target
+        if allow_wrap:
+            if delta_px > 0.0 and cur >= self.max_scroll - 1.0:
+                self.scroll.set(0.0, animate=self.animated)
+                return True
+            if delta_px < 0.0 and cur <= 1.0:
+                self.scroll.set(self.max_scroll, animate=self.animated)
+                return True
+        self.set_scroll_target(cur + delta_px)
+        return False
 
     def set_scroll_target(self, target: float):
         clamped = max(0.0, min(self.max_scroll, float(target)))
@@ -405,13 +464,26 @@ class FileTrayState:
             or self.drop_glow.active()
             or self.enter_pop.active()
             or self.scroll.active()
+            or self.tray_hover.active()
+            or any(sp.active() for sp in self.card_hover)
+            or self.is_clearing()
         )
 
     def step(self, dt: float):
         if not self.busy():
             return
+        dt = max(0.0, min(0.05, float(dt)))
         self.mode_blend.step(dt)
         self.hover_spread.step(dt)
         self.drop_glow.step(dt)
         self.enter_pop.step(dt)
         self.scroll.step(dt)
+        self.tray_hover.step(dt)
+        for sp in self.card_hover:
+            sp.step(dt)
+        if self.is_clearing():
+            self.clear_anim_t += dt / max(0.05, self.clear_anim_dur)
+            if self.clear_anim_t >= 1.0:
+                self.clear_anim_t = 1.0
+                self.clear_snapshot.clear()
+                self.clear_snapshot_selected.clear()

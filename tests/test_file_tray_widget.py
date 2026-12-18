@@ -14,8 +14,10 @@ _APP = QApplication.instance() or QApplication([])
 from app.hub.theme import THEME_DARK, THEME_LIGHT, THEME_TRUE_DARK
 from app.widgets.file_tray.card_painter import (
     DOC_ASPECT,
+    _clear_body_transform,
     badge_rect_for_card,
     compute_layout,
+    hit_test_mode_dot,
     layout_band,
     paint_file_tray_card,
 )
@@ -104,6 +106,68 @@ class TestFileTrayStateAndGrouping(unittest.TestCase):
         st_off.set_view_mode(VIEW_HYBRID, animate=True)
         self.assertFalse(st_off.busy())
         self.assertEqual(st_off.mode_blend.x, 1.0)
+
+    def test_clear_choreography_lifts_then_drops_and_instant_when_disabled(self):
+        st = FileTrayState(animated=True, view_mode=VIEW_FAN)
+        st.add_items(_sample_items(), animate=False)
+        self.assertTrue(st.clear(animate=True))
+        self.assertEqual(len(st.items), 0)
+        self.assertTrue(st.is_clearing())
+        self.assertEqual(len(st.clear_snapshot), 8)
+
+        # Antecipação (cresce/sobe) antes de descer em fade (estilo KeyLock)
+        dy_up, sc_up, op_up = _clear_body_transform(0.16)
+        self.assertLess(dy_up, -2.0)
+        self.assertGreater(sc_up, 1.01)
+        self.assertEqual(op_up, 1.0)
+
+        dy_down, sc_down, op_down = _clear_body_transform(0.60)
+        self.assertGreater(dy_down, 0.0)
+        self.assertLess(op_down, 0.8)
+        self.assertLess(sc_down, sc_up)
+
+        # Pintura ao longo da animação em OLED sem erros (0.36 s em passos de 40 ms)
+        for _ in range(10):
+            st.step(0.04)
+            img = QImage(280, 252, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            p = QPainter(img)
+            paint_file_tray_card(p, QRectF(0, 0, 280, 252), st, theme=THEME_TRUE_DARK)
+            p.end()
+
+        self.assertFalse(st.is_clearing())
+        self.assertEqual(len(st.clear_snapshot), 0)
+
+        # Sem animações: limpa instantaneamente
+        st_off = FileTrayState(animated=False, view_mode=VIEW_FAN)
+        st_off.add_items(_sample_items(), animate=False)
+        st_off.clear(animate=True)
+        self.assertFalse(st_off.is_clearing())
+
+    def test_per_card_hover_spring_and_infinite_list_scroll_wrap(self):
+        st = FileTrayState(animated=True, view_mode=VIEW_FAN)
+        st.add_items(_sample_items(), animate=False)
+
+        # Hover suave por card (crescimento sem corte e sem overshoot)
+        st.set_hovered_card(2)
+        self.assertTrue(st.busy())
+        st.step(0.05)
+        self.assertGreater(st.card_hover[2].x, 0.05)
+        self.assertLess(st.card_hover[2].x, 0.99)
+        for _ in range(50):
+            st.step(0.016)
+            self.assertLessEqual(st.card_hover[2].x, 1.003)
+        self.assertAlmostEqual(st.card_hover[2].x, 1.0, places=2)
+
+        # Scroll infinito na lista do Híbrido
+        st.max_scroll = 120.0
+        st.scroll.snap(120.0)
+        self.assertTrue(st.scroll_by(40.0, allow_wrap=True))
+        self.assertEqual(st.scroll.target, 0.0)
+
+        st.scroll.snap(0.0)
+        self.assertTrue(st.scroll_by(-40.0, allow_wrap=True))
+        self.assertEqual(st.scroll.target, 120.0)
 
 
 class TestFileTrayLayoutAndBadges(unittest.TestCase):
@@ -220,7 +284,7 @@ class TestFileTrayCardWidget(unittest.TestCase):
         self.assertEqual(len(card.state.items), 1)
         self.assertFalse(card.state.items[0].missing)
 
-        # Ctrl + Scroll para baixo -> Híbrido
+        # Ctrl + Scroll para baixo -> Híbrido; Ctrl + Scroll para baixo de novo -> volta pro Leque (infinito!)
         ev_down = QWheelEvent(
             QPointF(100, 100),
             QPointF(100, 100),
@@ -234,18 +298,23 @@ class TestFileTrayCardWidget(unittest.TestCase):
         card.wheelEvent(ev_down)
         self.assertEqual(card.state.view_mode, VIEW_HYBRID)
 
-        # Ctrl + Scroll para cima -> Leque Vivo
-        ev_up = QWheelEvent(
-            QPointF(100, 100),
-            QPointF(100, 100),
-            QPoint(0, 0),
-            QPoint(0, 120),
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.ControlModifier,
-            Qt.ScrollPhase.NoScrollPhase,
-            False,
-        )
-        card.wheelEvent(ev_up)
+        # Simula pausa entre passos e rola para baixo novamente: dá a volta pro Leque!
+        card._last_mode_step = 0.0
+        card.wheelEvent(ev_down)
+        self.assertEqual(card.state.view_mode, VIEW_FAN)
+
+        # Bolinhas verticais na borda: clicar na bolinha 1 vai para Híbrido e na 0 volta para Leque
+        lay = card._layout()
+        dot1_center = lay.mode_dot_rects[1].center()
+        self.assertEqual(hit_test_mode_dot(lay, dot1_center), 1)
+        self.assertTrue(card._on_card_press(dot1_center))
+        self.assertTrue(card._on_card_release(dot1_center))
+        self.assertEqual(card.state.view_mode, VIEW_HYBRID)
+
+        dot0_center = lay.mode_dot_rects[0].center()
+        self.assertEqual(hit_test_mode_dot(lay, dot0_center), 0)
+        self.assertTrue(card._on_card_press(dot0_center))
+        self.assertTrue(card._on_card_release(dot0_center))
         self.assertEqual(card.state.view_mode, VIEW_FAN)
 
         # Redimensionamento livre para barra horizontal
