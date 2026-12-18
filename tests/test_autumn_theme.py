@@ -118,6 +118,7 @@ class PaletteTests(unittest.TestCase):
         from app.core.app_theme import keylock_theme_from_hub, minimal_mixer_theme_from_hub, mixer_theme_from_hub
         from app.core.nothing_theme import APP_NOTHING_THEME, resolve_nothing_theme
         from app.widgets.battery.card_painter import PALETTES as battery
+        from app.widgets.file_tray.card_painter import PALETTES as file_tray
         from app.widgets.music.skins.idle_backdrop import idle_backdrop_palette
         from app.widgets.storage.card_painter import PALETTES as storage
         from app.widgets.timer import theme as timer_theme
@@ -150,7 +151,8 @@ class PaletteTests(unittest.TestCase):
                     "minimal mixer": minimal_mixer_theme_from_hub(theme).card_bg,
                     "dots": resolve_nothing_theme(APP_NOTHING_THEME, theme).card_bg, "dot timer": dot["card_bg"],
                     "timer": img.pixelColor(30, 140), "music": idle_backdrop_palette(theme).base,
-                    "battery": battery[key].surface, "storage": storage[theme.mode].surface, **minimal,
+                    "battery": battery[key].surface, "storage": storage[theme.mode].surface,
+                    "file_tray": file_tray[theme.mode].surface, **minimal,
                 }
                 self.assertEqual({k: c.name() for k, c in found.items()}, dict.fromkeys(found, want))
                 self.assertNotEqual(dot["screen_top"].name(), want)   # a tela aparece dentro do cartão

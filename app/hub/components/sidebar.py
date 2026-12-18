@@ -82,6 +82,7 @@ class HubSidebar(QWidget):
         ("performance", "sidebar_performance"),
         ("storage", "sidebar_storage"),
         ("battery", "sidebar_battery"),
+        ("file_tray", "sidebar_file_tray"),
         ("gen", "sidebar_general"),
     ]
 

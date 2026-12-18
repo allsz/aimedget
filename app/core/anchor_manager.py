@@ -47,7 +47,7 @@ from app.core.i18n import t
 from app.core.widget_animator import animations_enabled
 from app.core.frame_clock import FrameTimer
 
-KNOWN_KEYS = ("music", "timer", "weather", "performance", "storage", "battery")
+KNOWN_KEYS = ("music", "timer", "weather", "performance", "storage", "battery", "file_tray")
 NET_STYLES = ("dots", "lines", "both")
 BOOM_STYLES = ("ring", "sweep")
 DEFAULT_NET_STYLE = "dots"

@@ -1032,6 +1032,17 @@ class ConfigManager:
         cfg[key] = value
         self._save()
 
+    # Seção "file_tray_widget": enabled, show_on_startup, remember_position, position [x, y],
+    # card_shape [w, h], scale, scale_auto, desktop_mode, hotkey, view_mode, files
+    def get_file_tray(self, key: str, default: Any = None) -> Any:
+        cfg = self._data.get("file_tray_widget", {})
+        return cfg.get(key, default)
+
+    def set_file_tray(self, key: str, value: Any):
+        cfg = self._data.setdefault("file_tray_widget", {})
+        cfg[key] = value
+        self._save()
+
     def get_theme_choice(self, container_id: str) -> Optional[str]:
         """Tema visual escolhido para um container (ex.: 'keylock', 'mixer'); None = nunca escolheu."""
         themes = self._data.get("themes")

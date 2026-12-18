@@ -275,6 +275,8 @@ class RemoteControllerProxy(QObject):
     options_changed = Signal(object)
     ring_color_changed = Signal()
     phone_enabled_changed = Signal(bool)
+    view_mode_changed = Signal(str)
+    files_changed = Signal()
 
     def __init__(self, bridge: "RemoteServiceBridge", name: str, initial: dict[str, Any],
                  service=None, phone_service=None):
@@ -311,6 +313,12 @@ class RemoteControllerProxy(QObject):
 
     def minimal_layout(self) -> str:
         return str(self._state.get("minimal_layout", "auto"))
+
+    def view_mode(self) -> str:
+        return str(self._state.get("view_mode", "fan"))
+
+    def file_count(self) -> int:
+        return int(self._state.get("file_count", 0))
 
     @property
     def options(self):
@@ -476,6 +484,7 @@ class RemoteServiceBridge(QObject):
         self.performance_controller = RemoteControllerProxy(self, "performance", ctrls.get("performance", {}))
         self.storage_controller = RemoteControllerProxy(self, "storage", ctrls.get("storage", {}), service=ssvc)
         self.battery_controller = RemoteControllerProxy(self, "battery", ctrls.get("battery", {}), phone_service=psvc)
+        self.file_tray_controller = RemoteControllerProxy(self, "file_tray", ctrls.get("file_tray", {}))
         self._controllers = {
             "music": self.music_controller,
             "timer": self.timer_controller,
@@ -483,6 +492,7 @@ class RemoteServiceBridge(QObject):
             "performance": self.performance_controller,
             "storage": self.storage_controller,
             "battery": self.battery_controller,
+            "file_tray": self.file_tray_controller,
         }
 
     # --- Config Sync (Processo 2 envia patch ao Processo 1 em vez de tocar no disco!) ---
@@ -668,6 +678,11 @@ class RemoteServiceBridge(QObject):
                 ctrl._state["forecast_mode"] = str(args[0])
             elif sname == "midnight_theme_changed" and args:
                 ctrl._state["active_midnight_theme"] = str(args[0])
+            elif sname == "view_mode_changed" and args:
+                ctrl._state["view_mode"] = str(args[0])
+            elif sname == "files_changed":
+                files = config_manager.get_file_tray("files", [])
+                ctrl._state["file_count"] = len(files) if isinstance(files, list) else 0
             sig = getattr(ctrl, sname, None)
             if sig is not None:
                 sig.emit(*args)
@@ -730,6 +745,9 @@ class RemoteServiceBridge(QObject):
 
     def is_battery_enabled(self) -> bool:
         return bool(self._states.get("battery", False))
+
+    def is_file_tray_enabled(self) -> bool:
+        return bool(self._states.get("file_tray", False))
 
     def get_keylock_edge_offset(self) -> int:
         return int(self._keylock_edge_offset)

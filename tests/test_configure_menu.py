@@ -24,7 +24,7 @@ class ConfigureRequestRoutingTests(unittest.TestCase):
 
         bridge = HubServiceBridge.__new__(HubServiceBridge)
         QObject.__init__(bridge)
-        pages = ("music", "timer", "weather", "performance", "storage", "battery")
+        pages = ("music", "timer", "weather", "performance", "storage", "battery", "file_tray")
         for pid in pages:
             setattr(bridge, f"{pid}_controller", Ctl())
         got = []

@@ -19,6 +19,7 @@ from app.widgets.volume_mixer import init_volume_spec
 from app.widgets.performance import init_performance_skin_specs
 from app.widgets.storage import init_storage_spec
 from app.widgets.battery import init_battery_spec
+from app.widgets.file_tray import init_file_tray_spec
 from app.widgets.weather import init_weather_skin_specs
 from app.widgets.weather.specs import preview_city, use_city_service, use_midnight_theme
 from app.hub.base_page import BaseHubPage
@@ -359,6 +360,20 @@ class OverviewPage(BaseHubPage):
         self.battery_card.customize.connect(self.customize_requested.emit)
         self._cards.append(self.battery_card)
 
+        # 9. File Tray Widget Card
+        self.file_tray_card = WidgetCard(
+            widget_id="file_tray",
+            name=t("overview_card_file_tray"),
+            category="Widget",
+            skin_label=t("file_tray_skin_label"),
+            spec=init_file_tray_spec(),
+            is_active=self.bridge.is_file_tray_enabled(),
+            theme=self._theme,
+        )
+        self.file_tray_card.toggled.connect(self._on_card_toggled)
+        self.file_tray_card.customize.connect(self.customize_requested.emit)
+        self._cards.append(self.file_tray_card)
+
         self._card_looks: dict[str, tuple] = {}   # tipo -> (skin, rótulo, tema) mostrado no cartão
         for kind in ("music", "timer", "weather", "performance"):
             self._refresh_widget_card(kind)
@@ -434,6 +449,8 @@ class OverviewPage(BaseHubPage):
             self.bridge.set_storage_enabled(is_active)
         elif widget_id == "battery":
             self.bridge.set_battery_enabled(is_active)
+        elif widget_id == "file_tray":
+            self.bridge.set_file_tray_enabled(is_active)
 
     def _on_bridge_status_changed(self, widget_id: str, is_active: bool):
         for card in self._cards:
@@ -476,6 +493,8 @@ class OverviewPage(BaseHubPage):
             self.storage_card.retranslate_ui(name=t("overview_card_storage"), skin_label=t("storage_skin_label"))
         if hasattr(self, "battery_card"):
             self.battery_card.retranslate_ui(name=t("overview_card_battery"), skin_label=t("battery_skin_label"))
+        if hasattr(self, "file_tray_card"):
+            self.file_tray_card.retranslate_ui(name=t("overview_card_file_tray"), skin_label=t("file_tray_skin_label"))
         if hasattr(self, "anchor_card"):
             self._retranslate_anchor_card()
         if hasattr(self, "skin_switch_card"):

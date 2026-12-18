@@ -35,6 +35,7 @@ _CTRL_ATTRS = {
     "performance": "performance_controller",
     "storage": "storage_controller",
     "battery": "battery_controller",
+    "file_tray": "file_tray_controller",
 }
 
 
@@ -295,7 +296,7 @@ class HubIpcServer(QObject):
                     info["available_skins"] = list(avail.keys())
                 elif isinstance(avail, (list, tuple, set)):
                     info["available_skins"] = list(avail)
-            for extra in ("active_midnight_theme", "units", "forecast_mode", "minimal_color", "minimal_layout", "options"):
+            for extra in ("active_midnight_theme", "units", "forecast_mode", "minimal_color", "minimal_layout", "options", "view_mode", "file_count"):
                 if hasattr(c, extra):
                     val = getattr(c, extra)
                     info[extra] = serialize_value(val() if callable(val) else val)
@@ -318,6 +319,7 @@ class HubIpcServer(QObject):
                 "performance": b.is_performance_enabled(),
                 "storage": b.is_storage_enabled(),
                 "battery": b.is_battery_enabled(),
+                "file_tray": b.is_file_tray_enabled(),
             },
             "keylock_edge_offset": b.get_keylock_edge_offset(),
             "controllers": ctrls,
@@ -417,6 +419,8 @@ class HubIpcServer(QObject):
                         "desktop_mode_changed", "remember_position_changed", "configure_requested"),
             "battery": ("status_changed", "options_changed", "ring_color_changed", "phone_enabled_changed",
                         "scale_changed", "desktop_mode_changed", "remember_position_changed", "configure_requested"),
+            "file_tray": ("status_changed", "view_mode_changed", "files_changed",
+                          "scale_changed", "desktop_mode_changed", "remember_position_changed", "configure_requested"),
         }
         for name, sigs in ctrl_signals.items():
             ctrl = self._ctrl(name)

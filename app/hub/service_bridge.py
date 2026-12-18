@@ -24,6 +24,7 @@ from app.widgets.volume_mixer.mixer_flyout import VolumeMixerFlyout
 from app.widgets.performance.performance_controller import PerformanceWidgetController
 from app.widgets.storage.storage_controller import StorageWidgetController
 from app.widgets.battery.battery_controller import BatteryWidgetController
+from app.widgets.file_tray.file_tray_controller import FileTrayWidgetController
 from app.widgets.weather.weather_controller import WeatherWidgetController
 
 
@@ -134,6 +135,10 @@ class HubServiceBridge(QObject):
         # 5d. Módulo de Baterias (leitura dos periféricos só roda com o cartão na tela)
         self.battery_controller = BatteryWidgetController()
         self.battery_controller.status_changed.connect(self._on_battery_status_changed)
+
+        # 5e. Módulo da Bandeja de Arquivos (File Tray)
+        self.file_tray_controller = FileTrayWidgetController()
+        self.file_tray_controller.status_changed.connect(self._on_file_tray_status_changed)
         self._wire_configure_requests()
 
         # 6. Serviço Global de Atalhos (Hotkeys)
@@ -150,13 +155,15 @@ class HubServiceBridge(QObject):
             "performance": bool(config_manager.get_performance("show_on_startup", False)),
             "storage": bool(config_manager.get_storage("show_on_startup", False)),
             "battery": bool(config_manager.get_battery("show_on_startup", False)),
+            "file_tray": bool(config_manager.get_file_tray("show_on_startup", False)),
         }
 
     def _wire_configure_requests(self):
         """"Configurar" no menu de cada widget abre o Hub na página dele."""
         for page_id, controller in (("music", self.music_controller), ("timer", self.timer_controller),
                                     ("weather", self.weather_controller), ("performance", self.performance_controller),
-                                    ("storage", self.storage_controller), ("battery", self.battery_controller)):
+                                    ("storage", self.storage_controller), ("battery", self.battery_controller),
+                                    ("file_tray", self.file_tray_controller)):
             controller.configure_requested.connect(lambda _p=page_id: self.configure_widget_requested.emit(_p))
 
     def start_all(self):
@@ -181,6 +188,9 @@ class HubServiceBridge(QObject):
 
         if config_manager.get_battery("show_on_startup", False):
             self.battery_controller.start()
+
+        if config_manager.get_file_tray("show_on_startup", False):
+            self.file_tray_controller.start()
 
     # --- Atalhos Globais e Ações de Toggle ---
 
@@ -208,6 +218,10 @@ class HubServiceBridge(QObject):
         # Battery Widget (padrão Win+Alt+E; Win+Alt+B é do HDR do Windows)
         battery_hk = config_manager.get_battery("hotkey", "Win+Alt+E")
         self.hotkey_service.register("battery_toggle", battery_hk, self.toggle_battery_widget)
+
+        # File Tray Widget (padrão Win+Alt+F)
+        file_tray_hk = config_manager.get_file_tray("hotkey", "Win+Alt+F")
+        self.hotkey_service.register("file_tray_toggle", file_tray_hk, self.toggle_file_tray_widget)
 
         # Volume Mixer (padrão Win+Alt+V)
         vol_hk = config_manager.get_volume_hotkey("Win+Alt+V")
@@ -281,6 +295,15 @@ class HubServiceBridge(QObject):
             self.battery_controller.skin.raise_()
             self.battery_controller.skin.activateWindow()
 
+    def toggle_file_tray_widget(self):
+        """Alterna a visibilidade da Bandeja de Arquivos."""
+        if self.file_tray_controller.is_shown():
+            self.set_file_tray_enabled(False)
+        else:
+            self.set_file_tray_enabled(True)
+            self.file_tray_controller.skin.raise_()
+            self.file_tray_controller.skin.activateWindow()
+
     def toggle_volume_mixer(self):
         """Alterna a visibilidade do Volume Mixer."""
         if self.volume_flyout.isVisible():
@@ -311,6 +334,10 @@ class HubServiceBridge(QObject):
     def set_battery_hotkey(self, hotkey: str):
         config_manager.set_battery("hotkey", hotkey)
         self.hotkey_service.register("battery_toggle", hotkey, self.toggle_battery_widget)
+
+    def set_file_tray_hotkey(self, hotkey: str):
+        config_manager.set_file_tray("hotkey", hotkey)
+        self.hotkey_service.register("file_tray_toggle", hotkey, self.toggle_file_tray_widget)
 
     def update_volume_hotkey(self, hotkey: str):
         config_manager.set_volume_hotkey(hotkey)
@@ -742,6 +769,38 @@ class HubServiceBridge(QObject):
         config_manager.set_battery("position", [x, y])
         self.battery_controller.remember_position_changed.emit(True)
 
+    # --- Controles do File Tray Widget ---
+
+    def set_file_tray_enabled(self, enabled: bool):
+        self._states["file_tray"] = enabled
+        config_manager.set_file_tray("enabled", enabled)
+        if enabled:
+            self.file_tray_controller.show()
+        else:
+            self.file_tray_controller.hide()
+        self.status_changed.emit("file_tray", enabled)
+
+    def is_file_tray_enabled(self) -> bool:
+        return self._states.get("file_tray", False)
+
+    def _on_file_tray_status_changed(self, is_active: bool):
+        self._states["file_tray"] = is_active
+        self.status_changed.emit("file_tray", is_active)
+
+    def move_file_tray_to_screen_position(self, pos_key: str):
+        """Posiciona o cartão da Bandeja num dos quadrantes da tela."""
+        app = QApplication.instance()
+        if not app or not app.primaryScreen():
+            return
+        w, h = self.file_tray_controller.skin.card_size()
+        x, y = self._calc_coords(app.primaryScreen().availableGeometry(), w, h, pos_key, 24)
+        self.file_tray_controller.settle()
+        self._leave_anchor_group(self.file_tray_controller.skin)
+        self.file_tray_controller.skin.glide_card_to(x, y)
+        config_manager.set_file_tray("remember_position", True)
+        config_manager.set_file_tray("position", [x, y])
+        self.file_tray_controller.remember_position_changed.emit(True)
+
     def on_theme_changed(self, theme=None):
         """Notifica os widgets sobre alterações de tema global.
 
@@ -804,6 +863,11 @@ class HubServiceBridge(QObject):
             _fade_card(self.battery_controller.skin)
             invalidate_card_theme()
             self.battery_controller.skin.update()
+        if hasattr(self, "file_tray_controller") and self.file_tray_controller:
+            from app.widgets.file_tray.file_tray_card import invalidate_card_theme as invalidate_file_tray_theme
+            _fade_card(self.file_tray_controller.skin)
+            invalidate_file_tray_theme()
+            self.file_tray_controller.skin.update()
 
     def on_windows_mode_changed(self):
         """
@@ -828,6 +892,8 @@ class HubServiceBridge(QObject):
             self.storage_controller.stop()
         if hasattr(self, "battery_controller") and self.battery_controller:
             self.battery_controller.stop()
+        if hasattr(self, "file_tray_controller") and self.file_tray_controller:
+            self.file_tray_controller.stop()
         worker = getattr(getattr(self, "music_controller", None), "media_worker", None)
         if worker is not None:
             try:

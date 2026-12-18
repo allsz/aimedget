@@ -292,7 +292,7 @@ class _FakeBridge(QObject):
         super().__init__()
         self._states = {
             "music_vinyl": True, "keys_osd": True, "vol_mixer": True,
-            "timer": False, "weather": True, "performance": True, "storage": False, "battery": True,
+            "timer": False, "weather": True, "performance": True, "storage": False, "battery": True, "file_tray": False,
         }
         self._edge = 24
         self.music_controller = _FakeCtrl("vinyl")
@@ -301,6 +301,7 @@ class _FakeBridge(QObject):
         self.performance_controller = _FakeCtrl("minimal")
         self.storage_controller = _FakeCtrl("default", service=_FakeStorageSvc())
         self.battery_controller = _FakeCtrl("default", phone_service=_FakePhoneSvc())
+        self.file_tray_controller = _FakeCtrl("default")
         self.theme_applied = []
 
     def is_music_widget_enabled(self): return self._states["music_vinyl"]
@@ -311,6 +312,7 @@ class _FakeBridge(QObject):
     def is_performance_enabled(self): return self._states["performance"]
     def is_storage_enabled(self): return self._states["storage"]
     def is_battery_enabled(self): return self._states["battery"]
+    def is_file_tray_enabled(self): return self._states["file_tray"]
     def get_keylock_edge_offset(self): return self._edge
     def set_keylock_edge_offset(self, v): self._edge = int(v)
 
@@ -421,7 +423,7 @@ class HubIpcMultiProcessTests(unittest.TestCase):
             win.resize(960, 640)
             win.show()
             _pump(80)
-            for key in ("ov", "music", "keys", "vol", "timer", "weather", "performance", "storage", "battery", "gen"):
+            for key in ("ov", "music", "keys", "vol", "timer", "weather", "performance", "storage", "battery", "file_tray", "gen"):
                 win.sidebar.select_page(key)
                 _pump(30)
                 self.assertIn(key, win._pages_by_key)

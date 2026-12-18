@@ -525,7 +525,8 @@ class AimedgetHubWindow(QMainWindow):
             "performance": 6,
             "storage": 7,
             "battery": 8,
-            "gen": 9,
+            "file_tray": 9,
+            "gen": 10,
         }
         self._pages_by_key: dict[str, QWidget] = {}
         self._page_factories = {
@@ -538,6 +539,7 @@ class AimedgetHubWindow(QMainWindow):
             "performance": self._make_performance_page,
             "storage": self._make_storage_page,
             "battery": self._make_battery_page,
+            "file_tray": self._make_file_tray_page,
             "gen": self._make_gen_page,
         }
 
@@ -557,6 +559,7 @@ class AimedgetHubWindow(QMainWindow):
         self.sidebar.set_badge_count("performance", 0)
         self.sidebar.set_badge_count("storage", 0)
         self.sidebar.set_badge_count("battery", 0)
+        self.sidebar.set_badge_count("file_tray", 0)
         self.sidebar.set_badge_count("gen", 0)
 
         bridge = get_service_bridge()
@@ -599,6 +602,10 @@ class AimedgetHubWindow(QMainWindow):
     def _make_battery_page(self):
         from app.hub.battery_page import BatteryPage
         return BatteryPage(theme=self._current_theme, parent=self.stack)
+
+    def _make_file_tray_page(self):
+        from app.hub.file_tray_page import FileTrayPage
+        return FileTrayPage(theme=self._current_theme, parent=self.stack)
 
     def _make_gen_page(self):
         from app.core.i18n import i18n
@@ -671,6 +678,10 @@ class AimedgetHubWindow(QMainWindow):
         return self._get_page("battery")
 
     @property
+    def page_file_tray(self):
+        return self._get_page("file_tray")
+
+    @property
     def page_gen(self):
         return self._get_page("gen")
 
@@ -697,6 +708,7 @@ class AimedgetHubWindow(QMainWindow):
             "performance": "performance",
             "storage": "storage",
             "battery": "battery",
+            "file_tray": "file_tray",
         }
         target_page = target_map.get(widget_id, "ov")
         self.sidebar.select_page(target_page)
