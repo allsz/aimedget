@@ -206,7 +206,12 @@ class FileTrayCard(FloatingCard):
     # --- Pintura ---
 
     def paint_card_content(self, p: QPainter, rect: QRectF, now: float):
-        paint_file_tray_card(p, rect, self.state, theme=card_theme())
+        s = self._render_scale() or 1.0
+        p.save()
+        p.translate(rect.topLeft())
+        p.scale(s, s)
+        paint_file_tray_card(p, QRectF(0.0, 0.0, self._card_w, self._card_h), self.state, theme=card_theme())
+        p.restore()
 
     # --- Ações de dados & modo ---
 
