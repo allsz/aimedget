@@ -422,7 +422,7 @@ def compute_layout(w: float, h: float, state: FileTrayState, items_override=None
         fan_bot = batch_rect.top() - 8.0
         fan_h = max(60.0, fan_bot - fan_top)
         fan_w = max(80.0, w - left_pad - right_pad)
-        fan_cx = left_pad + fan_w * 0.5
+        fan_cx = w * 0.5 if (band in ("square", "compact") and len(groups) <= 2) else (left_pad + fan_w * 0.5)
 
         if band == "vertical":
             card_w = min(110.0, fan_w - 10.0)
@@ -648,25 +648,46 @@ def _paint_empty_state(p: QPainter, w: float, h: float, band: str, pal: TrayPale
         return
 
     box_s = 44.0 if h >= 180.0 else 34.0
-    cx, cy = w * 0.5, h * 0.43
-    box = QRectF(cx - box_s * 0.5, cy - box_s * 0.5, box_s, box_s)
+    title_f = _font(12.5, QFont.Weight.DemiBold)
+    sub_f = _font(10.5)
+    title_h = QFontMetricsF(title_f).height()
+    gap1 = 11.0
+    show_sub = h >= 170.0
+    sub_w = max(40.0, w - 36.0)
+    sub_text = t("file_tray_empty_sub")
+    sub_h = 0.0
+    if show_sub:
+        sub_bounds = QFontMetricsF(sub_f).boundingRect(
+            QRectF(0.0, 0.0, sub_w, 60.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap,
+            sub_text,
+        )
+        sub_h = sub_bounds.height()
+    gap2 = 6.0 if show_sub else 0.0
+
+    block_h = box_s + gap1 + title_h + gap2 + sub_h
+    top_y = (h - block_h) * 0.5
+    cx = w * 0.5
+
+    box = QRectF(cx - box_s * 0.5, top_y, box_s, box_s)
     p.setBrush(pal.inset)
     p.setPen(QPen(icon_col, 1.3, Qt.PenStyle.DashLine))
     p.drawRoundedRect(box, 14.0, 14.0)
     _paint_plus_icon(p, box.center(), 7.5, icon_col)
 
-    p.setFont(_font(12.5, QFont.Weight.DemiBold))
+    title_y = box.bottom() + gap1
+    p.setFont(title_f)
     p.setPen(pal.text)
     title = t("file_tray_drop_release") if glow > 0.4 else t("file_tray_empty_title")
-    p.drawText(QRectF(16.0, box.bottom() + 10.0, w - 32.0, 18.0), Qt.AlignmentFlag.AlignHCenter, title)
+    p.drawText(QRectF(16.0, title_y, w - 32.0, title_h + 2.0), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, title)
 
-    if h >= 170.0:
-        p.setFont(_font(10.5))
+    if show_sub:
+        p.setFont(sub_f)
         p.setPen(pal.mute)
         p.drawText(
-            QRectF(18.0, box.bottom() + 30.0, w - 36.0, 32.0),
+            QRectF(18.0, title_y + title_h + gap2, sub_w, sub_h + 4.0),
             Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap,
-            t("file_tray_empty_sub"),
+            sub_text,
         )
 
 
@@ -791,15 +812,8 @@ def _paint_mode_dots(p: QPainter, layout: TrayLayout, state: FileTrayState, pal:
 
 def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette, items_override=None):
     items = state.items if items_override is None else items_override
-    # Alça sutil indicando área de mover o widget
-    grip_r = QRectF(14.0, 16.0, 14.0, 3.0)
-    p.setPen(Qt.PenStyle.NoPen)
-    grip_col = QColor(pal.mute)
-    grip_col.setAlpha(115)
-    p.setBrush(grip_col)
-    p.drawRoundedRect(grip_r, 1.5, 1.5)
 
-    # Texto de resumo no topo (com espaço total recuperado sem o chip textual!)
+    # Texto de resumo no topo
     sel_n = len(state.clear_snapshot_selected if items_override is not None else state.selected_keys)
     total_n = len(items)
     if sel_n > 0:
@@ -807,11 +821,12 @@ def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: Tr
     else:
         lbl = f"{total_n} · {format_size(state.total_bytes(items))}"
 
+    left_x = 16.0
     right_edge = layout.clear_btn_rect.left() - 6.0
     p.setFont(_font(10.8, QFont.Weight.Medium))
     p.setPen(pal.accent if sel_n > 0 else pal.mute)
     p.drawText(
-        QRectF(grip_r.right() + 7.0, 8.0, max(20.0, right_edge - grip_r.right() - 7.0), 20.0),
+        QRectF(left_x, 8.0, max(20.0, right_edge - left_x), 20.0),
         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
         lbl,
     )
@@ -828,14 +843,6 @@ def _paint_header(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: Tr
 
 def _paint_fan_cards_only(p: QPainter, layout: TrayLayout, state: FileTrayState, pal: TrayPalette, interactive: bool = True):
     pop = state.enter_pop.x
-
-    # Alça esquerda na barra horizontal
-    if layout.band == "horizontal":
-        grip_col = QColor(pal.mute)
-        grip_col.setAlpha(110)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(grip_col)
-        p.drawRoundedRect(QRectF(10.0, (layout.header_rect.height() - 24.0) * 0.5, 3.5, 24.0), 1.8, 1.8)
 
     # Desenha em ordem natural, mas o card focado (hover_progress > 0.35) sobe para frente com borda inteira visível
     ordered = sorted(
