@@ -38,7 +38,7 @@ from app.widgets.file_tray.tray_state import DampedSpring, ExtGroup
 CARD_W = 58.0
 CARD_H = round(CARD_W * DOC_ASPECT)   # 76.0
 OVERLAY_W = 360
-OVERLAY_H = 220
+OVERLAY_H = 236
 CURSOR_ANCHOR_X = OVERLAY_W * 0.5
 CURSOR_ANCHOR_Y = OVERLAY_H - 52.0    # espaço generoso acima do ponteiro para a órbita e o tilt
 
@@ -191,7 +191,7 @@ class DragPhysicsEngine:
 
         mid = (n - 1) * 0.5
         speed = abs(self.vx)
-        base_y = anchor_y - 64.0
+        base_y = anchor_y - 74.0
         arc_spread = 42.0 + min(10.0, speed * 0.01)
 
         out: list[CardPose] = []
@@ -259,6 +259,33 @@ def _apply_win32_click_through(hwnd: int):
             hwnd, HWND_TOPMOST, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         )
+    except Exception:
+        pass
+
+
+def _keep_above_drag_image(hwnd: int):
+    """
+    Apps como WhatsApp/Chrome criam uma janela `SysDragImage` (TOPMOST) DEPOIS do início do `QDrag`,
+    ficando por cima do nosso overlay. Se alguma janela subiu acima de nós na pilha TOPMOST,
+    voltamos ao topo sem ativar nem interceptar cliques (`SWP_NOACTIVATE` + `WS_EX_TRANSPARENT`).
+    """
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        import ctypes
+
+        GW_HWNDPREV = 3
+        HWND_TOPMOST = -1
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_NOACTIVATE = 0x0010
+
+        user32 = ctypes.windll.user32
+        if user32.GetWindow(hwnd, GW_HWNDPREV):
+            user32.SetWindowPos(
+                hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
     except Exception:
         pass
 
@@ -345,6 +372,7 @@ class DragPhysicsOverlay(QWidget):
             cur = QCursor.pos()
             self.engine.set_cursor(float(cur.x()), float(cur.y()))
             self._move_to_cursor(cur.x(), cur.y())
+            _keep_above_drag_image(int(self.winId()))
 
         self.engine.step(dt)
         if self.engine.done():
