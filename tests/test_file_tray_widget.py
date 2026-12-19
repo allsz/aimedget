@@ -379,6 +379,35 @@ class TestFileTrayCardWidget(unittest.TestCase):
         prop = ctypes.windll.user32.GetPropW(int(card.winId()), "OleDropTargetInterface")
         self.assertNotEqual(prop, 0)
 
+    def test_win_shell_drag_data_object_attaches_hdrop_and_transparent_image(self):
+        import ctypes
+        import sys
+
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        from app.services.win_shell_drag import (
+            CF_HDROP,
+            create_shell_file_data_object,
+            query_data_object_has_format,
+            release_com_object,
+        )
+
+        ctypes.windll.ole32.OleInitialize(None)
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+            tf.write(b"%PDF-1.4")
+            path = tf.name
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+
+        p_data = create_shell_file_data_object([path])
+        self.assertIsNotNone(p_data)
+        self.addCleanup(lambda: release_com_object(p_data))
+
+        cf_dib = ctypes.windll.user32.RegisterClipboardFormatW("DragImageBits")
+        cf_ddt = ctypes.windll.user32.RegisterClipboardFormatW("DisableDragText")
+        self.assertTrue(query_data_object_has_format(p_data, CF_HDROP))
+        self.assertTrue(query_data_object_has_format(p_data, cf_dib))
+        self.assertTrue(query_data_object_has_format(p_data, cf_ddt))
+
 
 if __name__ == "__main__":
     unittest.main()
