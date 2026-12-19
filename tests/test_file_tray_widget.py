@@ -379,34 +379,30 @@ class TestFileTrayCardWidget(unittest.TestCase):
         prop = ctypes.windll.user32.GetPropW(int(card.winId()), "OleDropTargetInterface")
         self.assertNotEqual(prop, 0)
 
-    def test_win_shell_drag_data_object_attaches_hdrop_and_transparent_image(self):
-        import ctypes
-        import sys
+    def test_native_drag_image_dodges_cards_to_the_side_without_overshoot(self):
+        groups = group_items(_sample_items(), max_cards=4)
+        eng = DragPhysicsEngine(groups, cursor_x=400.0, cursor_y=300.0, animated=True)
+        for _ in range(25):
+            eng.step(0.016)
 
-        if sys.platform != "win32":
-            self.skipTest("Windows only")
-        from app.services.win_shell_drag import (
-            CF_HDROP,
-            create_shell_file_data_object,
-            query_data_object_has_format,
-            release_com_object,
-        )
+        base_x = eng.poses()[0].x
+        eng.set_native_drag_visible(True)
+        target_dodge = eng.dodge_x.target
+        self.assertGreater(target_dodge, 100.0)
 
-        ctypes.windll.ole32.OleInitialize(None)
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-            tf.write(b"%PDF-1.4")
-            path = tf.name
-        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        max_dx = 0.0
+        for _ in range(60):
+            eng.step(0.016)
+            max_dx = max(max_dx, eng.dodge_x.x)
+        # Sem overshoot e deslocado suavemente para a direita (ao lado do SysDragImage)
+        self.assertLessEqual(max_dx, target_dodge + 0.25)
+        self.assertGreater(eng.poses()[0].x, base_x + 100.0)
 
-        p_data = create_shell_file_data_object([path])
-        self.assertIsNotNone(p_data)
-        self.addCleanup(lambda: release_com_object(p_data))
-
-        cf_dib = ctypes.windll.user32.RegisterClipboardFormatW("DragImageBits")
-        cf_ddt = ctypes.windll.user32.RegisterClipboardFormatW("DisableDragText")
-        self.assertTrue(query_data_object_has_format(p_data, CF_HDROP))
-        self.assertTrue(query_data_object_has_format(p_data, cf_dib))
-        self.assertTrue(query_data_object_has_format(p_data, cf_ddt))
+        # Saindo do alvo: volta suavemente para a posição normal acima do ponteiro
+        eng.set_native_drag_visible(False)
+        for _ in range(60):
+            eng.step(0.016)
+        self.assertAlmostEqual(eng.dodge_x.x, 0.0, delta=0.2)
 
 
 if __name__ == "__main__":

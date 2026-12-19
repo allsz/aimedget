@@ -37,16 +37,17 @@ from app.widgets.file_tray.tray_state import DampedSpring, ExtGroup
 
 CARD_W = 58.0
 CARD_H = round(CARD_W * DOC_ASPECT)   # 76.0
-OVERLAY_W = 360
-OVERLAY_H = 236
-CURSOR_ANCHOR_X = OVERLAY_W * 0.5
-CURSOR_ANCHOR_Y = OVERLAY_H - 52.0    # espaço generoso acima do ponteiro para a órbita e o tilt
+OVERLAY_W = 540
+OVERLAY_H = 240
+CURSOR_ANCHOR_X = 200.0
+CURSOR_ANCHOR_Y = OVERLAY_H - 52.0    # espaço generoso acima e à direita do ponteiro para órbita, tilt e desvio
 
 PICKUP_DUR_S = 0.28
 DROP_DUR_S = 0.28
 CANCEL_DUR_S = 0.24
 BRAKE_TAU_S = 0.28
 BRAKE_ZETA = 1.08
+NATIVE_DRAG_POLL_S = 0.08             # checagem leve (~12 Hz) de SysDragImage, custo zero no DWM
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -114,9 +115,28 @@ class DragPhysicsEngine:
         self.tilt = DampedSpring(0.0, tau=BRAKE_TAU_S, zeta=BRAKE_ZETA, eps=0.02)
         self.lag_x = DampedSpring(0.0, tau=BRAKE_TAU_S * 0.9, zeta=BRAKE_ZETA, eps=0.05)
 
+        # Desvio lateral suave quando o Windows/WhatsApp exibe o balão nativo (`SysDragImage`)
+        self.native_drag_visible: bool = False
+        self.dodge_x = DampedSpring(0.0, tau=0.22, zeta=BRAKE_ZETA, eps=0.05)
+        self.dodge_y = DampedSpring(0.0, tau=0.22, zeta=BRAKE_ZETA, eps=0.05)
+
     def set_cursor(self, x: float, y: float):
         self.cursor_x = float(x)
         self.cursor_y = float(y)
+
+    def set_native_drag_visible(self, visible: bool):
+        visible = bool(visible)
+        if visible == self.native_drag_visible:
+            return
+        self.native_drag_visible = visible
+        if visible and self.groups:
+            n = len(self.groups)
+            cluster_half_w = (n - 1) * 21.0 + CARD_W * 0.5
+            self.dodge_x.set(cluster_half_w + 58.0, animate=self.animated)
+            self.dodge_y.set(16.0, animate=self.animated)
+        else:
+            self.dodge_x.set(0.0, animate=self.animated)
+            self.dodge_y.set(0.0, animate=self.animated)
 
     def finish(self, dropped: bool):
         if self.phase in ("drop", "cancel", "done"):
@@ -166,6 +186,8 @@ class DragPhysicsEngine:
             self.lag_x.set(raw_lag, animate=self.animated)
             self.tilt.step(dt)
             self.lag_x.step(dt)
+            self.dodge_x.step(dt)
+            self.dodge_y.step(dt)
             self.orbit_angle += dt * 1.15
         else:
             # Em drop/cancel o tilt continua assentando sem overshoot
@@ -173,6 +195,8 @@ class DragPhysicsEngine:
             self.lag_x.set(0.0, animate=True)
             self.tilt.step(dt)
             self.lag_x.step(dt)
+            self.dodge_x.step(dt)
+            self.dodge_y.step(dt)
 
         if self.phase in ("pickup", "drop", "cancel"):
             self.phase_t += dt
@@ -191,14 +215,15 @@ class DragPhysicsEngine:
 
         mid = (n - 1) * 0.5
         speed = abs(self.vx)
-        base_y = anchor_y - 74.0
+        base_x = anchor_x + self.dodge_x.x
+        base_y = anchor_y - 64.0 + self.dodge_y.x
         arc_spread = 42.0 + min(10.0, speed * 0.01)
 
         out: list[CardPose] = []
         for i, grp in enumerate(self.groups):
             off = i - mid
             sway = math.sin(self.orbit_angle * 1.4 + i * 0.9) * 3.2
-            x = anchor_x + off * arc_spread + self.lag_x.x * (1.0 + abs(off) * 0.14)
+            x = base_x + off * arc_spread + self.lag_x.x * (1.0 + abs(off) * 0.14)
             y = base_y + abs(off) * 7.0 + sway
             rot = off * 7.5 + self.tilt.x * (1.0 + off * 0.08)
             scale = 1.0
@@ -263,31 +288,21 @@ def _apply_win32_click_through(hwnd: int):
         pass
 
 
-def _keep_above_drag_image(hwnd: int):
+def _detect_native_drag_image() -> bool:
     """
-    Apps como WhatsApp/Chrome criam uma janela `SysDragImage` (TOPMOST) DEPOIS do início do `QDrag`,
-    ficando por cima do nosso overlay. Se alguma janela subiu acima de nós na pilha TOPMOST,
-    voltamos ao topo sem ativar nem interceptar cliques (`SWP_NOACTIVATE` + `WS_EX_TRANSPARENT`).
+    Detecta de forma somente-leitura (~2 µs, zero SetWindowPos) se o Windows Shell / Chrome / WhatsApp
+    está exibindo o balão nativo `SysDragImage` para cedermos espaço suavemente ao lado dele.
     """
-    if sys.platform != "win32" or not hwnd:
-        return
+    if sys.platform != "win32":
+        return False
     try:
         import ctypes
 
-        GW_HWNDPREV = 3
-        HWND_TOPMOST = -1
-        SWP_NOMOVE = 0x0002
-        SWP_NOSIZE = 0x0001
-        SWP_NOACTIVATE = 0x0010
-
         user32 = ctypes.windll.user32
-        if user32.GetWindow(hwnd, GW_HWNDPREV):
-            user32.SetWindowPos(
-                hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
+        hwnd = user32.FindWindowW("SysDragImage", None)
+        return bool(hwnd and user32.IsWindowVisible(hwnd))
     except Exception:
-        pass
+        return False
 
 
 class DragPhysicsOverlay(QWidget):
@@ -326,6 +341,7 @@ class DragPhysicsOverlay(QWidget):
             animated=animations_enabled(),
         )
         self._last_ts = time.perf_counter()
+        self._last_native_poll = 0.0
         self._finished = False
 
         self._clock = FrameTimer(self)
@@ -372,7 +388,9 @@ class DragPhysicsOverlay(QWidget):
             cur = QCursor.pos()
             self.engine.set_cursor(float(cur.x()), float(cur.y()))
             self._move_to_cursor(cur.x(), cur.y())
-            _keep_above_drag_image(int(self.winId()))
+            if now - self._last_native_poll >= NATIVE_DRAG_POLL_S:
+                self._last_native_poll = now
+                self.engine.set_native_drag_visible(_detect_native_drag_image())
 
         self.engine.step(dt)
         if self.engine.done():

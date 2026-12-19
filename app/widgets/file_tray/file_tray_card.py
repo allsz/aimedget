@@ -28,7 +28,6 @@ from app.core.i18n import t
 from app.core.refresh_rate import refresh_interval_ms
 from app.core.widget_animator import animations_enabled
 from app.hub.theme import HubTheme, resolve_theme
-from app.services.win_shell_drag import run_shell_file_drag
 from app.ui_components.floating_card import AMBIENT_FRAME_MS, FloatingCard
 from app.ui_components.fluent_menu import FluentMusicMenu
 from app.ui_components.menu_action_bar import ActionBarItem
@@ -313,6 +312,16 @@ class FileTrayCard(FloatingCard):
             self.update()
             return
 
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(it.path) for it in valid])
+
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        blank = QPixmap(1, 1)
+        blank.fill(Qt.GlobalColor.transparent)
+        drag.setPixmap(blank)
+        drag.setHotSpot(QPoint(0, 0))
+
         groups = group_items(valid, max_cards=4)
         center_global = QPointF(self.mapToGlobal(self.card_rect().center().toPoint()))
         overlay = DragPhysicsOverlay(groups=groups, origin_global=center_global, theme=card_theme())
@@ -320,21 +329,8 @@ class FileTrayCard(FloatingCard):
         self._dragging_out = True
         try:
             overlay.start()
-            # Usa SHDoDragDrop + IDragSourceHelper2 (imagem 1x1 transparente + sem balão "Copiar")
-            # para evitar que o ícone genérico do Windows Shell cubra nossos cards sobre WhatsApp/Chrome.
-            dropped = run_shell_file_drag(int(self.winId()), [it.path for it in valid])
-            if dropped is None:
-                mime = QMimeData()
-                mime.setUrls([QUrl.fromLocalFile(it.path) for it in valid])
-                drag = QDrag(self)
-                drag.setMimeData(mime)
-                blank = QPixmap(1, 1)
-                blank.fill(Qt.GlobalColor.transparent)
-                drag.setPixmap(blank)
-                drag.setHotSpot(QPoint(0, 0))
-                result = drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
-                dropped = result != Qt.DropAction.IgnoreAction
-            overlay.finish(dropped=bool(dropped))
+            result = drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
+            overlay.finish(dropped=(result != Qt.DropAction.IgnoreAction))
         finally:
             self._dragging_out = False
             self._press_intent = None
