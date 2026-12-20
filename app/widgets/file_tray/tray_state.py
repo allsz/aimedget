@@ -12,6 +12,11 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from app.core.i18n import t
+from app.widgets.file_tray.tray_archive import (
+    ARCHIVE_FORMAT_ZIP,
+    SUPPORTED_ARCHIVE_FORMATS,
+    is_managed_archive_path,
+)
 
 DEFAULT_SHAPE = (280.0, 252.0)
 FREE_MIN_SHAPE = (144.0, 64.0)
@@ -19,6 +24,11 @@ FREE_MAX_SHAPE = (640.0, 540.0)
 
 VIEW_FAN = "fan"
 VIEW_HYBRID = "hybrid"
+
+ARCHIVE_IDLE = "idle"
+ARCHIVE_PICK_FORMAT = "pick_format"
+ARCHIVE_NAMING = "naming"
+ARCHIVE_COMPRESSING = "compressing"
 
 MAX_VISIBLE_GROUPS = 4
 
@@ -51,6 +61,9 @@ EXT_ACCENTS: dict[str, str] = {
     "ZIP": "#8D6E63",
     "RAR": "#8D6E63",
     "7Z": "#8D6E63",
+    "TGZ": "#8D6E63",
+    "TAR": "#8D6E63",
+    "GZ": "#8D6E63",
     "DIR": "#FFB74D",
 }
 
@@ -64,6 +77,8 @@ def ext_label_for(path: str, is_dir: bool = False) -> str:
     """Rótulo curto da extensão (até 4 caracteres) para o mini-card."""
     if is_dir:
         return "DIR"
+    if str(path).lower().endswith(".tar.gz"):
+        return "TGZ"
     _, raw_ext = os.path.splitext(path)
     clean = raw_ext.lstrip(".").upper()
     if not clean:
@@ -103,13 +118,14 @@ class TrayItem:
     size_bytes: int
     is_dir: bool = False
     missing: bool = False
+    is_generated_archive: bool = False
 
     @property
     def key(self) -> str:
         return norm_key(self.path)
 
 
-def item_from_path(path: str) -> TrayItem:
+def item_from_path(path: str, is_generated_archive: Optional[bool] = None) -> TrayItem:
     """Cria um `TrayItem` inspecionando o caminho no disco (sem falhar se indisponível)."""
     cleaned = os.path.normpath(str(path))
     name = os.path.basename(cleaned.rstrip("\\/")) or cleaned
@@ -121,6 +137,7 @@ def item_from_path(path: str) -> TrayItem:
             size_bytes = int(os.path.getsize(cleaned))
         except OSError:
             size_bytes = 0
+    generated = is_managed_archive_path(cleaned) if is_generated_archive is None else bool(is_generated_archive)
     return TrayItem(
         path=cleaned,
         name=name,
@@ -128,6 +145,7 @@ def item_from_path(path: str) -> TrayItem:
         size_bytes=size_bytes,
         is_dir=is_dir,
         missing=not exists,
+        is_generated_archive=generated,
     )
 
 
@@ -257,6 +275,15 @@ class FileTrayState:
         # Lado das 2 bolinhas verticais (encostadas na borda mais próxima da tela: 'right' ou 'left')
         self.edge_side: str = "right"
 
+        # Estado de compressão inline no rodapé (idle -> pick_format -> naming -> compressing)
+        self.archive_phase: str = ARCHIVE_IDLE
+        self.archive_format: str = ARCHIVE_FORMAT_ZIP
+        self.archive_progress: float = 0.0
+        self.archive_error: str = ""
+        self.archive_error_t: float = 0.0
+        self.archive_morph = DampedSpring(0.0, tau=0.20, zeta=1.08, eps=0.004)
+        self.archive_progress_spring = DampedSpring(0.0, tau=0.14, zeta=1.10, eps=0.004)
+
         # Estado de interação / hover
         self.hovered_card: int = -1          # índice no leque (modo fan)
         self.hovered_row: int = -1           # índice na lista (modo hybrid)
@@ -264,6 +291,11 @@ class FileTrayState:
         self.hovered_batch: bool = False     # botão "Arrastar lote" / bandeja superior
         self.hovered_clear: bool = False     # botão "Limpar"
         self.hovered_dot: int = -1           # 0 = bolinha Leque, 1 = bolinha Híbrido
+        self.hovered_mode_rail: bool = False # faixa lateral de hover+scroll das bolinhas
+        self.hovered_zip_btn: bool = False   # botão compacto de comprimir (rodapé/cabeçalho)
+        self.hovered_fmt_idx: int = -1       # 0 = ZIP, 1 = TAR.GZ no pick_format
+        self.hovered_archive_confirm: bool = False
+        self.hovered_archive_cancel: bool = False
         self.drop_active: bool = False       # drag externo passando por cima do cartão
         self.max_scroll: float = 0.0
 
@@ -337,6 +369,17 @@ class FileTrayState:
         self.hovered_row_remove = -1
         self.hovered_batch = False
         self.hovered_clear = False
+        self.hovered_mode_rail = False
+        self.hovered_zip_btn = False
+        self.hovered_fmt_idx = -1
+        self.hovered_archive_confirm = False
+        self.hovered_archive_cancel = False
+        self.archive_phase = ARCHIVE_IDLE
+        self.archive_progress = 0.0
+        self.archive_error = ""
+        self.archive_error_t = 0.0
+        self.archive_morph.snap(0.0)
+        self.archive_progress_spring.snap(0.0)
         for sp in self.card_hover:
             sp.set(0.0, animate=False)
         self.tray_hover.set(0.0, animate=False)
@@ -352,6 +395,99 @@ class FileTrayState:
 
     def serialize_paths(self) -> list[str]:
         return [it.path for it in self.items]
+
+    # --- Máquina de estados de compressão inline ---
+
+    def is_archive_active(self) -> bool:
+        return self.archive_phase != ARCHIVE_IDLE
+
+    def begin_archive_pick(self) -> bool:
+        if not self.items or self.archive_phase == ARCHIVE_COMPRESSING:
+            return False
+        self.archive_error = ""
+        self.archive_error_t = 0.0
+        self.archive_phase = ARCHIVE_PICK_FORMAT
+        self.archive_morph.set(1.0, animate=self.animated)
+        self.hovered_zip_btn = False
+        self.hovered_batch = False
+        return True
+
+    def select_archive_format(self, fmt: str) -> bool:
+        if fmt not in SUPPORTED_ARCHIVE_FORMATS or self.archive_phase == ARCHIVE_COMPRESSING:
+            return False
+        self.archive_error = ""
+        self.archive_error_t = 0.0
+        self.archive_format = fmt
+        self.archive_phase = ARCHIVE_NAMING
+        self.archive_morph.set(1.0, animate=self.animated)
+        self.hovered_fmt_idx = -1
+        return True
+
+    def begin_archive_compressing(self):
+        self.archive_error = ""
+        self.archive_error_t = 0.0
+        self.archive_phase = ARCHIVE_COMPRESSING
+        self.archive_progress = 0.0
+        self.archive_progress_spring.snap(0.0)
+        self.archive_morph.set(1.0, animate=self.animated)
+        self.hovered_archive_confirm = False
+        self.hovered_fmt_idx = -1
+
+    def set_archive_progress(self, frac: float):
+        clamped = max(0.0, min(1.0, float(frac)))
+        self.archive_progress = clamped
+        self.archive_progress_spring.set(clamped, animate=self.animated)
+
+    def finish_archive_flow(self):
+        self.archive_phase = ARCHIVE_IDLE
+        self.archive_progress = 0.0
+        self.archive_progress_spring.snap(0.0)
+        self.archive_morph.set(0.0, animate=self.animated)
+        self.hovered_fmt_idx = -1
+        self.hovered_archive_confirm = False
+        self.hovered_archive_cancel = False
+
+    def set_archive_error(self, message: str, duration_s: float = 2.6):
+        self.finish_archive_flow()
+        self.archive_error = str(message or "").strip()
+        self.archive_error_t = max(0.5, float(duration_s)) if self.archive_error else 0.0
+
+    def replace_items_with_archive(
+        self,
+        source_keys: Iterable[str],
+        archive_path: str,
+        animate: bool = True,
+    ) -> TrayItem:
+        """
+        Substitui apenas os itens compactados (`source_keys`) pelo arquivo gerado,
+        mantendo intactos quaisquer arquivos não selecionados na bandeja.
+        """
+        remove_set = {str(k) for k in source_keys}
+        archive_item = item_from_path(archive_path, is_generated_archive=True)
+
+        insert_idx: Optional[int] = None
+        kept: list[TrayItem] = []
+        for it in self.items:
+            if it.key in remove_set or it.key == archive_item.key:
+                if insert_idx is None:
+                    insert_idx = len(kept)
+                continue
+            kept.append(it)
+
+        if insert_idx is None:
+            kept.append(archive_item)
+        else:
+            kept.insert(insert_idx, archive_item)
+
+        self.items = kept
+        self.selected_keys = {archive_item.key} if len(self.items) > 1 else set()
+        self._clamp_scroll()
+        if animate and self.animated:
+            self.enter_pop.snap(0.78)
+            self.enter_pop.set(1.0, animate=True)
+        else:
+            self.enter_pop.snap(1.0)
+        return archive_item
 
     # --- Seleção ---
 
@@ -430,22 +566,18 @@ class FileTrayState:
         self.drop_active = bool(active)
         self.drop_glow.set(1.0 if self.drop_active else 0.0, animate=self.animated)
 
-    # --- Rolagem da lista (com wrap-around infinito nos extremos) ---
+    # --- Rolagem da lista (limitada aos extremos, sem wrap-around) ---
 
-    def scroll_by(self, delta_px: float, allow_wrap: bool = True) -> bool:
-        """Retorna True se deu a volta (último -> primeiro ou primeiro -> último)."""
+    def scroll_by(self, delta_px: float) -> bool:
+        """Move o alvo de rolagem dentro de `[0, max_scroll]`; retorna True se houve deslocamento."""
         if self.max_scroll <= 0.5:
             return False
         cur = self.scroll.target
-        if allow_wrap:
-            if delta_px > 0.0 and cur >= self.max_scroll - 1.0:
-                self.scroll.set(0.0, animate=self.animated)
-                return True
-            if delta_px < 0.0 and cur <= 1.0:
-                self.scroll.set(self.max_scroll, animate=self.animated)
-                return True
-        self.set_scroll_target(cur + delta_px)
-        return False
+        clamped = max(0.0, min(self.max_scroll, float(cur + delta_px)))
+        if abs(clamped - cur) <= 1e-4:
+            return False
+        self.scroll.set(clamped, animate=self.animated)
+        return True
 
     def set_scroll_target(self, target: float):
         clamped = max(0.0, min(self.max_scroll, float(target)))
@@ -465,6 +597,9 @@ class FileTrayState:
             or self.enter_pop.active()
             or self.scroll.active()
             or self.tray_hover.active()
+            or self.archive_morph.active()
+            or self.archive_progress_spring.active()
+            or self.archive_error_t > 0.0
             or any(sp.active() for sp in self.card_hover)
             or self.is_clearing()
         )
@@ -479,8 +614,14 @@ class FileTrayState:
         self.enter_pop.step(dt)
         self.scroll.step(dt)
         self.tray_hover.step(dt)
+        self.archive_morph.step(dt)
+        self.archive_progress_spring.step(dt)
         for sp in self.card_hover:
             sp.step(dt)
+        if self.archive_error_t > 0.0:
+            self.archive_error_t = max(0.0, self.archive_error_t - dt)
+            if self.archive_error_t <= 0.0:
+                self.archive_error = ""
         if self.is_clearing():
             self.clear_anim_t += dt / max(0.05, self.clear_anim_dur)
             if self.clear_anim_t >= 1.0:

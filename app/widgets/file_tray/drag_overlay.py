@@ -412,6 +412,7 @@ class DragPhysicsOverlay(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
         # Anel de confirmação ao soltar ("Mergulhar")
         if ripple is not None and 0.0 < ripple < 1.0:
@@ -428,11 +429,12 @@ class DragPhysicsOverlay(QWidget):
                 p,
                 pose.x,
                 pose.y,
-                CARD_W * pose.scale,
-                CARD_H * pose.scale,
+                CARD_W,
+                CARD_H,
                 pose.group,
                 self._pal,
                 angle_deg=pose.angle_deg,
+                scale=pose.scale,
                 opacity=pose.opacity,
                 show_lines=True,
                 show_size=True,

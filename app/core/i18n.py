@@ -615,6 +615,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "file_tray_drop_release": "Solte para guardar",
         "file_tray_selected_count": "{count} selec.",
         "file_tray_items_count": "{count} itens",
+        "file_tray_items_count_one": "1 item",
         "file_tray_drag_all": "Arrastar todos ({count})",
         "file_tray_drag_selected": "Arrastar {count}",
         "file_tray_menu_switch_hybrid": "Modo híbrido (Ctrl+Scroll)",
@@ -622,6 +623,13 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "file_tray_menu_select_all": "Selecionar tudo",
         "file_tray_menu_clear_sel": "Limpar seleção",
         "file_tray_menu_clear_all": "Limpar bandeja",
+        "file_tray_menu_compress": "Comprimir…",
+        "file_tray_menu_compress_selected": "Comprimir selecionados…",
+        "file_tray_archive_default_prefix": "Arquivos",
+        "file_tray_archive_name_placeholder": "Nome do arquivo",
+        "file_tray_compressing": "Comprimindo",
+        "file_tray_compress_failed": "Falha ao comprimir",
+        "file_tray_compress_no_files": "Sem arquivos válidos",
 
         # Battery Widget
         "sidebar_battery": "Baterias",
@@ -1362,6 +1370,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "file_tray_drop_release": "Release to hold",
         "file_tray_selected_count": "{count} selected",
         "file_tray_items_count": "{count} items",
+        "file_tray_items_count_one": "1 item",
         "file_tray_drag_all": "Drag all ({count})",
         "file_tray_drag_selected": "Drag {count}",
         "file_tray_menu_switch_hybrid": "Hybrid mode (Ctrl+Scroll)",
@@ -1369,6 +1378,13 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "file_tray_menu_select_all": "Select all",
         "file_tray_menu_clear_sel": "Clear selection",
         "file_tray_menu_clear_all": "Clear tray",
+        "file_tray_menu_compress": "Compress…",
+        "file_tray_menu_compress_selected": "Compress selected…",
+        "file_tray_archive_default_prefix": "Files",
+        "file_tray_archive_name_placeholder": "Archive name",
+        "file_tray_compressing": "Compressing",
+        "file_tray_compress_failed": "Compression failed",
+        "file_tray_compress_no_files": "No valid files",
 
         # Battery Widget
         "sidebar_battery": "Batteries",

@@ -17,15 +17,16 @@ import os
 import time
 from typing import Optional
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QDrag, QKeyEvent, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QDrag, QFont, QKeyEvent, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QLineEdit
 
 from app.core import desktop_layer
 from app.core.anchor_manager import anchor_bar_items
 from app.core.config_manager import config_manager
 from app.core.i18n import t
 from app.core.refresh_rate import refresh_interval_ms
+from app.core.typography import APP_FONT_FAMILY
 from app.core.widget_animator import animations_enabled
 from app.hub.theme import HubTheme, resolve_theme
 from app.ui_components.floating_card import AMBIENT_FRAME_MS, FloatingCard
@@ -34,13 +35,26 @@ from app.ui_components.menu_action_bar import ActionBarItem
 from app.widgets.file_tray.card_painter import (
     card_radius_for,
     compute_layout,
+    hit_test_archive_format,
     hit_test_fan_card,
     hit_test_list_row,
     hit_test_mode_dot,
+    hit_test_mode_rail,
     paint_file_tray_card,
+    palette_for,
 )
 from app.widgets.file_tray.drag_overlay import DragPhysicsOverlay
+from app.widgets.file_tray.tray_archive import (
+    SUPPORTED_ARCHIVE_FORMATS,
+    ArchiveWorker,
+    safe_delete_managed_archive,
+    suggest_archive_name,
+)
 from app.widgets.file_tray.tray_state import (
+    ARCHIVE_COMPRESSING,
+    ARCHIVE_IDLE,
+    ARCHIVE_NAMING,
+    ARCHIVE_PICK_FORMAT,
     DEFAULT_SHAPE,
     FREE_MAX_SHAPE,
     FREE_MIN_SHAPE,
@@ -49,6 +63,7 @@ from app.widgets.file_tray.tray_state import (
     FileTrayState,
     TrayItem,
     group_items,
+    norm_key,
 )
 
 _theme_cache: list = [0.0, None]
@@ -72,7 +87,6 @@ def invalidate_card_theme():
 
 WHEEL_THRESHOLD = 0.75
 MODE_STEP_COOLDOWN_S = 0.22
-SCROLL_WRAP_COOLDOWN_S = 0.24
 
 
 class FileTrayCard(FloatingCard):
@@ -96,7 +110,10 @@ class FileTrayCard(FloatingCard):
         self._active_overlay: Optional[DragPhysicsOverlay] = None
         self._ctrl_wheel_acc: float = 0.0
         self._last_mode_step: float = 0.0
-        self._last_scroll_wrap: float = 0.0
+        self._archive_worker: Optional[ArchiveWorker] = None
+        self._name_edit: Optional[QLineEdit] = None
+        self._name_edit_style_key: Optional[tuple] = None
+        self._archive_dest_dir: Optional[str] = None   # override opcional para testes
 
         w, h = self._initial_free_shape()
         super().__init__(scale=scale, desktop_mode=desktop_mode, card_w=w, card_h=h)
@@ -117,6 +134,8 @@ class FileTrayCard(FloatingCard):
 
     def _on_system_color_scheme_changed(self, *_args):
         invalidate_card_theme()
+        self._name_edit_style_key = None
+        self._sync_name_edit()
         self.update()
 
     # --- Formato livre (`FloatingCard`) ---
@@ -156,6 +175,11 @@ class FileTrayCard(FloatingCard):
 
     def _on_shape_changed(self):
         self._card_radius = card_radius_for(self._card_w, self._card_h)
+        self._sync_name_edit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_name_edit()
 
     # --- Relógio ---
 
@@ -212,6 +236,8 @@ class FileTrayCard(FloatingCard):
         p.scale(s, s)
         paint_file_tray_card(p, QRectF(0.0, 0.0, self._card_w, self._card_h), self.state, theme=card_theme())
         p.restore()
+        if self._name_edit is not None and self._name_edit.isVisible():
+            self._sync_name_edit()
 
     # --- Ações de dados & modo ---
 
@@ -234,10 +260,202 @@ class FileTrayCard(FloatingCard):
         return added
 
     def clear_files(self):
+        self._cancel_archive_flow()
+        removed = list(self.state.items)
         self.state.animated = animations_enabled()
         if self.state.clear(animate=True):
+            self._cleanup_removed_generated(removed)
             self._kick_state()
             self.files_changed.emit()
+
+    def _cleanup_removed_generated(self, removed_items: list[TrayItem], exclude_path: Optional[str] = None):
+        excl_key = norm_key(exclude_path) if exclude_path else None
+        for item in removed_items:
+            if not item.is_generated_archive:
+                continue
+            if excl_key is not None and item.key == excl_key:
+                continue
+            safe_delete_managed_archive(item.path, archive_dir=self._archive_dest_dir)
+
+    # --- Compressão inline no rodapé (idle -> pick_format -> naming -> compressing) ---
+
+    def _ensure_name_edit(self) -> QLineEdit:
+        if self._name_edit is None:
+            edit = QLineEdit(self)
+            edit.setFrame(False)
+            edit.setMaxLength(120)
+            edit.setPlaceholderText(t("file_tray_archive_name_placeholder"))
+            edit.returnPressed.connect(self._confirm_archive_name)
+            edit.installEventFilter(self)
+            edit.hide()
+            self._name_edit = edit
+        return self._name_edit
+
+    def _sync_name_edit(self):
+        if self.state.archive_phase != ARCHIVE_NAMING or not self.state.items:
+            if self._name_edit is not None and self._name_edit.isVisible():
+                self._name_edit.hide()
+            return
+
+        edit = self._ensure_name_edit()
+        lay = self._layout()
+        cr = self.card_rect()
+        s = self._render_scale() or 1.0
+        nr = lay.naming_input_rect
+        target_geo = QRect(
+            int(round(cr.x() + nr.x() * s)),
+            int(round(cr.y() + nr.y() * s)),
+            max(24, int(round(nr.width() * s))),
+            max(16, int(round(nr.height() * s))),
+        )
+        if edit.geometry() != target_geo:
+            edit.setGeometry(target_geo)
+
+        pal = palette_for(card_theme())
+        px = max(9, int(round(10.8 * s)))
+        style_key = (pal.text.name(), pal.mute.name(), pal.accent.name(), pal.ink.name(), px)
+        if self._name_edit_style_key != style_key:
+            self._name_edit_style_key = style_key
+            f = QFont(APP_FONT_FAMILY)
+            f.setPixelSize(px)
+            f.setWeight(QFont.Weight.Medium)
+            edit.setFont(f)
+            edit.setStyleSheet(
+                f"QLineEdit {{"
+                f" background: transparent;"
+                f" border: none;"
+                f" padding: 0px 2px;"
+                f" color: {pal.text.name()};"
+                f" selection-background-color: {pal.accent.name()};"
+                f" selection-color: {pal.ink.name()};"
+                f"}}"
+            )
+            edit.setPlaceholderText(t("file_tray_archive_name_placeholder"))
+
+        if not edit.isVisible():
+            edit.show()
+            edit.raise_()
+
+    def eventFilter(self, obj, event):
+        if obj is self._name_edit and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self._cancel_archive_flow()
+                return True
+        return super().eventFilter(obj, event)
+
+    def begin_archive_pick(self):
+        self.state.animated = animations_enabled()
+        if self.state.begin_archive_pick():
+            self._sync_name_edit()
+            self._kick_state()
+
+    def select_archive_format(self, fmt: str):
+        self.state.animated = animations_enabled()
+        if not self.state.select_archive_format(fmt):
+            return
+        targets = self.state.active_drag_items()
+        default_name = suggest_archive_name(
+            [it.path for it in targets],
+            default_prefix=t("file_tray_archive_default_prefix"),
+        )
+        edit = self._ensure_name_edit()
+        edit.setText(default_name)
+        self._sync_name_edit()
+        if self.isVisible():
+            self.activateWindow()
+        edit.setFocus(Qt.FocusReason.MouseFocusReason)
+        edit.selectAll()
+        self._kick_state()
+
+    def _confirm_archive_name(self):
+        if self.state.archive_phase != ARCHIVE_NAMING:
+            return
+        raw_name = self._name_edit.text() if self._name_edit is not None else ""
+        if self._name_edit is not None:
+            self._name_edit.hide()
+        self._start_compression(raw_name, self.state.archive_format)
+
+    def _start_compression(self, archive_name: str, fmt: str):
+        targets = self.state.active_drag_items()
+        valid = [it for it in targets if not it.missing and os.path.exists(it.path)]
+        if not valid:
+            self.state.refresh_missing_flags()
+            self.state.set_archive_error(t("file_tray_compress_no_files"))
+            self._kick_state()
+            return
+
+        self.state.animated = animations_enabled()
+        self.state.begin_archive_compressing()
+        self._sync_name_edit()
+        self._kick_state()
+
+        worker = ArchiveWorker(
+            paths=[it.path for it in valid],
+            source_keys=[it.key for it in valid],
+            archive_name=archive_name,
+            fmt=fmt,
+            dest_dir=self._archive_dest_dir,
+            parent=self,
+        )
+        worker.progress_changed.connect(self._on_archive_progress)
+        worker.succeeded.connect(self._on_archive_succeeded)
+        worker.failed.connect(self._on_archive_failed)
+        worker.cancelled.connect(self._on_archive_cancelled)
+        worker.finished.connect(lambda w=worker: self._on_archive_worker_finished(w))
+        self._archive_worker = worker
+        worker.start()
+
+    def _on_archive_progress(self, frac: float):
+        if self.state.archive_phase != ARCHIVE_COMPRESSING:
+            return
+        self.state.set_archive_progress(frac)
+        self._kick_state()
+
+    def _on_archive_succeeded(self, output_path: str, source_keys: list[str]):
+        remove_set = set(source_keys)
+        removed_items = [it for it in self.state.items if it.key in remove_set]
+        self.state.animated = animations_enabled()
+        self.state.replace_items_with_archive(source_keys, output_path, animate=True)
+        self.state.finish_archive_flow()
+        self._cleanup_removed_generated(removed_items, exclude_path=output_path)
+        self._sync_name_edit()
+        self._kick_state()
+        self.files_changed.emit()
+
+    def _on_archive_failed(self, _error_msg: str):
+        self.state.animated = animations_enabled()
+        self.state.set_archive_error(t("file_tray_compress_failed"))
+        self._sync_name_edit()
+        self._kick_state()
+
+    def _on_archive_cancelled(self):
+        self.state.animated = animations_enabled()
+        self.state.finish_archive_flow()
+        self._sync_name_edit()
+        self._kick_state()
+
+    def _on_archive_worker_finished(self, worker: ArchiveWorker):
+        if self._archive_worker is worker:
+            self._archive_worker = None
+        worker.deleteLater()
+
+    def _cancel_archive_flow(self):
+        if self._archive_worker is not None and self._archive_worker.isRunning():
+            self._archive_worker.request_cancel()
+        if self._name_edit is not None:
+            self._name_edit.hide()
+        self.state.animated = animations_enabled()
+        self.state.finish_archive_flow()
+        self._kick_state()
+
+    def shutdown_workers(self):
+        if self._archive_worker is not None and self._archive_worker.isRunning():
+            self._archive_worker.request_cancel()
+            self._archive_worker.wait(1500)
+
+    def closeEvent(self, event):
+        self.shutdown_workers()
+        super().closeEvent(event)
 
     def select_all(self):
         self.state.select_all()
@@ -359,23 +577,49 @@ class FileTrayCard(FloatingCard):
             self.state.hovered_batch,
             self.state.hovered_clear,
             self.state.hovered_dot,
+            self.state.hovered_mode_rail,
+            self.state.hovered_zip_btn,
+            self.state.hovered_fmt_idx,
+            self.state.hovered_archive_confirm,
+            self.state.hovered_archive_cancel,
         )
 
         new_card = -1
         new_row = -1
         new_row_rm = -1
         new_batch = False
-        new_clear = lay.clear_btn_rect.contains(card_pos)
+        new_clear = lay.clear_btn_rect.contains(card_pos) and not (lay.band == "horizontal" and self.state.is_archive_active())
         new_dot = -1 if new_clear else hit_test_mode_dot(lay, card_pos)
+        new_rail = (not new_clear) and hit_test_mode_rail(lay, card_pos)
+        new_zip = False
+        new_fmt = -1
+        new_conf = False
+        new_cancel = False
 
-        if not new_clear and new_dot < 0:
+        phase = self.state.archive_phase
+        in_archive_footer = self.state.is_archive_active() and lay.footer_rect.contains(card_pos)
+
+        if in_archive_footer:
+            if lay.archive_cancel_rect.contains(card_pos):
+                new_cancel = True
+            elif phase == ARCHIVE_PICK_FORMAT:
+                new_fmt = hit_test_archive_format(lay, card_pos)
+            elif phase == ARCHIVE_NAMING and lay.archive_confirm_rect.contains(card_pos):
+                new_conf = True
+        elif not new_clear and new_dot < 0:
             if self.state.view_mode == VIEW_FAN:
-                if lay.batch_btn_rect.contains(card_pos):
+                if not self.state.is_archive_active() and lay.zip_btn_rect.contains(card_pos):
+                    new_zip = True
+                elif not self.state.is_archive_active() and lay.batch_btn_rect.contains(card_pos):
                     new_batch = True
-                else:
+                elif not (lay.band == "horizontal" and self.state.is_archive_active()):
                     new_card = hit_test_fan_card(lay, card_pos)
             else:
-                if lay.drag_tray_rect.contains(card_pos) or (lay.band == "horizontal" and lay.batch_btn_rect.contains(card_pos)):
+                if lay.band != "horizontal" and lay.hybrid_zip_btn_rect.contains(card_pos):
+                    new_zip = True
+                elif lay.band == "horizontal" and not self.state.is_archive_active() and lay.zip_btn_rect.contains(card_pos):
+                    new_zip = True
+                elif lay.drag_tray_rect.contains(card_pos) or (lay.band == "horizontal" and not self.state.is_archive_active() and lay.batch_btn_rect.contains(card_pos)):
                     new_batch = True
                 else:
                     row_idx, is_rm = hit_test_list_row(lay, card_pos)
@@ -389,8 +633,13 @@ class FileTrayCard(FloatingCard):
         self.state.hovered_row_remove = new_row_rm
         self.state.hovered_clear = new_clear
         self.state.hovered_dot = new_dot
+        self.state.hovered_mode_rail = new_rail
+        self.state.hovered_zip_btn = new_zip
+        self.state.hovered_fmt_idx = new_fmt
+        self.state.hovered_archive_confirm = new_conf
+        self.state.hovered_archive_cancel = new_cancel
 
-        cur = (new_card, new_row, new_row_rm, new_batch, new_clear, new_dot)
+        cur = (new_card, new_row, new_row_rm, new_batch, new_clear, new_dot, new_rail, new_zip, new_fmt, new_conf, new_cancel)
         if cur != prev:
             self._kick_state()
 
@@ -400,6 +649,10 @@ class FileTrayCard(FloatingCard):
             new_batch,
             new_clear,
             new_dot >= 0,
+            new_zip,
+            new_fmt >= 0,
+            new_conf,
+            new_cancel,
         ))
 
     def _on_card_leave(self):
@@ -413,6 +666,11 @@ class FileTrayCard(FloatingCard):
             self.state.hovered_batch,
             self.state.hovered_clear,
             self.state.hovered_dot >= 0,
+            self.state.hovered_mode_rail,
+            self.state.hovered_zip_btn,
+            self.state.hovered_fmt_idx >= 0,
+            self.state.hovered_archive_confirm,
+            self.state.hovered_archive_cancel,
         ))
         self.state.animated = animations_enabled()
         self.state.set_hovered_card(-1)
@@ -421,6 +679,11 @@ class FileTrayCard(FloatingCard):
         self.state.hovered_row_remove = -1
         self.state.hovered_clear = False
         self.state.hovered_dot = -1
+        self.state.hovered_mode_rail = False
+        self.state.hovered_zip_btn = False
+        self.state.hovered_fmt_idx = -1
+        self.state.hovered_archive_confirm = False
+        self.state.hovered_archive_cancel = False
         if had:
             self._kick_state()
 
@@ -430,8 +693,30 @@ class FileTrayCard(FloatingCard):
             return False   # cartão vazio: arrastar em qualquer lugar move o widget
 
         lay = self._layout()
-        if lay.clear_btn_rect.contains(card_pos):
+
+        # Controles do rodapé de compressão têm prioridade enquanto ativos
+        if self.state.is_archive_active() and lay.footer_rect.contains(card_pos):
+            if lay.archive_cancel_rect.contains(card_pos):
+                self._press_intent = ("archive_cancel", None, card_pos)
+                return True
+            if self.state.archive_phase == ARCHIVE_PICK_FORMAT:
+                fmt_idx = hit_test_archive_format(lay, card_pos)
+                if fmt_idx >= 0:
+                    self._press_intent = ("archive_fmt", fmt_idx, card_pos)
+                return True
+            if self.state.archive_phase == ARCHIVE_NAMING:
+                if lay.archive_confirm_rect.contains(card_pos):
+                    self._press_intent = ("archive_confirm", None, card_pos)
+                elif self._name_edit is not None:
+                    self._name_edit.setFocus(Qt.FocusReason.MouseFocusReason)
+                return True
+            return True
+
+        if not (lay.band == "horizontal" and self.state.is_archive_active()) and lay.clear_btn_rect.contains(card_pos):
             self._press_intent = ("clear", None, card_pos)
+            return True
+        if self.state.view_mode == VIEW_HYBRID and lay.band != "horizontal" and lay.hybrid_zip_btn_rect.contains(card_pos):
+            self._press_intent = ("zip_btn", None, card_pos)
             return True
         dot_idx = hit_test_mode_dot(lay, card_pos)
         if dot_idx >= 0:
@@ -445,9 +730,13 @@ class FileTrayCard(FloatingCard):
             return False
 
         if self.state.view_mode == VIEW_FAN:
-            if lay.batch_btn_rect.contains(card_pos):
-                self._press_intent = ("batch", None, card_pos)
-                return True
+            if not self.state.is_archive_active():
+                if lay.zip_btn_rect.contains(card_pos):
+                    self._press_intent = ("zip_btn", None, card_pos)
+                    return True
+                if lay.batch_btn_rect.contains(card_pos):
+                    self._press_intent = ("batch", None, card_pos)
+                    return True
             idx = hit_test_fan_card(lay, card_pos)
             if idx >= 0:
                 self._press_intent = ("fan_card", lay.fan_cards[idx].group, card_pos)
@@ -455,7 +744,10 @@ class FileTrayCard(FloatingCard):
             return False
 
         # Modo Híbrido
-        if lay.drag_tray_rect.contains(card_pos) or (lay.band == "horizontal" and lay.batch_btn_rect.contains(card_pos)):
+        if lay.band == "horizontal" and not self.state.is_archive_active() and lay.zip_btn_rect.contains(card_pos):
+            self._press_intent = ("zip_btn", None, card_pos)
+            return True
+        if lay.drag_tray_rect.contains(card_pos) or (lay.band == "horizontal" and not self.state.is_archive_active() and lay.batch_btn_rect.contains(card_pos)):
             self._press_intent = ("batch", None, card_pos)
             return True
         row_idx, is_rm = hit_test_list_row(lay, card_pos)
@@ -507,6 +799,26 @@ class FileTrayCard(FloatingCard):
         self._press_intent = None
 
         lay = self._layout()
+        if kind == "archive_cancel" and lay.archive_cancel_rect.contains(card_pos):
+            self._cancel_archive_flow()
+            return True
+        if kind == "archive_fmt" and hit_test_archive_format(lay, card_pos) == payload:
+            if 0 <= payload < len(SUPPORTED_ARCHIVE_FORMATS):
+                self.select_archive_format(SUPPORTED_ARCHIVE_FORMATS[payload])
+            return True
+        if kind == "archive_confirm" and lay.archive_confirm_rect.contains(card_pos):
+            self._confirm_archive_name()
+            return True
+        if kind == "zip_btn":
+            hit_zip = lay.zip_btn_rect.contains(card_pos) or (
+                self.state.view_mode == VIEW_HYBRID and lay.band != "horizontal" and lay.hybrid_zip_btn_rect.contains(card_pos)
+            )
+            if hit_zip:
+                if self.state.is_archive_active() and self.state.archive_phase != ARCHIVE_COMPRESSING:
+                    self._cancel_archive_flow()
+                else:
+                    self.begin_archive_pick()
+            return True
         if kind == "clear" and lay.clear_btn_rect.contains(card_pos):
             self.clear_files()
             return True
@@ -518,7 +830,11 @@ class FileTrayCard(FloatingCard):
             self.update()
             return True
         if kind == "row_remove":
+            removed = [self.state.items[payload]] if 0 <= payload < len(self.state.items) else []
             if self.state.remove_at(payload):
+                self._cleanup_removed_generated(removed)
+                if not self.state.items:
+                    self._cancel_archive_flow()
                 self._kick_state()
                 self.files_changed.emit()
             return True
@@ -535,9 +851,12 @@ class FileTrayCard(FloatingCard):
             return super().wheelEvent(event)
 
         now = time.monotonic()
+        lay = self._layout()
+        card_pos = self._to_card(event.position())
+        on_mode_rail = bool(self.state.items) and hit_test_mode_rail(lay, card_pos)
 
-        # Ctrl + Scroll: alterna infinitamente (Leque <-> Híbrido em qualquer direção, igual Clima/Desempenho!)
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        # Ctrl + Scroll OU Hover + Scroll na faixa lateral das bolinhas: alterna Leque <-> Híbrido
+        if (event.modifiers() & Qt.KeyboardModifier.ControlModifier) or on_mode_rail:
             self._ctrl_wheel_acc += delta / 120.0
             if abs(self._ctrl_wheel_acc) < WHEEL_THRESHOLD:
                 event.accept()
@@ -549,16 +868,12 @@ class FileTrayCard(FloatingCard):
             event.accept()
             return
 
-        # Scroll normal no modo Híbrido: rolagem suave com wrap-around infinito (último -> primeiro e vice-versa)
+        # Scroll normal no modo Híbrido: rolagem suave parada nos limites (0 .. max_scroll)
         if self.state.view_mode == VIEW_HYBRID and self.state.items:
             self.state.animated = animations_enabled()
-            lay = self._layout()
             self.state.max_scroll = lay.max_scroll
-            allow_wrap = (now - self._last_scroll_wrap) >= SCROLL_WRAP_COOLDOWN_S
-            wrapped = self.state.scroll_by(-delta * 0.35, allow_wrap=allow_wrap)
-            if wrapped:
-                self._last_scroll_wrap = now
-            self._kick_state()
+            if self.state.scroll_by(-delta * 0.35):
+                self._kick_state()
             event.accept()
             return
 
@@ -567,6 +882,10 @@ class FileTrayCard(FloatingCard):
     def keyPressEvent(self, event: QKeyEvent):
         mods = event.modifiers()
         key = event.key()
+        if key == Qt.Key.Key_Escape and self.state.is_archive_active():
+            self._cancel_archive_flow()
+            event.accept()
+            return
         if (mods & Qt.KeyboardModifier.ControlModifier) and key == Qt.Key.Key_A:
             self.select_all()
             event.accept()
@@ -576,7 +895,11 @@ class FileTrayCard(FloatingCard):
             event.accept()
             return
         if key == Qt.Key.Key_Delete and self.state.selected_keys:
+            removed = self.state.selected_items()
             if self.state.remove_selected() > 0:
+                self._cleanup_removed_generated(removed)
+                if not self.state.items:
+                    self._cancel_archive_flow()
                 self._kick_state()
                 self.files_changed.emit()
             event.accept()
@@ -615,18 +938,16 @@ class FileTrayCard(FloatingCard):
         ]
         menu.add_action_bar(bar)
 
-        # Alternar Leque Vivo <-> Híbrido
-        mode_lbl = (
-            t("file_tray_menu_switch_fan")
-            if self.state.view_mode == VIEW_HYBRID
-            else t("file_tray_menu_switch_hybrid")
-        )
-        act_mode = QAction(mode_lbl, self)
-        act_mode.triggered.connect(lambda _c=False: self.toggle_view_mode(animate=True))
-        menu.addAction(act_mode)
-
         if self.state.items:
-            menu.addSeparator()
+            if self.state.archive_phase != ARCHIVE_COMPRESSING:
+                comp_lbl = (
+                    t("file_tray_menu_compress_selected")
+                    if self.state.selected_keys
+                    else t("file_tray_menu_compress")
+                )
+                act_comp = QAction(comp_lbl, self)
+                act_comp.triggered.connect(lambda _c=False: self.begin_archive_pick())
+                menu.addAction(act_comp)
             if not self.state.all_selected():
                 act_all = QAction(t("file_tray_menu_select_all"), self)
                 act_all.triggered.connect(self.select_all)
@@ -639,8 +960,8 @@ class FileTrayCard(FloatingCard):
             act_clear = QAction(t("file_tray_menu_clear_all"), self)
             act_clear.triggered.connect(self.clear_files)
             menu.addAction(act_clear)
+            menu.addSeparator()
 
-        menu.addSeparator()
         if self.has_custom_shape():
             act_reset = QAction(t("menu_reset_size"), self)
             act_reset.triggered.connect(self.reset_card_shape)

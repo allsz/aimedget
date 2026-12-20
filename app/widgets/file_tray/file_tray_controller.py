@@ -19,6 +19,7 @@ from app.ui_components.floating_card import (
     restore_card_position,
 )
 from app.widgets.file_tray.file_tray_card import FileTrayCard
+from app.widgets.file_tray.tray_archive import cleanup_orphan_archives
 from app.widgets.file_tray.tray_state import VIEW_FAN, VIEW_HYBRID
 
 
@@ -43,10 +44,11 @@ class FileTrayWidgetController(AnimatedVisibilityMixin, QObject):
         if self.skin.scale_auto:
             self.skin.set_scale(self.skin.auto_scale_target())
 
-        # Restaura a lista persistida ao abrir o Aimedget
+        # Restaura a lista persistida ao abrir o Aimedget e limpa arquivos gerados órfãos
         saved_files = config_manager.get_file_tray("files", [])
         if isinstance(saved_files, list) and saved_files:
             self.skin.state.add_paths([str(p) for p in saved_files if p], animate=False)
+        cleanup_orphan_archives(self.skin.state.serialize_paths())
 
         self.skin.desktop_mode_changed.connect(self.set_desktop_mode)
         self.skin.remember_position_changed.connect(self.set_remember_position)
@@ -159,4 +161,4 @@ class FileTrayWidgetController(AnimatedVisibilityMixin, QObject):
         config_manager.set_file_tray("enabled", False)
 
     def stop(self):
-        pass
+        self.skin.shutdown_workers()
